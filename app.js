@@ -1,53 +1,136 @@
-const lensInfo={
-  standard:{name:'Standard Balanced Lens',desc:'Full-text relevance with no promotional boost or hidden personalization.'},
-  primary:{name:'Primary Source Lens',desc:'Uses a transparent host/path heuristic to favor likely official, academic and repository sources. This is not source verification.'},
-  indie:{name:'Indie Web Lens',desc:'Down-ranks some large institutional/news hosts and favors other domains. This heuristic is imperfect.'},
-  contrarian:{name:'Contrarian / Red-Team Lens',desc:'Moves pages with critique, replication, limitations or counter-evidence language higher. It does not verify a claim.'},
-  temporal:{name:'Evolution Over Time Lens',desc:'Orders matching pages by their published date when available, then crawl date.'}
-};
-const input=document.getElementById('query-input');
-let activeLens='standard',sortMode='best',latestData=null,toastTimer,activeJobs=new Set();
-const escapeHTML=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function parseLens(raw){const match=raw.match(/\/(?:lens:)?(primary|indie|contrarian|temporal)\b/i);return {lens:match?match[1].toLowerCase():'standard',explicit:Boolean(match),query:raw.replace(/\s*\/(?:lens:)?(?:primary|indie|contrarian|temporal)\b/ig,'').trim()}}
-function toast(message){const node=document.getElementById('toast');node.textContent=message;node.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.classList.remove('show'),2800)}
-function setActiveLens(lens){activeLens=lens;document.querySelectorAll('.lens-chip').forEach(button=>button.classList.toggle('active',button.dataset.lens===lens))}
-function safeLink(raw){try{const url=new URL(raw);return ['http:','https:'].includes(url.protocol)?url.href:'#'}catch{return '#'}}
-function formatDate(raw){if(!raw)return 'Date not stated';const date=new Date(raw);return Number.isNaN(date.getTime())?raw.slice(0,30):date.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})}
-function renderExcerpt(raw){const safe=escapeHTML(raw);return safe.replace(/\[\[\[(.*?)\s\]\]\]/g,'<mark>$1</mark>')}
-async function browserWikipediaSearch(query){const params=new URLSearchParams({action:'query',list:'search',srsearch:query,format:'json',utf8:'1',srlimit:'8',origin:'*'});const response=await fetch('https://en.wikipedia.org/w/api.php?'+params);if(!response.ok)throw new Error('Wikipedia browser fallback unavailable');const payload=await response.json();return(payload.query?.search||[]).map(item=>{const parser=new DOMParser().parseFromString(item.snippet||'','text/html');const excerpt=parser.body.textContent.replace(/\s+/g,' ').trim();const title=item.title||'Wikipedia page';return{id:null,url:'https://en.wikipedia.org/wiki/'+encodeURIComponent(title.replace(/ /g,'_')),domain:'en.wikipedia.org',title,description:excerpt,excerpt,published:'',fetched_at:'',source_type:'unknown',content_hash:'wiki-'+item.pageid,rank:0,origin:'Wikipedia browser fallback'}})}
-function answerFromExcerpts(query,docs){const stop=new Set(['what','when','where','which','with','from','have','does','about','this','that','the','and','for','are','was','were','how','why','who','can','you','your','its','into','use','used','is','it','of','to','in','on','at','by','as','an','or','a']);const terms=new Set((query.toLowerCase().match(/[a-z0-9][a-z0-9+-]*/g)||[]).filter(term=>!stop.has(term)));const candidates=[];docs.forEach((doc,source)=>{const text=new DOMParser().parseFromString(doc.excerpt||doc.description||'','text/html').body.textContent;for(const sentence of text.split(/(?<=[.!?])\s+/)){const lower=sentence.toLowerCase(),words=new Set(lower.match(/[a-z0-9][a-z0-9+-]*/g)||[]),matches=[...terms].filter(term=>words.has(term));let definitional=false;if(terms.size===1&&matches.length){const term=[...terms][0],position=lower.indexOf(term);definitional=/\b(is|are|means|refers|uses|causes|provides)\b/i.test(lower.slice(position+term.length,position+term.length+40))}if(sentence.length>45&&(matches.length>=2||definitional))candidates.push({text:sentence.trim(),source,url:doc.url,title:doc.title,score:matches.length/Math.max(1,terms.size)})}});return candidates.sort((a,b)=>b.score-a.score).filter((item,index,array)=>array.findIndex(other=>other.source===item.source)===index).slice(0,4)}
-function currentSorted(){const results=[...(latestData?.results||[])];if(activeLens==='temporal'||sortMode!=='best')results.sort((a,b)=>{const av=Date.parse(a.published||a.fetched_at)||0,bv=Date.parse(b.published||b.fetched_at)||0;return sortMode==='oldest'?av-bv:bv-av});return results}
-function renderResults(data){latestData=data;const docs=currentSorted(),domains=[...new Set(docs.map(doc=>doc.domain))],hashCounts=new Map();docs.forEach(doc=>hashCounts.set(doc.content_hash,(hashCounts.get(doc.content_hash)||0)+1));const duplicateCopies=[...hashCounts.values()].filter(count=>count>1).reduce((sum,count)=>sum+count,0),distinctDocs=docs.filter((doc,index)=>docs.findIndex(item=>item.content_hash===doc.content_hash)===index);document.getElementById('result-count').textContent=`${data.total} MATCHING ${data.total===1?'PAGE':'PAGES'}`;document.getElementById('source-total').textContent=`(${data.total})`;document.getElementById('lens-banner').innerHTML=`<span class="lens-label">ACTIVE LENS</span><strong>${escapeHTML(lensInfo[activeLens].name)}</strong><span>— ${escapeHTML(lensInfo[activeLens].desc)} ${data.live_enabled?'· Live web enabled':'· Local index only'}</span>`;
-  const domainText=domains.length?domains.slice(0,5).map(escapeHTML).join(', '):'no matching domains';
-  const answerHtml=(data.answer||[]).map(item=>`<p>${escapeHTML(item.text)} <a class="answer-cite" href="${escapeHTML(safeLink(item.url))}" target="_blank" rel="noopener noreferrer">[${escapeHTML(item.title||'Source')}]</a></p>`).join('');const unavailable=data.live_error?`<p class="live-warning">Live search unavailable: ${escapeHTML(data.live_error)}. ${docs.length?'Showing local index matches only.':'Try again when web access is available.'}</p>`:'';
-  document.getElementById('consensus-content').innerHTML=answerHtml?`<div class="answer-extracts">${answerHtml}</div><p class="method-note">Extractive answer from retrieved snippets—not an LLM-generated synthesis or a fact-check. Verify each linked source.</p>${unavailable}<p>${data.provider?`Live source: ${escapeHTML(data.provider)}. `:''}${data.total} results returned across ${domains.length} domains. ${duplicateCopies?`${duplicateCopies} matching pages contain exact duplicate text; copies are not independent corroboration.`:''}</p>`:unavailable||'<p>No query-relevant source passages were found, so Prism will not invent an answer.</p><p>Try a more specific query, check live web access, or crawl relevant websites into the local index.</p>';
+const input = document.getElementById('query-input');
+const clearButton = document.getElementById('clear-button');
+let toastTimer;
 
-  if(distinctDocs.length>1){document.getElementById('fault-content').innerHTML=`<div class="fault-pair">${distinctDocs.slice(0,2).map((doc,index)=>`<div class="position"><span class="position-label">MATCH ${String(index+1).padStart(2,'0')} · ${escapeHTML(doc.domain)}</span><p>${renderExcerpt(doc.excerpt||doc.description||'No text excerpt extracted.')}</p></div>`).join('')}</div><div class="method-note">These are distinct matching pages, not automatically detected opposing positions. Check the original context before calling them a disagreement.</div>`}else if(duplicateCopies){document.getElementById('fault-content').innerHTML='<p>Matching pages share identical extracted text. Reposts and mirrors are not independent corroboration.</p><div class="method-note">No separate perspective can be compared until distinct source text is indexed.</div>'}else if(docs.length===1){document.getElementById('fault-content').innerHTML='<p>Only one matching page was found. There is not enough indexed coverage to map a disagreement.</p><div class="method-note">Crawl other independent sources, then compare their primary evidence. Search rank is not evidentiary weight.</div>'}else{document.getElementById('fault-content').innerHTML='<p>No indexed perspectives to compare yet.</p><div class="method-note">Coverage gaps are visible; no artificial “both sides” are generated.</div>'}
-  document.getElementById('source-list').innerHTML=docs.length?docs.map((doc,index)=>{const href=safeLink(doc.url);const badge=doc.source_type==='likely_primary'?'LIKELY PRIMARY · URL HEURISTIC':doc.source_type==='possible_primary'?'POSSIBLE PRIMARY · URL HEURISTIC':'WEB PAGE · UNCLASSIFIED';return `<article class="source-row"><div class="source-number">${String(index+1).padStart(2,'0')}</div><div><div class="source-kind">${badge} · ${escapeHTML(doc.origin||'Indexed result')}</div><a class="source-title" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer">${escapeHTML(doc.title||doc.url)} ↗</a><div class="source-desc">${renderExcerpt(doc.excerpt||doc.description||'No excerpt available.')}</div><div class="source-meta">${escapeHTML(doc.domain)} <span>·</span> Published: ${escapeHTML(formatDate(doc.published))} <span>·</span> Crawled: ${escapeHTML(formatDate(doc.fetched_at))}</div></div><span class="source-score">${activeLens==='temporal'?escapeHTML(formatDate(doc.published||doc.fetched_at)):`RANK ${String(index+1).padStart(2,'0')}`}</span></article>`}).join(''):'<div class="source-empty">No indexed pages match this query and lens. Try a broader query, or crawl another source.</div>';
-  document.getElementById('lineage-text').textContent='Live results use snippets supplied by the search provider; local results use text extracted from the crawled page. Source labels use a coarse URL/path heuristic, not manual verification. Open the linked page to inspect the original context and current content.';
-  const baseline=docs.length?`${docs.length} ${data.live_enabled?'retrieved':'indexed'} ${docs.length===1?'page':'pages'} from ${domains.length} ${domains.length===1?'domain':'domains'} under ${lensInfo[activeLens].name}. This says nothing by itself about factual accuracy.`:'No matching pages were retrieved; there is no evidence-backed baseline for this query.';
-  document.getElementById('baseline-text').textContent=baseline;
-  document.getElementById('triggers-text').textContent='A newly crawled page, a source update, or a changed publication date can change the retrieved set. Recrawl the source to refresh the index.';
-  const baseQuery=document.getElementById('results-title').textContent;
-  document.getElementById('next-angles').innerHTML=`<button class="next-angle" data-query="${escapeHTML(baseQuery+' /lens:primary')}">Try the primary lens ↗</button><button class="next-angle" data-query="${escapeHTML(baseQuery+' /lens:contrarian')}">Look for counter-evidence ↗</button>`;
-  const labels={best:'BEST MATCH',newest:'NEWEST FIRST',oldest:'OLDEST FIRST'};document.getElementById('sort-button').innerHTML=`${labels[sortMode]} <span>⌄</span>`;
+const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+function safeLink(raw) {
+  try {
+    const url = new URL(raw);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : '#';
+  } catch {
+    return '#';
+  }
 }
-async function runSearch(raw,lensOverride){const parsed=parseLens(raw);if(!parsed.query){toast('Enter a search query first.');input.focus();return}const lens=parsed.explicit?parsed.lens:(lensOverride||activeLens);setActiveLens(lens);input.value=parsed.query;document.getElementById('hero').hidden=true;document.getElementById('starter').hidden=true;document.querySelector('.bottom-note').hidden=true;document.getElementById('results').hidden=false;document.getElementById('results-title').textContent=parsed.query;document.getElementById('thread-date').textContent='INDEX SNAPSHOT · '+new Date().toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}).toUpperCase();document.getElementById('source-list').innerHTML=`<div class="source-empty">${document.getElementById('live-search').checked?'Searching the web and your local index…':'Searching your local index…'}</div>`;saveHistory(parsed.query);document.getElementById('results').scrollIntoView({behavior:'smooth',block:'start'});
-  try{const params=new URLSearchParams({q:parsed.query,lens,limit:'30',live:document.getElementById('live-search').checked?'1':'0'});const response=await fetch('/api/search?'+params);const data=await response.json();if(!response.ok)throw new Error(data.error||'Search request failed.');if(data.live_error&&document.getElementById('live-search').checked&&lens==='standard'){try{const fallback=await browserWikipediaSearch(parsed.query);if(fallback.length){const local=data.results||[],merged=[...fallback,...local.filter(item=>!fallback.some(hit=>hit.url===item.url))].slice(0,30);data.results=merged;data.total=merged.length;data.provider='Wikipedia browser fallback';data.live_error='';data.answer=answerFromExcerpts(parsed.query,merged)}}catch(error){data.live_error+=`; browser fallback: ${error.message}`}}renderResults(data)}catch(error){document.getElementById('source-list').innerHTML=`<div class="source-empty">${escapeHTML(error.message)}<br>Start Prism with <code>python3 server.py</code> to enable the local search index.</div>`;document.getElementById('consensus-content').textContent='The local search service is not connected.';document.getElementById('fault-content').textContent='No evidence can be retrieved until the local index is available.';document.getElementById('result-count').textContent='INDEX OFFLINE';document.getElementById('lens-banner').innerHTML='<span class="lens-label">SEARCH STATUS</span><strong>Local index unavailable</strong>'}}
-function saveHistory(query){try{let history=JSON.parse(localStorage.getItem('prism-history')||'[]');history=[query,...history.filter(item=>item!==query)].slice(0,6);localStorage.setItem('prism-history',JSON.stringify(history))}catch{}}
-async function refreshStatus(){try{const response=await fetch('/api/status');if(!response.ok)return;const status=await response.json();document.getElementById('index-count').textContent=`${status.documents} PAGES · ${status.sites} SITES`;document.getElementById('index-stats').textContent=`${status.documents} pages · ${status.sites} sites`;status.active_crawls.forEach(job=>{activeJobs.add(job.id);pollJob(job.id)})}catch{document.getElementById('index-count').textContent='INDEX OFFLINE';document.getElementById('index-stats').textContent='server not connected'}}
-function showCrawlStatus(message,isError=false,progress=null){const status=document.getElementById('crawl-status');status.hidden=false;status.classList.toggle('error',isError);status.innerHTML=`${escapeHTML(message)}${progress===null?'':`<div class="progress-track"><i style="width:${Math.max(5,Math.min(100,progress))}%"></i></div>`}`}
-async function pollJob(id){if(activeJobs.has(id)&&document.getElementById('crawl-status').dataset.polling===id)return;activeJobs.add(id);document.getElementById('crawl-status').dataset.polling=id;const button=document.getElementById('crawl-submit');button.disabled=true;let finished=false;while(!finished){try{const response=await fetch('/api/crawl/'+encodeURIComponent(id));const job=await response.json();if(!response.ok)throw new Error(job.error||'Could not read crawl status.');const progress=Math.min(95,Math.max(8,(job.visited/Math.max(job.max_pages||100,1))*100));showCrawlStatus(`${job.status==='queued'?'Queued':job.status==='running'?'Crawling':'Finished'} · ${job.visited}/${job.max_pages} visited · ${job.indexed} indexed · ${job.sites} sites · ${job.queued} queued`,false,job.status==='completed'||job.status==='completed_with_errors'?100:progress);if(['completed','completed_with_errors'].includes(job.status)){finished=true;activeJobs.delete(id);const detail=job.errors?.length?` First error: ${job.errors[0].message} (${job.errors[0].url})`:'';const networkHint=job.indexed===0&&job.errors?.some(error=>/resolve|network|timed out|urlopen/i.test(error.message))?' The preview may restrict outbound web access; try running Prism on a network-enabled machine.':'';showCrawlStatus(`${job.indexed} pages indexed across ${job.sites} sites from seed ${new URL(job.seed).hostname}.${job.skipped?` ${job.skipped} skipped.`:''}${detail}${networkHint}`,job.indexed===0);button.disabled=false;document.getElementById('crawl-status').dataset.polling='';await refreshStatus();if(input.value.trim())runSearch(input.value,activeLens)}else await new Promise(resolve=>setTimeout(resolve,1100))}catch(error){finished=true;activeJobs.delete(id);button.disabled=false;showCrawlStatus(error.message,true);document.getElementById('crawl-status').dataset.polling=''}}}
-document.getElementById('search-form').addEventListener('submit',event=>{event.preventDefault();sortMode='best';runSearch(input.value)});
-input.addEventListener('input',()=>document.getElementById('clear-button').style.display=input.value?'block':'none');
-document.getElementById('clear-button').addEventListener('click',()=>{input.value='';input.focus()});
-document.querySelectorAll('.lens-chip').forEach(button=>button.addEventListener('click',()=>{const query=input.value.trim()||document.getElementById('results-title').textContent;if(query){sortMode='best';runSearch(query,button.dataset.lens)}else{setActiveLens(button.dataset.lens);toast(`${lensInfo[activeLens].name} selected. Add a query to search.`)}}));
-document.getElementById('crawl-form').addEventListener('submit',async event=>{event.preventDefault();const url=document.getElementById('url-input').value.trim();const button=document.getElementById('crawl-submit');button.disabled=true;showCrawlStatus('Checking the address and queuing a polite crawl…');try{const response=await fetch('/api/crawl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,max_pages:Number(document.getElementById('page-limit').value),scope:document.getElementById('crawl-scope').value,max_depth:5})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not start the crawl.');pollJob(data.id)}catch(error){button.disabled=false;showCrawlStatus(error.message,true)}});
-document.getElementById('new-search').addEventListener('click',()=>{document.getElementById('results').hidden=true;document.getElementById('hero').hidden=false;document.getElementById('starter').hidden=false;document.querySelector('.bottom-note').hidden=false;input.value='';window.scrollTo({top:0,behavior:'smooth'});input.focus()});
-document.getElementById('next-angles').addEventListener('click',event=>{const button=event.target.closest('[data-query]');if(button){sortMode='best';runSearch(button.dataset.query)}});
-document.getElementById('sort-button').addEventListener('click',()=>{sortMode=sortMode==='best'?'newest':sortMode==='newest'?'oldest':'best';if(latestData)renderResults(latestData)});
-document.getElementById('history-button').addEventListener('click',()=>{const panel=document.getElementById('recent-panel');let history=[];try{history=JSON.parse(localStorage.getItem('prism-history')||'[]')}catch{}if(!history.length){toast('Your searches will appear here.');return}panel.innerHTML=`<div class="recent-head">RECENT SEARCHES <button class="recent-clear">CLEAR</button></div>${history.map(query=>`<button class="recent-item">${escapeHTML(query)}</button>`).join('')}`;panel.hidden=!panel.hidden});
-document.getElementById('recent-panel').addEventListener('click',event=>{if(event.target.matches('.recent-clear')){localStorage.removeItem('prism-history');event.currentTarget.hidden=true;toast('Search history cleared.')}else if(event.target.matches('.recent-item')){runSearch(event.target.textContent);event.currentTarget.hidden=true}});
-document.addEventListener('click',event=>{if(!event.target.closest('.history-button')&&!event.target.closest('.recent-panel'))document.getElementById('recent-panel').hidden=true});
-document.getElementById('feedback-button').addEventListener('click',()=>{document.getElementById('url-input').focus();window.scrollTo({top:0,behavior:'smooth'})});
-refreshStatus();
+
+function formatDate(raw) {
+  if (!raw) return '';
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? String(raw).slice(0, 30) : date.toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
+}
+
+function toast(message) {
+  const node = document.getElementById('toast');
+  node.textContent = message;
+  node.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove('show'), 2600);
+}
+
+function showAnswer(data) {
+  const card = document.getElementById('answer-card');
+  const answer = data.answer;
+  if (!answer || !answer.text) {
+    card.hidden = true;
+    return;
+  }
+  const isMath = answer.kind === 'calculation';
+  const sourceName = data.answer_source || answer.label || 'Sources';
+  card.hidden = false;
+  document.getElementById('answer-kicker').textContent = isMath ? 'STEP-BY-STEP SOLUTION' : `QUICK ANSWER · ${sourceName.toUpperCase()}`;
+  document.getElementById('answer-kind').textContent = isMath ? 'MATH' : (answer.kind || 'answer').toUpperCase();
+  document.getElementById('answer-text').textContent = answer.text;
+
+  const steps = answer.steps || [];
+  document.getElementById('answer-steps').hidden = !steps.length;
+  document.getElementById('answer-steps-list').innerHTML = steps.map(step =>
+    `<li><span class="step-op">${escapeHTML(step.op)}</span><span class="step-after">→ ${escapeHTML(step.after)}</span></li>`
+  ).join('');
+
+  document.getElementById('answer-citations').innerHTML = (answer.citations || []).map((cite, index) =>
+    `<a href="${escapeHTML(safeLink(cite.url))}" target="_blank" rel="noopener noreferrer"><b>${index + 1}</b>${escapeHTML(cite.domain || cite.title || 'source')} ↗</a>`
+  ).join('');
+  document.getElementById('answer-note').textContent = answer.note || '';
+}
+
+function renderSource(doc) {
+  const date = doc.published ? formatDate(doc.published) : formatDate(doc.fetched_at);
+  const meta = [doc.domain, doc.provider, date].filter(Boolean).map(escapeHTML).join(' <span>·</span> ');
+  return `<article class="source">
+    <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer">${escapeHTML(doc.title || doc.url)} ↗</a>
+    <p class="source-desc">${escapeHTML(doc.description || 'No snippet available.')}</p>
+    <div class="source-meta">${meta}</div>
+  </article>`;
+}
+
+function renderResults(data) {
+  const docs = data.results || [];
+  document.getElementById('result-count').textContent = `${data.total} ${data.total === 1 ? 'result' : 'results'}`;
+  document.getElementById('source-total').textContent = docs.length ? `(${docs.length})` : '';
+  if (data.query) document.getElementById('results-title').textContent = data.query;
+  showAnswer(data);
+  document.getElementById('source-head').hidden = !docs.length;
+  document.getElementById('results-footer').hidden = !docs.length;
+
+  const list = document.getElementById('source-list');
+  if (docs.length) {
+    list.innerHTML = docs.map(renderSource).join('');
+    return;
+  }
+  if (data.answer && data.answer.kind === 'calculation') {
+    list.innerHTML = '';
+    return;
+  }
+  const errors = (data.errors || []).map(error => `${error.provider}: ${String(error.message || '').slice(0, 80)}`).join('; ');
+  list.innerHTML = `<div class="source-empty">No results found${errors ? ` (${escapeHTML(errors)})` : ''}. Try different words or check the spelling.</div>`;
+}
+
+async function runSearch(raw) {
+  const query = String(raw || '').trim();
+  if (!query) {
+    toast('Enter a search or math expression first.');
+    input.focus();
+    return;
+  }
+  input.value = query;
+  clearButton.style.display = 'block';
+  document.body.classList.add('searching');
+  document.getElementById('intro').hidden = true;
+  document.getElementById('results').hidden = false;
+  document.getElementById('answer-card').hidden = true;
+  document.getElementById('results-title').textContent = query;
+  document.getElementById('result-count').textContent = 'Searching…';
+  document.getElementById('source-head').hidden = false;
+  document.getElementById('results-footer').hidden = false;
+  document.getElementById('source-total').textContent = '';
+  document.getElementById('source-list').innerHTML = '<div class="source-empty">Searching the web…</div>';
+  window.scrollTo({top: 0, behavior: 'smooth'});
+
+  try {
+    const params = new URLSearchParams({q: query, limit: '20'});
+    const response = await fetch('/api/search?' + params);
+    const data = await response.json();
+    if (!response.ok || data.error) throw new Error(data.error || 'Search request failed.');
+    renderResults(data);
+  } catch (error) {
+    document.getElementById('answer-card').hidden = true;
+    document.getElementById('result-count').textContent = 'Offline';
+    document.getElementById('source-list').innerHTML = `<div class="source-empty">${escapeHTML(error.message)}<br>Start Prism with <code>python3 server.py</code> to enable search.</div>`;
+  }
+}
+
+document.getElementById('search-form').addEventListener('submit', event => {
+  event.preventDefault();
+  runSearch(input.value);
+});
+
+input.addEventListener('input', () => {
+  clearButton.style.display = input.value ? 'block' : 'none';
+});
+
+clearButton.addEventListener('click', () => {
+  input.value = '';
+  clearButton.style.display = 'none';
+  input.focus();
+});
+
