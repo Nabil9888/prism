@@ -1088,7 +1088,8 @@
 
     const docs = [];
     const seen = new Set();
-    const lists = [wikipedia.docs || [], prism.docs || [], weather.docs || []];
+    const wikiDocs = wikipedia.docs || [];
+    const lists = [[...wikiDocs.slice(0, 5), ...(prism.docs || []), ...wikiDocs.slice(5), ...(weather.docs || [])]];
     for (const list of lists) {
       for (const doc of list) {
         if (!doc || !doc.url || seen.has(doc.url)) continue;
