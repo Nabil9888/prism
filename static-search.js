@@ -1,0 +1,1036 @@
+/* Static-host fallback: live search, weather and math in the browser when /api/search is not available. */
+(function () {
+  'use strict';
+
+  const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+  const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const STOP_WORDS = new Set([
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'best', 'by', 'can', 'do', 'does', 'for', 'from',
+    'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'please', 'tell', 'that', 'the',
+    'their', 'this', 'to', 'top', 'was', 'what', 'when', 'where', 'which', 'who', 'whom', 'why',
+    'will', 'with', 'would', 'you', 'your'
+  ]);
+  const LIVE_TRANSACTIONAL = /\b(weather|forecast|temperature|news|latest|best|top|buy|price|near me|vs|versus|how to|why|stock|score|live)\b/i;
+  const ANSWER_PREFIXES = /^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|calculate|compute|solve)\b[\s:]*/i;
+  const WEATHER_RE = /\b(weather|forecast|temperature|how (?:hot|cold)|raining|rain|snowing|snow)\b/i;
+
+  const cleanText = (value, limit = 700) => String(value || '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, limit);
+
+  const domainFromUrl = raw => {
+    try { return new URL(raw).hostname.replace(/^www\./, ''); } catch { return ''; }
+  };
+
+  const liveDoc = (url, title, description, published, provider) => {
+    let href;
+    try { href = new URL(url).href; } catch { return null; }
+    if (!/^https?:/i.test(href)) return null;
+    return {
+      url: href,
+      domain: domainFromUrl(href),
+      title: cleanText(title, 300) || domainFromUrl(href) || 'Source',
+      description: cleanText(description, 700),
+      published: published || '',
+      fetched_at: new Date().toISOString().slice(0, 19) + '+00:00',
+      provider
+    };
+  };
+
+  const queryTerms = text => {
+    const terms = [];
+    for (const token of String(text || '').toLowerCase().match(/[a-z0-9]+/g) || []) {
+      if (token.length > 1 && !STOP_WORDS.has(token) && !terms.includes(token)) terms.push(token);
+    }
+    return terms;
+  };
+
+  const tokenMatches = (left, right) => left === right ||
+    (left.length >= 4 && right.length >= 4 && (left.startsWith(right) || right.startsWith(left)));
+
+  const wantsWikipedia = query => {
+    const q = query.toLowerCase().trim();
+    if (/^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|how (?:does|do|is|are))\b/.test(q)) return true;
+    const terms = queryTerms(q);
+    return terms.length >= 1 && terms.length <= 3 && !LIVE_TRANSACTIONAL.test(q);
+  };
+
+  async function wikipediaFallback(query, limit) {
+    const searchUrl = 'https://en.wikipedia.org/w/rest.php/v1/search/page?q=' +
+      encodeURIComponent(query) + '&limit=' + Math.min(Math.max(limit, 3), 20);
+    const response = await fetch(searchUrl, {headers: {'Accept': 'application/json'}});
+    if (!response.ok) throw new Error('Wikipedia search failed.');
+    const payload = await response.json();
+    const pages = payload.pages || [];
+    const docs = [];
+    let answer = null;
+    const terms = queryTerms(query);
+    for (let index = 0; index < pages.length && docs.length < limit; index++) {
+      const page = pages[index];
+      const title = cleanText(page.title, 300);
+      const description = cleanText(page.description || page.excerpt || '', 700);
+      const key = page.key || title;
+      const url = 'https://en.wikipedia.org/wiki/' + encodeURIComponent(String(key).replace(/ /g, '_'));
+      const doc = liveDoc(url, title, description, '', 'Wikipedia');
+      if (!doc) continue;
+      if (index === 0 && terms.length) {
+        const titleTerms = queryTerms(title);
+        const covered = terms.filter(term => titleTerms.some(candidate => tokenMatches(term, candidate))).length / terms.length;
+        const skipTitle = title.toLowerCase().startsWith('list of') || title.toLowerCase().includes('disambiguation');
+        const skipDesc = description.toLowerCase().includes('topics referred to') || description.toLowerCase().includes('may refer to');
+        if (covered >= 0.75 && !skipTitle && !skipDesc) {
+          try {
+            const summaryResponse = await fetch(
+              'https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title.replace(/ /g, '_')),
+              {headers: {'Accept': 'application/json'}}
+            );
+            if (summaryResponse.ok) {
+              const summary = await summaryResponse.json();
+              const extract = cleanText(summary.extract || '', 1200);
+              if (extract && summary.type !== 'disambiguation') {
+                const summaryUrl = summary.content_urls?.desktop?.page || url;
+                doc.description = extract.slice(0, 700);
+                doc.url = summaryUrl;
+                doc.domain = domainFromUrl(summaryUrl) || 'en.wikipedia.org';
+                let short = extract.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ').trim();
+                if (short.length > 520) short = short.slice(0, 517).replace(/\s+\S*$/, '') + '…';
+                if (short) {
+                  doc.published = String(summary.timestamp || '').slice(0, 10);
+                  answer = {
+                    text: short,
+                    citations: [{title, url: summaryUrl, domain: 'en.wikipedia.org'}],
+                    kind: 'encyclopedia',
+                    label: 'Wikipedia summary',
+                    note: 'Condensed from the linked encyclopedia article. Check the article for details, dates and references.'
+                  };
+                }
+              }
+            }
+          } catch (error) {
+            /* Keep the search result even if the summary request fails. */
+          }
+        }
+      }
+      docs.push(doc);
+    }
+    return {docs, answer, called: true};
+  }
+
+  async function ddgFallback(query) {
+    const url = 'https://api.duckduckgo.com/?q=' + encodeURIComponent(query) +
+      '&format=json&no_html=1&skip_disambig=1';
+    const response = await fetch(url, {headers: {'Accept': 'application/json'}});
+    if (!response.ok) throw new Error('DuckDuckGo request failed.');
+    const data = await response.json();
+    const text = cleanText(data.AbstractText || data.Answer || data.Definition || '', 900);
+    const sourceUrl = data.AbstractURL || data.DefinitionURL || '';
+    const heading = cleanText(data.Heading || data.DefinitionSource || query, 300);
+    const docs = [];
+    let answer = null;
+    if (text && sourceUrl) {
+      const doc = liveDoc(sourceUrl, heading, text, '', 'DuckDuckGo');
+      if (doc) {
+        docs.push(doc);
+        const short = text.length <= 520 ? text : text.slice(0, 517).replace(/\s+\S*$/, '') + '…';
+        answer = {
+          text: short,
+          citations: [{title: heading, url: doc.url, domain: doc.domain}],
+          kind: 'abstract',
+          label: 'DuckDuckGo instant answer',
+          note: 'An abstract supplied by DuckDuckGo. It can be incomplete or out of date.'
+        };
+      }
+    }
+    const addTopic = item => {
+      if (!item || docs.length >= 8 || !item.FirstURL || !item.Text) return;
+      const label = cleanText(item.Text, 500);
+      const title = label.split(' - ')[0].slice(0, 120) || heading;
+      const doc = liveDoc(item.FirstURL, title, label, '', 'DuckDuckGo');
+      if (doc) docs.push(doc);
+    };
+    for (const item of Array.isArray(data.RelatedTopics) ? data.RelatedTopics : []) {
+      if (Array.isArray(item?.Topics)) item.Topics.forEach(addTopic);
+      else addTopic(item);
+      if (docs.length >= 8) break;
+    }
+    return {docs, answer, called: true};
+  }
+
+  async function weatherFallback(query) {
+    if (!WEATHER_RE.test(query)) return {docs: [], answer: null, called: false};
+    let location = '';
+    const match = query.match(/\b(?:in|for|at)\s+([A-Za-z0-9À-ÿ][\w .,'\-]{1,60}?)(?:\s+(?:today|now|tomorrow|this week|right now|tonight))?\s*[?]?$/i);
+    if (match) {
+      location = match[1].replace(/^[ .,?]+|[ .,?]+$/g, '');
+    } else {
+      location = query.replace(/\b(weather|forecast|temperature|today|now|tomorrow|right now|what is the|what's the|how hot is it|how cold is it|in|at|for)\b/gi, ' ')
+        .replace(/\s+/g, ' ').replace(/^[ ?.]+|[ ?.]+$/g, '');
+    }
+    if (!location || location.length > 80) return {docs: [], answer: null, called: false};
+    const response = await fetch('https://wttr.in/' + encodeURIComponent(location) + '?format=j1', {headers: {'Accept': 'application/json'}});
+    if (!response.ok) throw new Error('Weather request failed.');
+    const payload = await response.json();
+    const current = (payload.current_condition || [{}])[0];
+    const place = location.trim().toLowerCase().replace(/\b\w/g, letter => letter.toUpperCase()) ||
+      (((payload.nearest_area || [{}])[0].areaName || [{}])[0].value) || location;
+    const desc = (((current.weatherDesc || [{}])[0]).value) || 'current conditions';
+    const tempC = current.temp_C;
+    if (tempC === undefined || tempC === null) throw new Error('Weather source returned no temperature.');
+    let text = 'Right now in ' + place + ': ' + desc.toLowerCase() + ', ' + tempC + '°C (' + current.temp_F +
+      '°F). It feels like ' + current.FeelsLikeC + '°C. Humidity is ' + current.humidity + '% and wind is ' +
+      current.windspeedKmph + ' km/h.';
+    const days = payload.weather || [];
+    if (days.length) {
+      text += " Today's forecast range is " + (days[0].mintempC ?? '?') + '°C to ' + (days[0].maxtempC ?? '?') + '°C.';
+    }
+    text += ' Observed at ' + (current.observation_time || 'an unknown time') + ' local time.';
+    const url = 'https://wttr.in/' + encodeURIComponent(location);
+    const doc = liveDoc(url, 'Current weather in ' + place, text, '', 'wttr.in');
+    const answer = {
+      text,
+      citations: [{title: 'wttr.in weather for ' + place, url, domain: 'wttr.in'}],
+      kind: 'weather',
+      label: 'Live weather',
+      note: 'Current conditions from wttr.in. Forecasts are estimates; check your local weather service for warnings.'
+    };
+    return {docs: doc ? [doc] : [], answer, called: true};
+  }
+
+  function extractiveAnswer(docs, query) {
+    if (!docs.length) return null;
+    const terms = queryTerms(query);
+    const picks = [];
+    for (const doc of docs.slice(0, 5)) {
+      const description = doc.description || '';
+      if (description.length < 35) continue;
+      const sentences = description.split(/(?<=[.!?])\s+/).map(item => item.trim()).filter(item => item.length >= 30);
+      let best = null;
+      let bestScore = 0;
+      for (const sentence of sentences) {
+        const lower = sentence.toLowerCase();
+        const overlap = terms.length ? terms.filter(term => lower.includes(term)).length : 0;
+        let score = (overlap / Math.max(terms.length, 1)) + (terms.length && lower.includes(terms.join(' ')) ? 0.35 : 0);
+        if (/\b(is|are|was|were|refers to|means|defined as|offers|allows|describes|process by which|consists of)\b/.test(lower)) score += 0.45;
+        if (/^(learn|in this article|read more|discover|explore|find)\b/.test(lower)) score -= 0.45;
+        if (score > bestScore) { best = sentence; bestScore = score; }
+      }
+      if (best && bestScore > 0) picks.push({score: bestScore, sentence: best, doc});
+    }
+    if (!picks.length) return null;
+    picks.sort((a, b) => b.score - a.score);
+    const chosen = [];
+    const seen = new Set();
+    for (const pick of picks) {
+      const key = pick.sentence.toLowerCase().slice(0, 100);
+      if (seen.has(key) || chosen.some(item => item.doc.url === pick.doc.url)) continue;
+      seen.add(key);
+      chosen.push(pick);
+      if (chosen.length === 2) break;
+    }
+    if (!chosen.length) return null;
+    const text = chosen.map((pick, index) => {
+      const sentence = pick.sentence;
+      const base = (sentence.endsWith('…') || sentence.endsWith('...')) ? sentence.replace(/[ .…]+$/, '') + '…' : sentence.trim();
+      return base + ' [' + (index + 1) + ']';
+    }).join(' ');
+    return {
+      text,
+      citations: chosen.map(pick => ({title: pick.doc.title, url: pick.doc.url, domain: pick.doc.domain})),
+      kind: 'excerpts',
+      label: 'Top passages',
+      note: 'These sentences are copied from the linked pages. They are not a generated summary. Open the links to check context.'
+    };
+  }
+
+  /* ---------- Math solver ---------- */
+
+  const MATH_CONSTANTS = {pi: Math.PI, e: Math.E, tau: Math.PI * 2};
+  const MATH_PREC = {'+': 1, '-': 1, '*': 2, '/': 2, '//': 2, '%': 2, '^': 3};
+  const MATH_FUNC_NAMES = 'sqrt|cbrt|sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|ln|log|log10|log2|exp|abs|floor|ceil|factorial|fact|round|pow|min|max';
+
+  class ParseError extends Error {}
+  class CalcError extends Error {}
+
+  const factorialFn = value => {
+    if (value < 0 || Math.trunc(value) !== value || value > 170) throw new CalcError('Factorial needs a whole number from 0 to 170.');
+    let result = 1;
+    for (let i = 2; i <= value; i++) result *= i;
+    return result;
+  };
+
+  const MATH_FUNCS = {
+    sqrt: [Math.sqrt, 1, 1],
+    cbrt: [Math.cbrt, 1, 1],
+    sin: [Math.sin, 1, 1],
+    cos: [Math.cos, 1, 1],
+    tan: [Math.tan, 1, 1],
+    asin: [Math.asin, 1, 1],
+    acos: [Math.acos, 1, 1],
+    atan: [Math.atan, 1, 1],
+    sinh: [Math.sinh, 1, 1],
+    cosh: [Math.cosh, 1, 1],
+    tanh: [Math.tanh, 1, 1],
+    ln: [Math.log, 1, 1],
+    log: [(...args) => args.length === 1 ? Math.log10(args[0]) : Math.log(args[0]) / Math.log(args[1]), 1, 2],
+    log10: [Math.log10, 1, 1],
+    log2: [Math.log2, 1, 1],
+    exp: [Math.exp, 1, 1],
+    abs: [Math.abs, 1, 1],
+    floor: [Math.floor, 1, 1],
+    ceil: [Math.ceil, 1, 1],
+    factorial: [factorialFn, 1, 1],
+    fact: [factorialFn, 1, 1],
+    round: [(value, digits = 0) => {
+      const factor = 10 ** Math.trunc(digits);
+      return Math.round(value * factor) / factor;
+    }, 1, 2],
+    pow: [(left, right) => applyBin('^', left, right), 2, 2],
+    min: [(...args) => Math.min(...args), 2, 10],
+    max: [(...args) => Math.max(...args), 2, 10]
+  };
+
+  function applyBin(op, left, right) {
+    if (op === '+') return left + right;
+    if (op === '-') return left - right;
+    if (op === '*') return left * right;
+    if (op === '/') {
+      if (right === 0) throw new CalcError('Division by zero is undefined.');
+      return left / right;
+    }
+    if (op === '//') {
+      if (right === 0) throw new CalcError('Division by zero is undefined.');
+      return Math.floor(left / right);
+    }
+    if (op === '%') {
+      if (right === 0) throw new CalcError('Division by zero is undefined.');
+      return left - Math.floor(left / right) * right;
+    }
+    if (op === '^') {
+      if (Math.abs(right) > 1000) throw new CalcError('Exponent is too large.');
+      if (left < 0 && !Number.isInteger(right)) throw new CalcError('This expression has no real value.');
+      return left ** right;
+    }
+    throw new CalcError('Unsupported operator.');
+  }
+
+  function formatNumber(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new CalcError('This expression has no real value.');
+    if (Math.abs(value) < 1e-12) return '0';
+    if (Number.isInteger(value) && Math.abs(value) < 1e15) return String(value);
+    return Number(value.toPrecision(12)).toString();
+  }
+
+  function renderMath(node, parentPrec = 0, parentOp = '', isRight = false) {
+    let text;
+    let prec;
+    if (node.kind === 'num') {
+      text = formatNumber(node.value);
+      prec = 5;
+    } else if (node.kind === 'name') {
+      text = node.name;
+      prec = 5;
+    } else if (node.kind === 'call') {
+      text = node.func + '(' + node.args.map(arg => renderMath(arg)).join(', ') + ')';
+      prec = 5;
+    } else if (node.kind === 'un') {
+      let inner = renderMath(node.left, 4);
+      if (node.left.kind === 'un') inner = '(' + inner + ')';
+      text = '-' + inner;
+      prec = 4;
+    } else {
+      prec = MATH_PREC[node.op];
+      let left = renderMath(node.left, prec, node.op, false);
+      let right = renderMath(node.right, prec, node.op, true);
+      if (node.op === '^' && node.left.kind === 'un') left = '(' + left + ')';
+      text = left + ' ' + node.op + ' ' + right;
+    }
+    if (node.kind === 'bin' && prec < parentPrec) return '(' + text + ')';
+    if (node.kind === 'bin' && prec === parentPrec) {
+      if (isRight && ['-', '/', '//'].includes(parentOp)) return '(' + text + ')';
+      if (!isRight && parentOp === '^' && node.op === '^') return '(' + text + ')';
+    }
+    return text;
+  }
+
+  class MathSolver {
+    constructor(root) {
+      this.root = root;
+      this.steps = [];
+    }
+
+    solve() {
+      this.evalNode(this.root);
+      return this.root.value;
+    }
+
+    record(expression, value) {
+      if (this.steps.length < 80) this.steps.push({op: expression + ' = ' + formatNumber(value), after: renderMath(this.root)});
+    }
+
+    toNumber(node, value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) throw new CalcError('This expression has no real value.');
+      node.kind = 'num';
+      node.value = value;
+      node.op = '';
+      node.left = null;
+      node.right = null;
+      node.func = '';
+      node.args = null;
+      node.name = '';
+    }
+
+    evalNode(node) {
+      if (node.kind === 'num') return;
+      if (node.kind === 'name') {
+        const before = node.name;
+        const value = MATH_CONSTANTS[node.name];
+        this.toNumber(node, value);
+        this.record(before, value);
+        return;
+      }
+      if (node.kind === 'un') {
+        this.evalNode(node.left);
+        this.toNumber(node, -node.left.value);
+        return;
+      }
+      if (node.kind === 'bin') {
+        this.evalNode(node.left);
+        this.evalNode(node.right);
+        const before = renderMath(node);
+        const value = applyBin(node.op, node.left.value, node.right.value);
+        this.toNumber(node, value);
+        this.record(before, value);
+        return;
+      }
+      if (node.kind === 'call') {
+        for (const arg of node.args) this.evalNode(arg);
+        const before = renderMath(node);
+        const info = MATH_FUNCS[node.func];
+        const value = info[0](...node.args.map(arg => arg.value));
+        this.toNumber(node, value);
+        this.record(before, value);
+      }
+    }
+  }
+
+  const calcError = (message, steps, note = 'Check the input and try again.') => ({
+    text: message, steps, citations: [], kind: 'calculation', label: 'Step-by-step math solver', note
+  });
+
+  function stripMathPrefix(query) {
+    let raw = String(query || '').trim();
+    for (let i = 0; i < 2; i++) {
+      raw = raw.replace(/^(?:please\s+|can you\s+|how (?:do|would|can) (?:i|you|we)\s+)?(?:solve|calculate|compute|evaluate|simplify)\b[\s:]*/i, '');
+    }
+    raw = raw.replace(ANSWER_PREFIXES, '').trim();
+    raw = raw.replace(/^for\s+[a-z]\s*[:,]?\s*/i, '').trim();
+    return raw;
+  }
+
+  function looksLikeMath(raw) {
+    const text = raw.trim().toLowerCase();
+    if (!text || text.length > 200) return false;
+    const words = text.match(/[a-z]+/g) || [];
+    for (const word of words) {
+      if (has(MATH_FUNCS, word) || has(MATH_CONSTANTS, word) || word === 'of' || word === 'percent' || word.length === 1) continue;
+      if (new RegExp('\\b' + escapeRegExp(word) + '\\s*\\(').test(text)) return true;
+      return false;
+    }
+    const hasDigit = /\d/.test(text);
+    const hasMathSymbol = /[=+\-*/^%()!−×÷]/.test(text);
+    const hasMathWord = words.some(word => has(MATH_FUNCS, word) || has(MATH_CONSTANTS, word));
+    const hasImplicitVariable = /\d\s*[a-z](?![a-z])/.test(text);
+    if (hasDigit && (hasMathSymbol || hasMathWord || hasImplicitVariable)) return true;
+    return text.includes('=') && words.length > 0;
+  }
+
+  function mathErrorMessage(raw) {
+    const lower = raw.toLowerCase();
+    let match;
+    const funcPattern = /\b([a-z_][a-z0-9_]*)\s*\(/g;
+    while ((match = funcPattern.exec(lower))) {
+      if (!has(MATH_FUNCS, match[1]) && match[1].length > 1) {
+        return "Unknown function '" + match[1] + "'. Try sqrt, sin, log, or another supported function.";
+      }
+    }
+    const open = (raw.match(/\(/g) || []).length;
+    const close = (raw.match(/\)/g) || []).length;
+    if (open > close) return 'Check the parentheses. A closing parenthesis is missing.';
+    if (close > open) return 'Check the parentheses. There is an extra closing parenthesis.';
+    const stripped = raw.trim();
+    if (/[+\-*/^%]\s*$/.test(stripped)) return 'The expression ends with an operator. Add a number after it.';
+    if (/[+\-*/^%]\s*[*/^%]/.test(stripped)) return 'Check the operators. Two operators cannot follow each other like that.';
+    return 'This math expression has a syntax error. Check the operators, parentheses, and numbers.';
+  }
+
+  function prepareMathText(raw, allowVariables = false) {
+    let text = raw.replace(/−/g, '-').replace(/×/g, '*').replace(/÷/g, '/');
+    text = text.replace(/(\d+(?:\.\d+)?)!/g, 'factorial($1)');
+    text = text.replace(/(\d|\))\s*\(/g, '$1*(');
+    text = text.replace(/\)\s*(\d)/g, ')*$1');
+    text = text.replace(new RegExp('(\\d)\\s*(' + MATH_FUNC_NAMES + '|pi|tau)\\b', 'g'), '$1*$2');
+    text = text.replace(new RegExp('\\)\\s*(' + MATH_FUNC_NAMES + '|pi|tau)\\b', 'g'), ')*$1');
+    text = text.replace(/\b(pi|tau)\s*\(/g, '$1*(');
+    if (allowVariables) {
+      text = text.replace(/(\d)\s*([a-z])\b/g, '$1*$2');
+      text = text.replace(/\)\s*([a-z])\b/g, ')*$1');
+      text = text.replace(/(^|[^a-z])([a-z])\s*\(/g, '$1$2*(');
+    }
+    return text;
+  }
+
+  function tokenize(text) {
+    const tokens = [];
+    let index = 0;
+    while (index < text.length) {
+      const char = text[index];
+      if (/\s/.test(char)) { index++; continue; }
+      if (/[0-9.]/.test(char)) {
+        const match = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(text.slice(index));
+        if (!match) throw new ParseError('bad number');
+        tokens.push({type: 'num', value: match[0]});
+        index += match[0].length;
+        continue;
+      }
+      if (/[a-zA-Z_]/.test(char)) {
+        const match = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(text.slice(index));
+        tokens.push({type: 'name', value: match[0].toLowerCase()});
+        index += match[0].length;
+        continue;
+      }
+      const pair = text.slice(index, index + 2);
+      if (pair === '**' || pair === '//') {
+        tokens.push({type: 'op', value: pair});
+        index += 2;
+        continue;
+      }
+      if ('+-*/^%(),!'.includes(char)) {
+        tokens.push({type: 'op', value: char});
+        index++;
+        continue;
+      }
+      throw new ParseError('bad character');
+    }
+    tokens.push({type: 'eof', value: ''});
+    return tokens;
+  }
+
+  class Parser {
+    constructor(tokens, allowVariables) {
+      this.tokens = tokens;
+      this.pos = 0;
+      this.allowVariables = allowVariables;
+    }
+
+    peek() { return this.tokens[this.pos]; }
+    take() { return this.tokens[this.pos++]; }
+    match(value) {
+      if (this.peek().type === 'op' && this.peek().value === value) { this.pos++; return true; }
+      return false;
+    }
+    parse() {
+      const node = this.parseAdd();
+      if (this.peek().type !== 'eof') throw new ParseError('unexpected token');
+      return node;
+    }
+    parseAdd() {
+      let left = this.parseMul();
+      while (this.peek().type === 'op' && (this.peek().value === '+' || this.peek().value === '-')) {
+        const op = this.take().value;
+        left = {kind: 'bin', op, left, right: this.parseMul()};
+      }
+      return left;
+    }
+    parseMul() {
+      let left = this.parseUnary();
+      while (this.peek().type === 'op' && ['*', '/', '//', '%'].includes(this.peek().value)) {
+        const op = this.take().value;
+        left = {kind: 'bin', op, left, right: this.parseUnary()};
+      }
+      return left;
+    }
+    parseUnary() {
+      if (this.peek().type === 'op' && (this.peek().value === '+' || this.peek().value === '-')) {
+        const op = this.take().value;
+        const operand = this.parseUnary();
+        return op === '-' ? {kind: 'un', left: operand} : operand;
+      }
+      return this.parsePower();
+    }
+    parsePower() {
+      const base = this.parsePostfix();
+      if (this.peek().type === 'op' && (this.peek().value === '^' || this.peek().value === '**')) {
+        this.take();
+        return {kind: 'bin', op: '^', left: base, right: this.parseUnary()};
+      }
+      return base;
+    }
+    parsePostfix() {
+      let node = this.parsePrimary();
+      while (this.peek().type === 'op' && this.peek().value === '!') {
+        this.take();
+        node = {kind: 'call', func: 'factorial', args: [node]};
+      }
+      return node;
+    }
+    parsePrimary() {
+      const token = this.take();
+      if (token.type === 'num') {
+        const value = parseFloat(token.value);
+        if (!Number.isFinite(value)) throw new ParseError('bad number');
+        return {kind: 'num', value, raw: token.value};
+      }
+      if (token.type === 'name') {
+        const name = token.value;
+        if (this.peek().type === 'op' && this.peek().value === '(') {
+          if (!has(MATH_FUNCS, name)) throw new ParseError('unknown function');
+          this.take();
+          const args = [];
+          if (!(this.peek().type === 'op' && this.peek().value === ')')) {
+            do { args.push(this.parseAdd()); } while (this.match(','));
+          }
+          if (!this.match(')')) throw new ParseError('missing parenthesis');
+          const info = MATH_FUNCS[name];
+          if (args.length < info[1] || args.length > info[2]) throw new ParseError('wrong number of values');
+          return {kind: 'call', func: name, args};
+        }
+        if (has(MATH_CONSTANTS, name)) return {kind: 'name', name};
+        if (this.allowVariables && /^[a-z]$/.test(name)) return {kind: 'name', name};
+        throw new ParseError('unknown name');
+      }
+      if (token.type === 'op' && token.value === '(') {
+        const node = this.parseAdd();
+        if (!this.match(')')) throw new ParseError('missing parenthesis');
+        return node;
+      }
+      throw new ParseError('unexpected token');
+    }
+  }
+
+  /* ---------- Fractions and equations ---------- */
+
+  const bigAbs = value => value < 0n ? -value : value;
+  function gcdBig(a, b) {
+    a = bigAbs(a);
+    b = bigAbs(b);
+    while (b) { const temp = a % b; a = b; b = temp; }
+    return a || 1n;
+  }
+
+  class Frac {
+    constructor(numerator, denominator = 1n) {
+      let n = BigInt(numerator);
+      let d = BigInt(denominator);
+      if (d === 0n) throw new CalcError('Division by zero is undefined.');
+      if (d < 0n) { n = -n; d = -d; }
+      const g = gcdBig(n, d);
+      this.n = n / g;
+      this.d = d / g;
+    }
+    add(other) { return new Frac(this.n * other.d + other.n * this.d, this.d * other.d); }
+    sub(other) { return new Frac(this.n * other.d - other.n * this.d, this.d * other.d); }
+    mul(other) { return new Frac(this.n * other.n, this.d * other.d); }
+    div(other) {
+      if (other.n === 0n) throw new CalcError('Division by zero is undefined.');
+      return new Frac(this.n * other.d, this.d * other.n);
+    }
+    neg() { return new Frac(-this.n, this.d); }
+    isZero() { return this.n === 0n; }
+    isOne() { return this.n === 1n && this.d === 1n; }
+    isNegative() { return this.n < 0n; }
+    compare(other) {
+      const left = this.n * other.d;
+      const right = other.n * this.d;
+      return left < right ? -1 : left > right ? 1 : 0;
+    }
+    toNumber() { return Number(this.n) / Number(this.d); }
+  }
+
+  function fracFromString(raw) {
+    const text = String(raw).trim();
+    if (/^-?\d+$/.test(text)) return new Frac(BigInt(text));
+    const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
+    if (!match) throw new CalcError('Unsupported number.');
+    const sign = match[1] === '-' ? -1n : 1n;
+    const decimals = match[3] || '';
+    let n = BigInt(match[2] + decimals);
+    let d = 10n ** BigInt(decimals.length);
+    const exponent = match[4] ? Number(match[4]) : 0;
+    if (exponent > 0) n *= 10n ** BigInt(exponent);
+    else if (exponent < 0) d *= 10n ** BigInt(-exponent);
+    return new Frac(sign * n, d);
+  }
+
+  function bigSqrt(value) {
+    if (value < 0n) return null;
+    if (value < 2n) return value;
+    let x0 = value / 2n;
+    let x1 = (x0 + value / x0) / 2n;
+    while (x1 < x0) { x0 = x1; x1 = (x0 + value / x0) / 2n; }
+    return x0;
+  }
+
+  const formatFraction = value => value.d === 1n ? value.n.toString() : value.n.toString() + '/' + value.d.toString();
+  const imaginaryText = value => value.isOne() ? 'i' : formatFraction(value) + 'i';
+
+  const trimPoly = poly => {
+    const result = poly.slice();
+    while (result.length > 1 && result[result.length - 1].isZero()) result.pop();
+    return result;
+  };
+  const polyAdd = (left, right) => {
+    const size = Math.max(left.length, right.length);
+    const zero = new Frac(0n);
+    const result = [];
+    for (let i = 0; i < size; i++) {
+      result.push((i < left.length ? left[i] : zero).add(i < right.length ? right[i] : zero));
+    }
+    return trimPoly(result);
+  };
+  const polySub = (left, right) => polyAdd(left, right.map(item => item.neg()));
+  const polyMul = (left, right) => {
+    const result = Array.from({length: left.length + right.length - 1}, () => new Frac(0n));
+    for (let i = 0; i < left.length; i++) {
+      for (let j = 0; j < right.length; j++) result[i + j] = result[i + j].add(left[i].mul(right[j]));
+    }
+    const trimmed = trimPoly(result);
+    if (trimmed.length > 3) throw new CalcError('Only linear and quadratic equations are supported.');
+    return trimmed;
+  };
+
+  function formatPoly(poly, variable) {
+    const terms = [];
+    for (let degree = poly.length - 1; degree >= 0; degree--) {
+      const coeff = poly[degree];
+      if (coeff.isZero()) continue;
+      const sign = coeff.isNegative() ? '-' : '+';
+      const amount = coeff.isNegative() ? coeff.neg() : coeff;
+      const value = formatFraction(amount);
+      let body;
+      if (degree === 0) body = value;
+      else {
+        const coeffText = amount.isOne() ? '' : (amount.d !== 1n ? '(' + value + ')' : value);
+        body = coeffText + (degree === 1 ? variable : variable + '^2');
+      }
+      terms.push([sign, body]);
+    }
+    if (!terms.length) return '0';
+    let result = (terms[0][0] === '-' ? '-' : '') + terms[0][1];
+    for (let i = 1; i < terms.length; i++) result += ' ' + terms[i][0] + ' ' + terms[i][1];
+    return result;
+  }
+
+  function sqrtFraction(value) {
+    if (value.isNegative()) return null;
+    const top = bigSqrt(value.n);
+    const bottom = bigSqrt(value.d);
+    if (top !== null && bottom !== null && top * top === value.n && bottom * bottom === value.d) {
+      return new Frac(top, bottom);
+    }
+    return null;
+  }
+
+  function polyFromAst(node, variables) {
+    if (node.kind === 'num') {
+      if (typeof node.raw === 'string') return [fracFromString(node.raw)];
+      return [fracFromString(String(node.value))];
+    }
+    if (node.kind === 'name') {
+      if (has(MATH_CONSTANTS, node.name)) return [fracFromString(String(MATH_CONSTANTS[node.name]))];
+      if (node.name.length === 1) {
+        variables.add(node.name);
+        return [new Frac(0n), new Frac(1n)];
+      }
+      throw new CalcError("Unknown name '" + node.name + "'.");
+    }
+    if (node.kind === 'un') {
+      const operand = polyFromAst(node.left, variables);
+      return operand.map(item => item.neg());
+    }
+    if (node.kind === 'bin') {
+      const left = polyFromAst(node.left, variables);
+      const right = polyFromAst(node.right, variables);
+      if (node.op === '+') return polyAdd(left, right);
+      if (node.op === '-') return polySub(left, right);
+      if (node.op === '*') return polyMul(left, right);
+      if (node.op === '/') {
+        if (right.length !== 1) throw new CalcError('The variable cannot be in a denominator.');
+        if (right[0].isZero()) throw new CalcError('Division by zero is undefined.');
+        return left.map(item => item.div(right[0]));
+      }
+      if (node.op === '^') {
+        if (right.length !== 1 || right[0].d !== 1n || right[0].isNegative()) {
+          throw new CalcError('Only whole-number powers 0, 1, and 2 are supported in equations.');
+        }
+        const exponent = Number(right[0].n);
+        if (exponent > 2) throw new CalcError('Only linear and quadratic equations are supported.');
+        if (exponent === 0) return [new Frac(1n)];
+        if (exponent === 1) return left;
+        return polyMul(left, left);
+      }
+      throw new CalcError('Only +, -, *, /, and powers up to 2 are supported in equations.');
+    }
+    if (node.kind === 'call') {
+      if (!has(MATH_FUNCS, node.func)) {
+        throw new CalcError("Unknown function '" + node.func + "'. Try sqrt, sin, log, or another supported function.");
+      }
+      const values = [];
+      for (const arg of node.args) {
+        const poly = polyFromAst(arg, variables);
+        if (poly.length !== 1) throw new CalcError('Functions of the variable are not supported in equations.');
+        values.push(poly[0].toNumber());
+      }
+      const info = MATH_FUNCS[node.func];
+      if (values.length < info[1] || values.length > info[2]) throw new CalcError(node.func + ' gets the wrong number of values.');
+      const result = info[0](...values);
+      if (typeof result !== 'number' || !Number.isFinite(result)) throw new CalcError('This expression has no real value.');
+      return [Number.isInteger(result) ? new Frac(BigInt(result)) : fracFromString(String(result))];
+    }
+    throw new CalcError('This math expression has a syntax error. Check the operators, parentheses, and numbers.');
+  }
+
+  function solveEquation(prepared, original) {
+    if ((prepared.match(/=/g) || []).length !== 1) return calcError('Use exactly one equals sign in an equation.', []);
+    const parts = prepared.split('=');
+    const leftText = parts[0].trim();
+    const rightText = parts[1].trim();
+    if (!leftText || !rightText) return calcError('Both sides of the equation need a value.', []);
+    const variables = new Set();
+    let leftPoly;
+    let rightPoly;
+    try {
+      leftPoly = polyFromAst(new Parser(tokenize(leftText), true).parse(), variables);
+      rightPoly = polyFromAst(new Parser(tokenize(rightText), true).parse(), variables);
+    } catch (error) {
+      if (error instanceof ParseError) return calcError(mathErrorMessage(original), []);
+      return calcError(error.message || 'This equation cannot be solved.', []);
+    }
+    if (variables.size > 1) {
+      return calcError('Use only one variable in an equation. Found: ' + Array.from(variables).sort().join(', ') + '.', []);
+    }
+    const variable = variables.size ? Array.from(variables)[0] : 'x';
+    const poly = polySub(leftPoly, rightPoly);
+    if (poly.length > 3) return calcError('Only linear and quadratic equations are supported.', []);
+    const steps = [{op: 'Move all terms to the left and simplify', after: formatPoly(poly, variable) + ' = 0'}];
+    const degree = poly.length - 1;
+    if (degree === 0) {
+      if (poly[0].isZero()) {
+        return {text: 'The equation is true for every real number.', steps, citations: [], kind: 'calculation', label: 'Step-by-step equation solver', note: 'Every value of the variable makes both sides equal.'};
+      }
+      return {text: 'The equation has no solution.', steps, citations: [], kind: 'calculation', label: 'Step-by-step equation solver', note: 'The two sides cannot be equal for any value of the variable.'};
+    }
+    if (degree === 1) {
+      const coeff = poly[1];
+      const constant = poly[0];
+      if (!constant.isZero()) {
+        const move = constant.isNegative()
+          ? 'Add ' + formatFraction(constant.neg()) + ' to both sides'
+          : 'Subtract ' + formatFraction(constant) + ' from both sides';
+        steps.push({op: move, after: formatPoly([new Frac(0n), coeff], variable) + ' = ' + formatFraction(constant.neg())});
+      }
+      const root = constant.neg().div(coeff);
+      if (!coeff.isOne()) steps.push({op: 'Divide both sides by ' + formatFraction(coeff), after: variable + ' = ' + formatFraction(root)});
+      return {text: 'The solution is ' + variable + ' = ' + formatFraction(root) + '.', steps, citations: [], kind: 'calculation', label: 'Step-by-step equation solver', note: 'Check the solution by putting it back into the original equation.'};
+    }
+
+    const a = poly[2];
+    const b = poly[1];
+    const c = poly[0];
+    steps.push({op: 'Identify the coefficients', after: 'a = ' + formatFraction(a) + ', b = ' + formatFraction(b) + ', c = ' + formatFraction(c)});
+    const bSquared = b.mul(b);
+    const fourAc = new Frac(4n).mul(a).mul(c);
+    const discriminant = bSquared.sub(fourAc);
+    const bTerm = b.isNegative() ? '(' + formatFraction(b) + ')^2' : formatFraction(b) + '^2';
+    const discriminantOp = 'D = b^2 - 4ac = ' + bTerm + ' - 4(' + formatFraction(a) + ')(' + formatFraction(c) + ') = ' +
+      formatFraction(bSquared) + ' - (' + formatFraction(fourAc) + ') = ' + formatFraction(discriminant);
+    let discAfter;
+    if (discriminant.n > 0n) discAfter = 'D = ' + formatFraction(discriminant) + ' > 0, so there are two real solutions';
+    else if (discriminant.isZero()) discAfter = 'D = 0, so there is one repeated real solution';
+    else discAfter = 'D = ' + formatFraction(discriminant) + ' < 0, so there are no real solutions';
+    steps.push({op: discriminantOp, after: discAfter});
+    const negB = b.neg();
+    const denominator = new Frac(2n).mul(a);
+    const formulaOp = variable + ' = (-b ± sqrt(D)) / (2a) = (' + formatFraction(negB) + ' ± sqrt(' +
+      formatFraction(discriminant) + ')) / ' + formatFraction(denominator);
+
+    if (discriminant.isNegative()) {
+      const absDisc = discriminant.neg();
+      const sqrtDisc = sqrtFraction(absDisc);
+      const real = negB.div(denominator);
+      let imagText;
+      if (sqrtDisc !== null) {
+        const imag = sqrtDisc.div(new Frac(2n).mul(a.isNegative() ? a.neg() : a));
+        imagText = imaginaryText(imag);
+      } else {
+        const imag = Math.sqrt(absDisc.toNumber()) / (2 * Math.abs(a.toNumber()));
+        imagText = Math.abs(imag - 1) < 1e-12 ? 'i' : formatNumber(imag) + 'i';
+      }
+      const realText = formatFraction(real);
+      const first = real.isZero() ? imagText : realText + ' + ' + imagText;
+      const second = real.isZero() ? '-' + imagText : realText + ' - ' + imagText;
+      steps.push({op: formulaOp, after: 'D < 0, so sqrt(' + formatFraction(discriminant) + ') = ' + imagText + ' and the roots use i'});
+      steps.push({op: 'Write the two complex solutions', after: variable + ' = ' + first + ' and ' + variable + ' = ' + second});
+      return {text: 'The equation has two complex solutions: ' + variable + ' = ' + first + ' and ' + variable + ' = ' + second + '.', steps, citations: [], kind: 'calculation', label: 'Step-by-step equation solver', note: 'D is negative, so the graph does not cross the real axis. The solutions use i = sqrt(-1).'};
+    }
+
+    const sqrtDisc = sqrtFraction(discriminant);
+    if (discriminant.isZero()) {
+      const root = negB.div(denominator);
+      steps.push({op: formulaOp, after: variable + ' = ' + formatFraction(negB) + ' / ' + formatFraction(denominator)});
+      steps.push({op: 'Simplify the fraction', after: variable + ' = ' + formatFraction(root)});
+      return {text: 'The equation has one repeated real solution: ' + variable + ' = ' + formatFraction(root) + '.', steps, citations: [], kind: 'calculation', label: 'Step-by-step equation solver', note: 'The discriminant is zero, so the two roots are the same.'};
+    }
+    if (sqrtDisc !== null) {
+      const roots = [negB.add(sqrtDisc).div(denominator), negB.sub(sqrtDisc).div(denominator)];
+      steps.push({op: formulaOp, after: variable + ' = (' + formatFraction(negB) + ' ± ' + formatFraction(sqrtDisc) + ') / ' + formatFraction(denominator)});
+      const ordered = roots.slice().sort((first, second) => first.compare(second));
+      const signs = ordered.map(root => root.compare(roots[0]) === 0 ? '+' : '-');
+      ordered.forEach((root, index) => {
+        steps.push({op: 'Solution ' + (index + 1) + ': (' + formatFraction(negB) + ' ' + signs[index] + ' ' + formatFraction(sqrtDisc) + ') / ' + formatFraction(denominator), after: variable + ' = ' + formatFraction(root)});
+      });
+      const answer = 'The solutions are ' + variable + ' = ' + formatFraction(ordered[0]) + ' and ' + variable + ' = ' + formatFraction(ordered[1]) + '.';
+      return {text: answer, steps, citations: [], kind: 'calculation', label: 'Step-by-step equation solver', note: 'The discriminant is a perfect square, so both solutions are exact fractions.'};
+    }
+    const rootValue = Math.sqrt(discriminant.toNumber());
+    const roots = [(-b.toNumber() + rootValue) / (2 * a.toNumber()), (-b.toNumber() - rootValue) / (2 * a.toNumber())];
+    const ordered = roots.slice().sort((first, second) => first - second);
+    steps.push({op: formulaOp, after: variable + ' = (' + formatFraction(negB) + ' ± ' + formatNumber(rootValue) + ') / ' + formatFraction(denominator) + '  (sqrt is approximate)'});
+    steps.push({op: 'Solution 1', after: variable + ' ≈ ' + formatNumber(ordered[0])});
+    steps.push({op: 'Solution 2', after: variable + ' ≈ ' + formatNumber(ordered[1])});
+    return {text: 'The solutions are approximately ' + variable + ' = ' + formatNumber(ordered[0]) + ' and ' + variable + ' = ' + formatNumber(ordered[1]) + '.', steps, citations: [], kind: 'calculation', label: 'Step-by-step equation solver', note: 'The discriminant is not a perfect square, so the decimal answers are rounded.'};
+  }
+
+  function calculatorFallback(query) {
+    let raw = stripMathPrefix(query).replace(/\?+$/, '').trim();
+    if (!raw || raw.length > 200) return null;
+    if (!looksLikeMath(raw)) return null;
+    const original = raw.toLowerCase();
+    if (raw.includes('=')) {
+      const prepared = prepareMathText(original, true);
+      return solveEquation(prepared, original);
+    }
+    let text = raw;
+    if ((raw.match(/=/g) || []).length === 1 && raw.endsWith('=')) text = raw.replace(/[= ]+$/g, '').trim();
+    const singleVariables = (text.toLowerCase().match(/[a-z]+/g) || []).filter(word => word.length === 1 && !has(MATH_CONSTANTS, word));
+    if (singleVariables.length) {
+      return calcError('This has a variable. Add an equals sign and a value to make an equation, such as x + 2 = 5.', [],
+        'For example: 2x + 3 = 7, or x^2 - 5x + 6 = 0.');
+    }
+    let prepared = prepareMathText(text.toLowerCase(), false);
+    const ofMatch = /^([0-9.]+)\s*(?:%|percent)\s+of\s+([0-9.]+)$/.exec(prepared);
+    if (ofMatch) {
+      prepared = ofMatch[1] + '/100*' + ofMatch[2];
+    } else {
+      prepared = prepared.replace(/(\d+(?:\.\d+)?)\s*%(?!\s*\d)/g, '($1/100)');
+    }
+    if (/\b(and|the|of|world|cup|what|who|weather)\b/.test(prepared)) return null;
+    let root;
+    try {
+      root = new Parser(tokenize(prepared), false).parse();
+    } catch (error) {
+      return calcError(mathErrorMessage(original), []);
+    }
+    const solver = new MathSolver(root);
+    try {
+      const value = solver.solve();
+      if (Math.abs(value) >= 1e100) return calcError('The result is too large to show.', solver.steps);
+      const shown = formatNumber(value);
+      return {text: 'The result is ' + shown + '.', steps: solver.steps, citations: [], kind: 'calculation', label: 'Step-by-step math solver', note: 'Solved in your browser in order of operations. Review the steps for the method.'};
+    } catch (error) {
+      let message = error && error.message ? error.message : '';
+      if (message.includes('math domain error')) message = 'This expression has no real value.';
+      else if (!message || message.length > 90) message = 'This expression cannot be evaluated.';
+      return calcError(message, solver.steps);
+    }
+  }
+
+  /* ---------- Search orchestration ---------- */
+
+  async function prismStaticSearch(rawQuery, rawLimit = 20) {
+    const query = String(rawQuery || '').trim();
+    const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 20, 30));
+    if (!query) {
+      return {query, total: 0, results: [], answer: null, answer_source: null, providers: [], errors: []};
+    }
+
+    let calculation = null;
+    try { calculation = calculatorFallback(query); } catch (error) { calculation = null; }
+    if (calculation) {
+      return {query, total: 0, results: [], answer: calculation, answer_source: 'Local calculator',
+        providers: [{name: 'Local calculator', status: 'ok', count: 1}], errors: []};
+    }
+
+    const jobs = {
+      wikipedia: wikipediaFallback(query, limit),
+      ddg: ddgFallback(query),
+      weather: weatherFallback(query)
+    };
+    const settled = await Promise.all(Object.entries(jobs).map(async ([name, promise]) => {
+      try {
+        return [name, await promise];
+      } catch (error) {
+        return [name, {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}];
+      }
+    }));
+    const sources = {};
+    for (const [name, value] of settled) sources[name] = value;
+    const errors = [];
+    for (const [key, label] of [['wikipedia', 'Wikipedia'], ['ddg', 'DuckDuckGo'], ['weather', 'wttr.in']]) {
+      const source = sources[key] || {};
+      if (source.error) errors.push({provider: label, message: source.error});
+    }
+
+    const weather = sources.weather || {};
+    const wikipedia = sources.wikipedia || {};
+    const ddg = sources.ddg || {};
+    let answer = null;
+    let answerSource = null;
+    if (weather.answer) {
+      answer = weather.answer;
+      answerSource = 'Live weather';
+    } else if (wikipedia.answer) {
+      answer = wikipedia.answer;
+      answerSource = 'Wikipedia summary';
+    } else if (ddg.answer) {
+      answer = ddg.answer;
+      answerSource = 'DuckDuckGo instant answer';
+    } else {
+      const candidates = [...(wikipedia.docs || []), ...(ddg.docs || [])].slice(0, 5);
+      answer = extractiveAnswer(candidates, query);
+      if (answer) answerSource = 'Top passages';
+    }
+
+    const docs = [];
+    const seen = new Set();
+    const lists = weather.answer
+      ? [wikipedia.docs || [], ddg.docs || [], weather.docs || []]
+      : [wikipedia.docs || [], ddg.docs || [], weather.docs || []];
+    for (const list of lists) {
+      for (const doc of list) {
+        if (!doc || !doc.url || seen.has(doc.url)) continue;
+        seen.add(doc.url);
+        docs.push(doc);
+      }
+    }
+    const results = docs.slice(0, limit);
+    if (!results.length) {
+      answer = null;
+      answerSource = null;
+    }
+    return {
+      query, total: results.length, results, answer, answer_source: answerSource,
+      providers: [], errors
+    };
+  }
+
+  window.prismStaticSearch = prismStaticSearch;
+})();
