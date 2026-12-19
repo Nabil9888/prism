@@ -62,6 +62,36 @@ class SearchEngineTests(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["results"][0]["title"], "New title")
 
+    def test_web_scope_follows_links_to_a_different_public_host(self):
+        manager = server.CrawlManager()
+        seed = "https://first.example/"
+        external = "https://second.example/article"
+        common = {
+            "description": "Example description",
+            "content": "This is enough extracted body text to pass the minimum crawler threshold.",
+            "published": "",
+            "source_type": "unknown",
+        }
+        pages = {
+            seed: {**common, "url": seed, "domain": "first.example", "title": "First page", "content_hash": "first", "links": [external]},
+            external: {**common, "url": external, "domain": "second.example", "title": "Second page", "content_hash": "second", "links": []},
+        }
+        saved = []
+        manager._robots_allowed = lambda _url: True
+        manager._extract = lambda url: pages[url]
+        manager._save_page = lambda page: saved.append(page["url"])
+        job_id = "test-web-crawl"
+        manager.jobs[job_id] = {"id": job_id, "seed": seed, "host": "first.example", "scope": "web",
+                                "max_pages": 2, "max_depth": 1, "status": "running", "visited": 0,
+                                "indexed": 0, "skipped": 0, "sites": 0, "queued": 1, "current_url": "",
+                                "errors": [], "started_at": server.utc_now(), "finished_at": None,
+                                "_domains": set()}
+        manager.active_hosts.add("first.example")
+        manager._run(job_id, seed, "first.example", 2, "web", 1)
+        self.assertEqual(saved, [seed, external])
+        self.assertEqual(manager.jobs[job_id]["sites"], 2)
+        self.assertEqual(manager.jobs[job_id]["status"], "completed")
+
     def test_blocks_private_network_urls(self):
         with self.assertRaises(ValueError):
             server.ensure_public_host("http://127.0.0.1/")
