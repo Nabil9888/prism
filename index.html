@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#f4f5f2" />
+  <title>Prism — Search with perspective</title>
+  <meta name="description" content="A self-hosted research search engine with a polite same-site crawler, full-text index, and transparent ranking lenses." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Prism home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>prism<span class="brand-dot">.</span></span></a>
+      <div class="topbar-center"><span class="status-dot"></span> LOCAL WEB INDEX <span class="topbar-divider">/</span> <span id="index-count">CONNECTING…</span></div>
+      <button class="icon-button history-button" id="history-button" aria-label="Show recent searches" title="Recent searches"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.49-6.01L3.5 8.5M3.5 4.5v4h4M12 7v5l3.2 2"/></svg></button>
+    </header>
+
+    <main>
+      <section class="hero" id="hero">
+        <div class="eyebrow"><span class="eyebrow-line"></span> LOOK CLOSER. THINK CLEARER.</div>
+        <h1>Search beyond<br>the <span class="headline-italic">surface.</span></h1>
+        <p class="hero-copy">Start at a public URL. Follow links across the web into your own index,<br>then search pages and trace results back to their sources.</p>
+      </section>
+
+      <section class="search-area" aria-label="Search and index">
+        <form id="search-form" class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.4 4.4"/></svg>
+          <input id="query-input" type="search" placeholder="Search pages in your index…" autocomplete="off" aria-label="Search indexed pages" />
+          <button type="button" class="clear-button" id="clear-button" aria-label="Clear search">×</button>
+          <span class="search-shortcut">↵</span>
+          <button class="search-submit" type="submit" aria-label="Run search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        </form>
+        <div class="search-underbar"><span>Rank with:</span>
+          <button class="lens-chip active" data-lens="standard"><span class="chip-slash">/</span> balanced</button>
+          <button class="lens-chip" data-lens="primary"><span class="chip-slash">/</span> primary</button>
+          <button class="lens-chip" data-lens="indie"><span class="chip-slash">/</span> indie</button>
+          <button class="lens-chip" data-lens="contrarian"><span class="chip-slash">/</span> contrarian</button>
+          <button class="lens-chip" data-lens="temporal"><span class="chip-slash">/</span> temporal</button>
+          <span class="search-tip">or type <code>/lens:name</code></span>
+        </div>
+
+        <form id="crawl-form" class="crawl-box">
+          <div class="crawl-heading"><div><span class="section-label">GROW YOUR INDEX</span><strong>Start a web crawl</strong></div><span id="index-stats">0 pages · 0 sites</span></div>
+          <div class="crawl-input-row"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><input id="url-input" type="text" inputmode="url" autocomplete="url" placeholder="https://example.org" aria-label="Website URL to crawl" required/><label class="page-limit-label" for="page-limit">PAGES</label><select id="page-limit" aria-label="Maximum pages to crawl"><option value="50">50</option><option value="100" selected>100</option><option value="250">250</option><option value="500">500</option><option value="1000">1000</option></select><label class="page-limit-label scope-label" for="crawl-scope">SCOPE</label><select id="crawl-scope" aria-label="Crawl scope"><option value="web" selected>WEB</option><option value="site">SITE</option></select><button id="crawl-submit" type="submit">Crawl web <span>↗</span></button></div>
+          <div id="crawl-status" class="crawl-status" role="status" hidden></div>
+          <p class="crawl-note">Public pages only · robots.txt honored · max 1,000 pages / depth 5 · preview network may restrict fetches</p>
+        </form>
+        <div class="recent-panel" id="recent-panel" hidden></div>
+      </section>
+
+      <section class="starter" id="starter">
+        <div class="starter-top"><span class="section-label">A SEARCH ENGINE YOU CAN INSPECT</span><span class="starter-note">LOCAL FIRST <span>↘</span></span></div>
+        <div class="starter-grid">
+          <article class="starter-card"><span class="starter-number">01 / ACQUIRE</span><span class="starter-title">Crawl only what<br>you choose.</span><span class="starter-arrow">↗</span><span class="starter-tag">ROBOTS.TXT <b>RESPECTED</b></span></article>
+          <article class="starter-card"><span class="starter-number">02 / RETRIEVE</span><span class="starter-title">Full-text search<br>with visible lenses.</span><span class="starter-arrow">↗</span><span class="starter-tag">SQLITE FTS5 <b>BM25</b></span></article>
+          <article class="starter-card"><span class="starter-number">03 / VERIFY</span><span class="starter-title">Open the source.<br>Check the context.</span><span class="starter-arrow">↗</span><span class="starter-tag">NO GENERATED CLAIMS <b>↗</b></span></article>
+        </div>
+        <div class="empty-index-note"><span class="status-dot"></span> Start by adding a public website above. Prism indexes pages on this machine and searches only what it has crawled.</div>
+      </section>
+
+      <section class="results" id="results" aria-live="polite" hidden>
+        <div class="results-head"><div><div class="results-kicker"><span class="live-dot"></span> INDEXED EVIDENCE <span class="head-sep">·</span> <span id="result-count">0 PAGES</span></div><h2 id="results-title"></h2></div><button class="new-search" id="new-search"><span>＋</span> New search</button></div>
+        <div class="lens-banner" id="lens-banner"></div>
+        <div class="brief-grid">
+          <section class="brief-card consensus-card"><div class="card-heading"><span class="section-index">01</span><div><span class="section-label">THE SIGNAL</span><h3>What the index shows</h3></div><span class="evidence-pip">RETRIEVAL DATA</span></div><div id="consensus-content" class="card-content"></div></section>
+          <section class="brief-card fault-card"><div class="card-heading"><span class="section-index">02</span><div><span class="section-label">THE FRICTION</span><h3>Perspectives to compare</h3></div></div><div id="fault-content" class="card-content"></div></section>
+        </div>
+        <section class="source-section"><div class="source-section-head"><div><span class="section-label">FOLLOW THE EVIDENCE</span><h3>Source trail <span id="source-total"></span></h3></div><button class="sort-button" id="sort-button">BEST MATCH <span>⌄</span></button></div><div id="source-list" class="source-list"></div><div class="lineage-note" id="lineage-note"><span class="lineage-icon">↳</span><div><strong>Provenance &amp; limits</strong><p id="lineage-text"></p></div></div></section>
+        <section class="thread-card"><div class="thread-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3m9-9h-3M6 12H3m15.36-6.36-2.12 2.12M7.76 16.24l-2.12 2.12m12.72 0-2.12-2.12M7.76 7.76 5.64 5.64"/><circle cx="12" cy="12" r="4"/></svg></div><div class="thread-main"><div class="thread-title"><span class="section-label">LIVING THREAD</span><span class="thread-date" id="thread-date"></span></div><div class="thread-columns"><div><strong>Current baseline</strong><p id="baseline-text"></p></div><div><strong>What could change this</strong><p id="triggers-text"></p></div><div><strong>Keep exploring</strong><div class="next-angles" id="next-angles"></div></div></div></div></section>
+        <footer class="results-footer"><span>NO AUTO-GENERATED CONSENSUS.</span><span>Search relevance is not a measure of truth.</span><button id="feedback-button">Index another site <span>↑</span></button></footer>
+      </section>
+      <div class="bottom-note"><span>SELF-HOSTED · SQLITE FTS5</span><span>NO TRACKING. NO THIRD-PARTY SEARCH API.</span></div>
+    </main>
+    <div class="toast" id="toast" role="status"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
