@@ -29,18 +29,18 @@
       <section class="search-area" aria-label="Search and index">
         <form id="search-form" class="search-box">
           <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.4 4.4"/></svg>
-          <input id="query-input" type="search" placeholder="Search pages in your index…" autocomplete="off" aria-label="Search indexed pages" />
+          <input id="query-input" type="search" placeholder="Ask anything or search your local index…" autocomplete="off" aria-label="Search indexed pages" />
           <button type="button" class="clear-button" id="clear-button" aria-label="Clear search">×</button>
           <span class="search-shortcut">↵</span>
           <button class="search-submit" type="submit" aria-label="Run search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
         </form>
-        <div class="search-underbar"><span>Rank with:</span>
+        <div class="search-underbar"><label class="live-toggle"><input id="live-search" type="checkbox" checked/><span>LIVE WEB</span></label><span>Rank with:</span>
           <button class="lens-chip active" data-lens="standard"><span class="chip-slash">/</span> balanced</button>
           <button class="lens-chip" data-lens="primary"><span class="chip-slash">/</span> primary</button>
           <button class="lens-chip" data-lens="indie"><span class="chip-slash">/</span> indie</button>
           <button class="lens-chip" data-lens="contrarian"><span class="chip-slash">/</span> contrarian</button>
           <button class="lens-chip" data-lens="temporal"><span class="chip-slash">/</span> temporal</button>
-          <span class="search-tip">or type <code>/lens:name</code></span>
+          <span class="search-tip">queries sent to DDG / Wikipedia · <code>/lens:name</code></span>
         </div>
 
         <form id="crawl-form" class="crawl-box">
@@ -63,17 +63,17 @@
       </section>
 
       <section class="results" id="results" aria-live="polite" hidden>
-        <div class="results-head"><div><div class="results-kicker"><span class="live-dot"></span> INDEXED EVIDENCE <span class="head-sep">·</span> <span id="result-count">0 PAGES</span></div><h2 id="results-title"></h2></div><button class="new-search" id="new-search"><span>＋</span> New search</button></div>
+        <div class="results-head"><div><div class="results-kicker"><span class="live-dot"></span> SEARCH RESULTS <span class="head-sep">·</span> <span id="result-count">0 PAGES</span></div><h2 id="results-title"></h2></div><button class="new-search" id="new-search"><span>＋</span> New search</button></div>
         <div class="lens-banner" id="lens-banner"></div>
         <div class="brief-grid">
-          <section class="brief-card consensus-card"><div class="card-heading"><span class="section-index">01</span><div><span class="section-label">THE SIGNAL</span><h3>What the index shows</h3></div><span class="evidence-pip">RETRIEVAL DATA</span></div><div id="consensus-content" class="card-content"></div></section>
+          <section class="brief-card consensus-card"><div class="card-heading"><span class="section-index">01</span><div><span class="section-label">THE SIGNAL</span><h3>A sourced answer</h3></div><span class="evidence-pip">EXTRACTIVE · CITED</span></div><div id="consensus-content" class="card-content"></div></section>
           <section class="brief-card fault-card"><div class="card-heading"><span class="section-index">02</span><div><span class="section-label">THE FRICTION</span><h3>Perspectives to compare</h3></div></div><div id="fault-content" class="card-content"></div></section>
         </div>
         <section class="source-section"><div class="source-section-head"><div><span class="section-label">FOLLOW THE EVIDENCE</span><h3>Source trail <span id="source-total"></span></h3></div><button class="sort-button" id="sort-button">BEST MATCH <span>⌄</span></button></div><div id="source-list" class="source-list"></div><div class="lineage-note" id="lineage-note"><span class="lineage-icon">↳</span><div><strong>Provenance &amp; limits</strong><p id="lineage-text"></p></div></div></section>
         <section class="thread-card"><div class="thread-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3m9-9h-3M6 12H3m15.36-6.36-2.12 2.12M7.76 16.24l-2.12 2.12m12.72 0-2.12-2.12M7.76 7.76 5.64 5.64"/><circle cx="12" cy="12" r="4"/></svg></div><div class="thread-main"><div class="thread-title"><span class="section-label">LIVING THREAD</span><span class="thread-date" id="thread-date"></span></div><div class="thread-columns"><div><strong>Current baseline</strong><p id="baseline-text"></p></div><div><strong>What could change this</strong><p id="triggers-text"></p></div><div><strong>Keep exploring</strong><div class="next-angles" id="next-angles"></div></div></div></div></section>
         <footer class="results-footer"><span>NO AUTO-GENERATED CONSENSUS.</span><span>Search relevance is not a measure of truth.</span><button id="feedback-button">Index another site <span>↑</span></button></footer>
       </section>
-      <div class="bottom-note"><span>SELF-HOSTED · SQLITE FTS5</span><span>NO TRACKING. NO THIRD-PARTY SEARCH API.</span></div>
+      <div class="bottom-note"><span>SELF-HOSTED · SQLITE FTS5</span><span>LIVE SEARCH SENDS QUERIES TO PROVIDERS · TURN OFF FOR LOCAL-ONLY</span></div>
     </main>
     <div class="toast" id="toast" role="status"></div>
   </div>
