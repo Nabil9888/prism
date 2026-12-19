@@ -1,10 +1,14 @@
 # Prism Search
 
-Prism is a small, self-hosted search engine. It has its own small web index, **Prism Index**, built by its own crawler and ranked by its own search code. It also asks live sources. Type any query to search, get a short cited answer, and see a clear trail of sources.
+Prism is a small search engine built from scratch. It follows the pipeline described in [Build a Search Engine from Scratch](https://dev.to/mshojaei77/build-a-search-engine-from-scratch-1jf):
+
+`crawler → parser → indexer (inverted index + PageRank) → query engine (BM25) → API / UI`
+
+It uses only the Python standard library for the engine and plain HTML, CSS and JavaScript for the page. There is no build step and no third-party search API.
 
 ## Run it
 
-Requires Python 3.10+ and outbound HTTPS access. No third-party Python packages or build step are needed.
+Requires Python 3.10+ and outbound HTTPS access.
 
 ```sh
 python3 server.py
@@ -12,45 +16,80 @@ python3 server.py
 
 Open `http://localhost:8000`. Set `PORT` to change the port. The server has no user authentication; bind it only on a trusted machine or network.
 
-When Prism is served from a static host such as GitHub Pages, the page switches to a browser fallback. Search then uses Wikipedia, Prism Index (searched in the browser from `prism-index.json`), weather uses wttr.in, and math works in the browser. A static host cannot run `server.py` or the Bing RSS search.
+When Prism is opened from a static host such as GitHub Pages, the page switches to a browser copy of the query engine. It loads `prism-index.json` and runs the same Porter stemmer, BM25 ranking, fuzzy matching and query filters in the browser. Weather uses wttr.in and math works in the browser. A static host cannot run `server.py`.
 
-## Build the Prism Index
+## How the engine is built
 
-Prism Index is a small web index stored in `prism-index.json`. The crawler reads seed URLs from `seeds.txt`, downloads each page, pulls out the title, description and readable text, and builds an inverted index (term → page list). Prism then ranks matches with BM25, a title boost and a phrase bonus — all in `prism_engine.py` and its browser copy in `static-search.js`.
+1. **Crawler — `crawler.py`**
+   - A URL frontier: a priority queue (seeds first, then deeper pages) with a seen set and worker threads.
+   - URL canonicalization: lower-case host, default ports removed, fragments dropped, `utm_*` and other tracking parameters removed, query keys sorted, non-ASCII paths encoded.
+   - `robots.txt` handling with `urllib.robotparser` (cached per host), a clear `User-Agent`, and a per-host delay (default 1 request per second per host).
+   - Retry with backoff on HTTP 429/503 or timeouts. Utility pages (bugs, copyright, changelog, contents, …) are not followed.
+   - Seed URLs live in `seeds.txt`. Crawled pages and link lists go to `crawl-data.json`.
+
+2. **Parser — `page_parser.py`**
+   - Reads HTML with `html.parser`, removes boilerplate (menus, headers, footers, tables, scripts, infoboxes) and prefers `<main>` / `<article>` text when present.
+   - Extracts title, description, readable text (about 600 and 900 characters), publish date when given, and links.
+
+3. **Indexer — `indexer.py`, `stemmer.py`**
+   - Tokenization, English stop words and a full Porter stemmer (shared with the browser copy).
+   - An inverted index: `term → [[page id, title count, body count], …]` plus document lengths.
+   - **PageRank** over the link graph between indexed pages (damping 0.85, 20 iterations), stored as a normalized `authority` score.
+   - A small lexicon (stem → most common word) for spelling suggestions.
+   - Output: `prism-index.json` (about 620 pages and 7,400 terms in this snapshot).
+
+4. **Query engine — `prism_engine.py` (and its browser copy in `static-search.js`)**
+   - **BM25** ranking (`k1 = 1.2`, `b = 0.75`) with a title boost, a phrase bonus, a definition bonus and a PageRank authority boost.
+   - **Query syntax:** quoted phrases (`"machine learning"`), Boolean `AND` / `OR` / `NOT`, excluded words (`-snake`), and `site:` filters (`python site:docs.python.org`). If a strict match finds nothing, the engine falls back to a ranked partial match.
+   - **Fuzzy matching:** unknown words are matched to near spellings with capped Levenshtein distance (1 edit for short words, 2 for longer words; numbers are never changed) and a "Did you mean …?" suggestion is shown.
+   - **Snippets:** the sentence that best covers the query is chosen and trimmed to about 240 characters.
+   - **Quick answers:** the best matching sentences are copied from the top results with numbered citations. They are not generated text.
+
+5. **Server and UI — `server.py`, `index.html`, `app.js`, `styles.css`**
+   - `GET /api/search?q=...&limit=20` returns results, snippets, a quick answer and a spelling suggestion.
+   - `GET /api/status` lists the engine and optional providers.
+   - Math and equations are solved locally before any search runs. Live weather comes from wttr.in.
+   - Search snippets highlight the query words. Answers (copied or condensed from the linked pages) are not independently verified.
+
+## Build the index
 
 ```sh
-python3 build_index.py                     # crawl seeds.txt
-python3 build_index.py --depth 1           # also follow 3 links per page
-python3 build_index.py --max-pages 800     # allow a larger index
+# Crawl seeds.txt, then index the pages (writes crawl-data.json and prism-index.json)
+python3 indexer.py --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
+
+# Or run the two steps separately
+python3 crawler.py --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
+python3 indexer.py --input crawl-data.json --out prism-index.json
 ```
 
-Edit `seeds.txt` to add or remove pages, then run the command again. The server reloads `prism-index.json` when its timestamp changes. The browser loads it on page load. The index shipped in this repo has about 440 pages.
+Options: `--depth` (link levels to follow), `--max-pages`, `--max-links` (links followed per page), `--workers`, `--delay` (minimum seconds between requests to one host, default 1.0), `--any-host` (follow links to other hosts too). Edit `seeds.txt` to add or remove pages. The server reloads `prism-index.json` when its timestamp changes; the browser loads it on page load.
 
-## How it works
+The bundled snapshot was built with `--depth 2 --delay 0.2` so it finishes quickly. Use the default `--delay 1.0` for a slower, more polite crawl.
 
-1. Type a question, phrase, calculation, or weather query.
-2. Prism asks sources in parallel:
-   - **Prism Index** — our own crawled index, ranked by our own code. It does not call any external search API.
-   - **Bing RSS** (with an HTML fallback) for general live web results.
-   - **Wikipedia REST API** for an overview and a short summary on suitable factual queries.
-   - **wttr.in** for current weather when the query asks for weather.
-   - A local **step-by-step math solver** for expressions with nested parentheses, powers, roots, percentages, factorials, trig, logarithms, and other functions, such as `(12 + 8) * 3^2 - sqrt(81) / 3` or `5! / (2! * 3!)`. It also solves single-variable linear equations such as `2x + 3 = 7` and quadratic equations such as `x^2 - 5x + 6 = 0`, including repeated and complex roots. It shows every operation in order.
-   - If the input looks like math but has a syntax error, Prism shows a clear error with steps or a fix hint. It does not fall through to web search.
-3. A quick answer appears above the results when a source provides one. Priority: math solution, live weather, Wikipedia summary, Prism Index passages, then sentences copied from the top web snippets.
-4. Answer text is copied or condensed from the linked pages. It is not generated as a new claim. Open the cited links to check details.
+## Query examples
+
+| Query | What it does |
+| --- | --- |
+| `photosynthesis` | Ranked pages, snippet and a quick answer |
+| `"machine learning" AND python` | Requires the exact phrase and the word python |
+| `python -snake` | Pages about python that do not mention snake |
+| `python site:docs.python.org` | Only pages from that domain |
+| `photoynthesis` | Fuzzy match with "Did you mean photosynthesis?" |
+| `c++ tutorial` | Partial match when no page has both terms |
+| `2x + 3 = 7` | Step-by-step equation solution (no web search) |
+| `weather in Paris` | Live weather (no web search) |
 
 ## Privacy
 
-Live search sends your query to third-party providers (Bing, Wikipedia, wttr.in). Prism Index searches stay local: the server and the browser read `prism-index.json` directly and send the query to no external search API. Prism does not store search terms on the server, and request logs strip query strings.
+Searches in Prism Index stay local: the server and the browser read `prism-index.json` directly and send the query to no external search API. The crawler fetches pages listed in `seeds.txt`. Weather queries go to wttr.in. Prism does not store search terms, and request logs strip query strings.
 
 ## Limits
 
-- **Live providers are not guaranteed.** They can rate-limit, block, or change their response format. When one fails, the others still run. Wikipedia may rate-limit requests from shared servers.
-- **Bing RSS terms:** Bing's RSS output states that it is for personal, non-commercial use in an RSS aggregator. For a public or commercial deployment, use an official search API. Review each provider's terms before deploying.
-- **Prism Index is small.** It covers only pages that were crawled from `seeds.txt`. It is not a full web index, and its pages can become out of date until you rebuild the index.
-- **Answers are extractive, not independently verified.** Wikipedia summaries, Prism Index passages, and copied snippets can be incomplete, outdated, or wrong. The math solver handles arithmetic expressions and single-variable linear or quadratic equations only. Prism does not call a language model and does not fact-check web claims.
-- **Search rank is not truth or evidence quality.** Results can be irrelevant or come from low-quality pages. Read the original sources.
-- Prism shows the top results it can fetch or find in its index. It is not a comprehensive web index.
+- **Small index.** Prism Index covers only pages crawled from `seeds.txt`, about 620 pages in the bundled snapshot. It is not a full web index, and pages become stale until you rebuild.
+- **PageRank is small-scale.** Authority is computed on the link graph of the indexed pages only.
+- **Answers are extractive.** Snippets and quick answers are copied from the indexed pages. They can be incomplete, outdated or wrong. Prism does not call a language model and does not fact-check claims.
+- **Crawling rules.** Always respect `robots.txt` and site terms. The crawler honors `robots.txt` and limits its request rate per host.
+- **Math solver scope.** Arithmetic expressions and single-variable linear or quadratic equations only.
 
 ## Tests
 

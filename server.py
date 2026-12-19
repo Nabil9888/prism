@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Prism Search: a small, live web search service with cited answers.
+"""Prism Search: a small search service built from scratch.
 
-Uses only the Python standard library. Live results come from Bing RSS,
-Wikipedia, Prism Index (our own crawled index) and wttr.in. Arithmetic is solved locally.
+Prism Index (our own crawler, indexer and query engine) answers web queries.
+Weather comes from wttr.in. Arithmetic and equations are solved locally.
+Uses only the Python standard library.
 """
 from __future__ import annotations
 
 import ast
-import base64
 import html
 import json
 import math
@@ -17,7 +17,6 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -35,13 +34,6 @@ LIVE_CACHE: dict[str, tuple[float, object]] = {}
 LIVE_CACHE_LOCK = threading.Lock()
 LIVE_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
 
-STOP_WORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "best", "by", "can", "do", "does", "for", "from",
-    "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "please", "tell", "that", "the",
-    "their", "this", "to", "top", "was", "what", "when", "where", "which", "who", "whom", "why",
-    "will", "with", "would", "you", "your",
-}
-LIVE_TRANSACTIONAL = re.compile(r"\b(weather|forecast|temperature|news|latest|best|top|buy|price|near me|vs|versus|how to|why|stock|score|live)\b", re.I)
 ANSWER_PREFIXES = re.compile(r"^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|calculate|compute|solve)\b[\s:]*", re.I)
 WEATHER_RE = re.compile(r"\b(weather|forecast|temperature|how (?:hot|cold)|raining|rain|snowing|snow)\b", re.I)
 
@@ -116,142 +108,12 @@ def live_doc(url: str, title: str, description: str, published: str, provider: s
     }
 
 
-def _bing_url(raw: str) -> str:
-    raw = html.unescape(raw)
-    match = re.search(r"[?&]u=a1([^&]+)", raw)
-    if match:
-        try:
-            decoded = base64.urlsafe_b64decode(match.group(1) + "===").decode("utf-8", "replace")
-            if decoded.startswith(("http://", "https://")):
-                return decoded
-        except (ValueError, TypeError):
-            pass
-    return raw
-
-
-def parse_bing_rss(xml_text: str, limit: int = 10) -> list[dict]:
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return []
-    docs = []
-    for item in root.findall(".//item"):
-        if len(docs) >= limit:
-            break
-        doc = live_doc(item.findtext("link", ""), item.findtext("title", ""), item.findtext("description", ""),
-                       item.findtext("pubDate", ""), "Bing")
-        if doc:
-            docs.append(doc)
-    return docs
-
-
-def parse_bing_html(page: str, limit: int = 10) -> list[dict]:
-    docs = []
-    for block in re.findall(r'<li class="b_algo".*?</li>', page, re.S):
-        if len(docs) >= limit:
-            break
-        link = re.search(r'<h2[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
-        if not link:
-            continue
-        paragraphs = re.findall(r'<p[^>]*>(.*?)</p>', block, re.S)
-        doc = live_doc(_bing_url(link.group(1)), clean_live_text(link.group(2)), paragraphs[0] if paragraphs else "", "", "Bing")
-        if doc:
-            docs.append(doc)
-    return docs
-
-
-def fetch_bing_live(query: str, limit: int = 10) -> list[dict]:
-    def load():
-        encoded = urllib.parse.quote(query)
-        try:
-            xml_text = live_get(f"https://www.bing.com/search?format=rss&q={encoded}&count=10&setlang=en&mkt=en-US",
-                                "application/rss+xml,application/xml;q=0.9,*/*;q=0.5")
-            docs = parse_bing_rss(xml_text, limit)
-            if docs:
-                return docs
-        except Exception:
-            pass
-        page = live_get(f"https://www.bing.com/search?q={encoded}&count=20&setlang=en&mkt=en-US")
-        return parse_bing_html(page, limit)
-    return live_cache("bing:" + query.lower() + f":{limit}", load)
-
-
-def query_terms(text: str) -> list[str]:
-    terms = []
-    for token in re.findall(r"[a-z0-9]+", (text or "").lower()):
-        if len(token) > 1 and token not in STOP_WORDS and token not in terms:
-            terms.append(token)
-    return terms
-
-
-def token_matches(left: str, right: str) -> bool:
-    if left == right:
-        return True
-    return len(left) >= 4 and len(right) >= 4 and (left.startswith(right) or right.startswith(left))
-
-
-def wants_wikipedia(query: str) -> bool:
-    q = query.lower().strip()
-    if re.match(r"^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|how (?:does|do|is|are))\b", q):
-        return True
-    terms = query_terms(q)
-    return 1 <= len(terms) <= 3 and not LIVE_TRANSACTIONAL.search(q)
-
-
-def wikipedia_live(query: str, limit: int = 3) -> dict:
-    """Use Wikipedia's public REST API for an overview and a short cited summary."""
-    if not wants_wikipedia(query):
-        return {"docs": [], "answer": None, "called": False}
-
-    def load():
-        search_url = "https://en.wikipedia.org/w/rest.php/v1/search/page?q=" + urllib.parse.quote(query) + "&limit=3"
-        payload = json.loads(live_get(search_url, "application/json"))
-        pages = payload.get("pages") or []
-        docs, answer = [], None
-        terms = query_terms(query)
-        for index, page in enumerate(pages[:limit]):
-            title = clean_live_text(page.get("title", ""), 300)
-            description = clean_live_text(page.get("description", "") or page.get("excerpt", ""), 700)
-            url = "https://en.wikipedia.org/wiki/" + urllib.parse.quote((page.get("key") or title).replace(" ", "_"))
-            doc = live_doc(url, title, description, "", "Wikipedia")
-            if not doc:
-                continue
-            if index == 0 and terms:
-                title_terms = query_terms(title)
-                covered = sum(any(token_matches(term, candidate) for candidate in title_terms) for term in terms) / len(terms)
-                skip_title = title.lower().startswith("list of") or "disambiguation" in title.lower()
-                skip_desc = "topics referred to" in description.lower() or "may refer to" in description.lower()
-                if covered >= 0.75 and not skip_title and not skip_desc:
-                    try:
-                        summary = json.loads(live_get("https://en.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(title.replace(" ", "_")), "application/json"))
-                        extract = clean_live_text(summary.get("extract", ""), 1200)
-                        if extract and summary.get("type") != "disambiguation":
-                            doc["description"] = extract[:700]
-                            summary_url = (summary.get("content_urls") or {}).get("desktop", {}).get("page") or url
-                            doc["url"] = summary_url
-                            sentences = re.split(r"(?<=[.!?])\s+", extract)
-                            short = " ".join(sentences[:2]).strip()
-                            if len(short) > 520:
-                                short = short[:517].rsplit(" ", 1)[0] + "…"
-                            if short:
-                                doc["published"] = (summary.get("timestamp") or "")[:10]
-                                answer = {"text": short, "citations": [{"title": title, "url": summary_url, "domain": "en.wikipedia.org"}],
-                                          "kind": "encyclopedia", "label": "Wikipedia summary",
-                                          "note": "Condensed from the linked encyclopedia article. Check the article for details, dates and references."}
-                    except Exception:
-                        pass
-            docs.append(doc)
-        return {"docs": docs, "answer": answer, "called": True}
-
-    return live_cache("wiki:" + query.lower() + f":{limit}", load)
-
-
 def prism_live(query: str, limit: int = 10) -> dict:
-    """Prism Index: our own crawled web index, ranked with our own BM25 engine."""
+    """Prism Index: our own crawled index, ranked by our own BM25 + PageRank engine."""
     def load():
-        docs = prism_engine.search_index(query, limit)
-        answer = prism_engine.extractive_answer(query, docs) if docs else None
-        return {"docs": docs, "answer": answer, "called": True}
+        result = prism_engine.search(query, limit)
+        return {"docs": result["results"], "answer": result["answer"], "called": True,
+                "suggestion": result.get("suggestion"), "took_ms": result.get("took_ms", 0.0)}
     return live_cache("prism:" + query.lower() + f":{limit}", load)
 
 
@@ -832,126 +694,58 @@ def calculator_live(query: str) -> dict | None:
             "label": "Step-by-step math solver", "note": "Solved on this server in order of operations. Review the steps for the method."}
 
 
-def extractive_answer(docs: list[dict]) -> dict | None:
-    if not docs:
-        return None
-    terms = query_terms(docs[0].get("query", ""))
-    picks = []
-    for doc in docs[:5]:
-        description = doc.get("description") or ""
-        if len(description) < 35:
-            continue
-        sentences = [item.strip() for item in re.split(r"(?<=[.!?])\s+", description) if len(item.strip()) >= 30]
-        if not sentences:
-            continue
-        best, best_score = None, 0.0
-        for sentence in sentences:
-            lower = sentence.lower()
-            overlap = sum(1 for term in terms if term in lower) if terms else 0
-            score = (overlap / max(len(terms), 1)) + (0.35 if terms and " ".join(terms) in lower else 0)
-            if re.search(r"\b(is|are|was|were|refers to|means|defined as|offers|allows|describes|process by which|consists of)\b", lower):
-                score += 0.45
-            if re.match(r"^(learn|in this article|read more|discover|explore|find)\b", lower):
-                score -= 0.45
-            if score > best_score:
-                best, best_score = sentence, score
-        if best and best_score > 0:
-            picks.append((best_score, best, doc))
-    if not picks:
-        return None
-    picks.sort(key=lambda item: item[0], reverse=True)
-    chosen, seen, citations = [], set(), []
-    for _, sentence, doc in picks:
-        key = sentence.lower()[:100]
-        if key in seen or doc["url"] in [item[2]["url"] for item in chosen]:
-            continue
-        seen.add(key)
-        chosen.append((0, sentence, doc))
-        citations.append({"title": doc["title"], "url": doc["url"], "domain": doc["domain"]})
-        if len(chosen) == 2:
-            break
-    if not chosen:
-        return None
-    text = " ".join(f"{sentence.rstrip(' .…')}… [{index + 1}]" if sentence.endswith(("…", "...")) else f"{sentence.rstrip()} [{index + 1}]"
-                    for index, (_, sentence, _) in enumerate(chosen))
-    return {"text": text, "citations": citations, "kind": "excerpts", "label": "Top web passages",
-            "note": "These sentences are copied from the linked pages. They are not a generated summary. Open the links to check context."}
-
-
 def search_web(query: str, limit: int = 20) -> dict:
-    """Search live sources and build a short cited answer."""
+    """Answer from Prism Index, plus live weather when asked. Math runs first."""
     limit = max(1, min(int(limit), 30))
     query = (query or "").strip()
     provider_status, errors = [], []
-    sources: dict[str, dict] = {}
-    bing: dict = {"docs": []}
-    answer, answer_source = None, None
     if not query:
         return {"query": query, "total": 0, "results": [], "answer": None, "answer_source": None,
-                "providers": [], "errors": []}
+                "suggestion": None, "providers": [], "errors": []}
 
     calculation = calculator_live(query)
     if calculation:
         return {"query": query, "total": 0, "results": [], "answer": calculation, "answer_source": "Local calculator",
-                "providers": [{"name": "Local calculator", "status": "ok", "count": 1}], "errors": []}
+                "suggestion": None, "providers": [{"name": "Local calculator", "status": "ok", "count": 1}], "errors": []}
 
-    jobs = {"bing": fetch_bing_live, "wikipedia": wikipedia_live, "prism": prism_live, "weather": weather_live}
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = {name: pool.submit(func, query, 10) if name == "bing" else pool.submit(func, query) for name, func in jobs.items()}
-        for name, future in futures.items():
-            try:
-                result = future.result()
-                sources[name] = {"docs": result} if name == "bing" else result
-            except Exception as exc:
-                message = str(exc)[:180] or exc.__class__.__name__
-                sources[name] = {"docs": [], "answer": None, "called": True, "error": message}
-                errors.append({"provider": name, "message": message})
+    prism: dict = {}
+    weather: dict = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        prism_future = pool.submit(prism_live, query, limit)
+        weather_future = pool.submit(weather_live, query)
+        try:
+            prism = prism_future.result()
+        except Exception as exc:
+            message = str(exc)[:180] or exc.__class__.__name__
+            prism = {"docs": [], "answer": None, "called": True, "error": message}
+            errors.append({"provider": "prism", "message": message})
+        try:
+            weather = weather_future.result()
+        except Exception as exc:
+            message = str(exc)[:180] or exc.__class__.__name__
+            weather = {"docs": [], "answer": None, "called": True, "error": message}
+            errors.append({"provider": "weather", "message": message})
 
-    bing = sources.get("bing") or {"docs": []}
-    if "error" in bing:
-        provider_status.append({"name": "Bing", "status": "error", "count": 0, "message": bing["error"]})
+    if "error" in prism:
+        provider_status.append({"name": "Prism Index", "status": "error", "count": 0, "message": prism["error"]})
     else:
-        provider_status.append({"name": "Bing", "status": "ok", "count": len(bing["docs"])})
-    for key, label in (("wikipedia", "Wikipedia"), ("prism", "Prism Index"), ("weather", "wttr.in")):
-        source = sources.get(key) or {}
-        if not source.get("called"):
-            continue
-        if "error" in source:
-            provider_status.append({"name": label, "status": "error", "count": 0, "message": source["error"]})
-        elif key != "weather" or source.get("answer"):
-            provider_status.append({"name": label, "status": "ok", "count": len(source.get("docs") or [])})
+        provider_status.append({"name": "Prism Index", "status": "ok", "count": len(prism.get("docs") or [])})
+    if weather.get("called"):
+        if "error" in weather:
+            provider_status.append({"name": "wttr.in", "status": "error", "count": 0, "message": weather["error"]})
+        elif weather.get("answer"):
+            provider_status.append({"name": "wttr.in", "status": "ok", "count": len(weather.get("docs") or [])})
 
-    weather = sources.get("weather") or {}
-    wikipedia = sources.get("wikipedia") or {}
-    prism = sources.get("prism") or {}
     if weather.get("answer"):
+        results = list(weather.get("docs") or [])[:limit]
         answer, answer_source = weather["answer"], "Live weather"
-    elif wikipedia.get("answer"):
-        answer, answer_source = wikipedia["answer"], "Wikipedia summary"
-    elif prism.get("answer"):
-        answer, answer_source = prism["answer"], "Prism Index"
     else:
-        candidates = list(bing.get("docs") or [])
-        for doc in candidates[:5]:
-            doc["query"] = query
-        answer = extractive_answer(candidates)
-        if answer:
-            answer_source = "Top web passages"
-
-    # A general web search can guess the wrong city for weather queries; use the weather source alone when it answered.
-    live_docs = [] if weather.get("answer") else list(bing.get("docs") or [])
-    for source in (wikipedia, prism, weather):
-        live_docs.extend(source.get("docs") or [])
-    deduped, seen = [], set()
-    for doc in live_docs:
-        if doc["url"] not in seen:
-            seen.add(doc["url"])
-            deduped.append(doc)
-    results = deduped[:limit]
-    if not results:
-        answer, answer_source = None, None
-    return {"query": query, "total": len(results), "results": results, "answer": answer, "answer_source": answer_source,
-            "providers": provider_status, "errors": errors}
+        results = list(prism.get("docs") or [])[:limit]
+        answer = prism.get("answer") if results else None
+        answer_source = "Prism Index" if answer else None
+    suggestion = prism.get("suggestion") if not weather.get("answer") else None
+    return {"query": query, "total": len(results), "results": results, "answer": answer,
+            "answer_source": answer_source, "suggestion": suggestion, "providers": provider_status, "errors": errors}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -982,8 +776,8 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/status":
-            return self._send_json({"status": "ok", "live_search": True,
-                                    "providers": ["Bing RSS", "Wikipedia", "Prism Index", "wttr.in"]})
+            return self._send_json({"status": "ok", "engine": "Prism Index",
+                                    "providers": ["Prism Index", "wttr.in", "Local calculator"]})
         if parsed.path == "/api/search":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]

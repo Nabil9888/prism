@@ -11,9 +11,8 @@
     'their', 'this', 'to', 'top', 'was', 'what', 'when', 'where', 'which', 'who', 'whom', 'why',
     'will', 'with', 'would', 'you', 'your', 'about', 'above', 'after', 'again', 'also', 'any',
     'before', 'below', 'between', 'down', 'during', 'each', 'every', 'here', 'into', 'just', 'more',
-    'most', 'off', 'out', 'over', 'some', 'than', 'then', 'there', 'through', 'under', 'up', 'very'
+    'most', 'not', 'off', 'out', 'over', 'some', 'than', 'then', 'there', 'through', 'under', 'up', 'very'
   ]);
-  const LIVE_TRANSACTIONAL = /\b(weather|forecast|temperature|news|latest|best|top|buy|price|near me|vs|versus|how to|why|stock|score|live)\b/i;
   const ANSWER_PREFIXES = /^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|calculate|compute|solve)\b[\s:]*/i;
   const WEATHER_RE = /\b(weather|forecast|temperature|how (?:hot|cold)|raining|rain|snowing|snow)\b/i;
 
@@ -56,98 +55,215 @@
     return terms;
   };
 
-  const tokenMatches = (left, right) => left === right ||
-    (left.length >= 4 && right.length >= 4 && (left.startsWith(right) || right.startsWith(left)));
-
-  const wantsWikipedia = query => {
-    const q = query.toLowerCase().trim();
-    if (/^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|how (?:does|do|is|are))\b/.test(q)) return true;
-    const terms = queryTerms(q);
-    return terms.length >= 1 && terms.length <= 3 && !LIVE_TRANSACTIONAL.test(q);
-  };
-
-  async function wikipediaFallback(query, limit) {
-    const searchUrl = 'https://en.wikipedia.org/w/rest.php/v1/search/page?q=' +
-      encodeURIComponent(query) + '&limit=' + Math.min(Math.max(limit, 3), 20);
-    const response = await fetch(searchUrl, {headers: {'Accept': 'application/json'}});
-    if (!response.ok) throw new Error('Wikipedia search failed.');
-    const payload = await response.json();
-    const pages = payload.pages || [];
-    const docs = [];
-    let answer = null;
-    const terms = queryTerms(query);
-    for (let index = 0; index < pages.length && docs.length < limit; index++) {
-      const page = pages[index];
-      const title = cleanText(page.title, 300);
-      const description = cleanText(page.description || page.excerpt || '', 700);
-      const key = page.key || title;
-      const url = 'https://en.wikipedia.org/wiki/' + encodeURIComponent(String(key).replace(/ /g, '_'));
-      const doc = liveDoc(url, title, description, '', 'Wikipedia');
-      if (!doc) continue;
-      if (index === 0 && terms.length) {
-        const titleTerms = queryTerms(title);
-        const covered = terms.filter(term => titleTerms.some(candidate => tokenMatches(term, candidate))).length / terms.length;
-        const skipTitle = title.toLowerCase().startsWith('list of') || title.toLowerCase().includes('disambiguation');
-        const skipDesc = description.toLowerCase().includes('topics referred to') || description.toLowerCase().includes('may refer to');
-        if (covered >= 0.75 && !skipTitle && !skipDesc) {
-          try {
-            const summaryResponse = await fetch(
-              'https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title.replace(/ /g, '_')),
-              {headers: {'Accept': 'application/json'}}
-            );
-            if (summaryResponse.ok) {
-              const summary = await summaryResponse.json();
-              const extract = cleanText(summary.extract || '', 1200);
-              if (extract && summary.type !== 'disambiguation') {
-                const summaryUrl = summary.content_urls?.desktop?.page || url;
-                doc.description = extract.slice(0, 700);
-                doc.url = summaryUrl;
-                doc.domain = domainFromUrl(summaryUrl) || 'en.wikipedia.org';
-                let short = extract.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ').trim();
-                if (short.length > 520) short = short.slice(0, 517).replace(/\s+\S*$/, '') + '…';
-                if (short) {
-                  doc.published = String(summary.timestamp || '').slice(0, 10);
-                  answer = {
-                    text: short,
-                    citations: [{title, url: summaryUrl, domain: 'en.wikipedia.org'}],
-                    kind: 'encyclopedia',
-                    label: 'Wikipedia summary',
-                    note: 'Condensed from the linked encyclopedia article. Check the article for details, dates and references.'
-                  };
-                }
-              }
-            }
-          } catch (error) {
-            /* Keep the search result even if the summary request fails. */
-          }
-        }
-      }
-      docs.push(doc);
-    }
-    return {docs, answer, called: true};
-  }
-
-  /* ---------- Prism Index: our own web index, searched in the browser ---------- */
+  /* ---------- Prism Index: our own index, Porter stemmer and query engine ---------- */
 
   const PRISM_TITLE_WEIGHT = 3.0;
   const PRISM_K1 = 1.2;
   const PRISM_B = 0.75;
+  const PRISM_AUTHORITY_WEIGHT = 0.3;
+  const PRISM_FUZZY_PENALTY = 0.55;
 
-  function prismStem(word) {
-    if (word.length > 4 && word.endsWith('ies')) return word.slice(0, -3) + 'y';
-    if (word.length > 4 && word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
-    if (word.length > 5 && word.endsWith('ing')) return word.slice(0, -3);
-    if (word.length > 4 && word.endsWith('ed')) return word.slice(0, -2);
-    return word;
-  }
+  const prismWords = text => String(text || '').toLowerCase().match(/[a-z0-9]+(?:\+\+|#)?/g) || [];
 
-  function prismTokenize(text) {
-    const tokens = [];
-    for (const raw of String(text || '').toLowerCase().match(/[a-z0-9]+/g) || []) {
-      if (raw.length > 1 && !STOP_WORDS.has(raw)) tokens.push(prismStem(raw));
+  class PorterStemmer {
+    constructor() { this.b = ''; this.k = 0; this.j = 0; }
+    cons(i) {
+      const ch = this.b[i];
+      if ('aeiou'.includes(ch)) return false;
+      if (ch === 'y') return i === 0 ? true : !this.cons(i - 1);
+      return true;
     }
-    return tokens;
+    m() {
+      let n = 0;
+      let i = 0;
+      while (true) {
+        if (i > this.j) return n;
+        if (!this.cons(i)) break;
+        i++;
+      }
+      i++;
+      while (true) {
+        while (true) {
+          if (i > this.j) return n;
+          if (this.cons(i)) break;
+          i++;
+        }
+        i++;
+        n++;
+        while (true) {
+          if (i > this.j) return n;
+          if (!this.cons(i)) break;
+          i++;
+        }
+        i++;
+      }
+    }
+    vowelInStem() {
+      for (let i = 0; i <= this.j; i++) if (!this.cons(i)) return true;
+      return false;
+    }
+    doublec(j) {
+      if (j < 1 || this.b[j] !== this.b[j - 1]) return false;
+      return this.cons(j);
+    }
+    cvc(i) {
+      if (i < 2 || !this.cons(i) || this.cons(i - 1) || !this.cons(i - 2)) return false;
+      return !'wxy'.includes(this.b[i]);
+    }
+    ends(s) {
+      const length = s.length;
+      if (length > this.k + 1 || s[s.length - 1] !== this.b[this.k]) return false;
+      if (this.b.slice(this.k - length + 1, this.k + 1) !== s) return false;
+      this.j = this.k - length;
+      return true;
+    }
+    setto(s) {
+      this.b = this.b.slice(0, this.j + 1) + s + this.b.slice(this.k + 1);
+      this.k = this.j + s.length;
+    }
+    r(s) { if (this.m() > 0) this.setto(s); }
+    step1ab() {
+      if (this.b[this.k] === 's') {
+        if (this.ends('sses')) this.k -= 2;
+        else if (this.ends('ies')) this.setto('i');
+        else if (this.b[this.k - 1] !== 's') this.k -= 1;
+      }
+      if (this.ends('eed')) { if (this.m() > 0) this.k -= 1; }
+      else if ((this.ends('ed') || this.ends('ing')) && this.vowelInStem()) {
+        this.k = this.j;
+        if (this.ends('at')) this.setto('ate');
+        else if (this.ends('bl')) this.setto('ble');
+        else if (this.ends('iz')) this.setto('ize');
+        else if (this.doublec(this.k)) {
+          this.k -= 1;
+          if ('lsz'.includes(this.b[this.k])) this.k += 1;
+        } else if (this.m() === 1 && this.cvc(this.k)) this.setto('e');
+      }
+    }
+    step1c() {
+      if (this.ends('y') && this.vowelInStem()) {
+        this.b = this.b.slice(0, this.k) + 'i' + this.b.slice(this.k + 1);
+      }
+    }
+    step2() {
+      if (this.k < 1) return;
+      const ch = this.b[this.k - 1];
+      if (ch === 'a') {
+        if (this.ends('ational')) this.r('ate');
+        else if (this.ends('tional')) this.r('tion');
+      } else if (ch === 'c') {
+        if (this.ends('enci')) this.r('ence');
+        else if (this.ends('anci')) this.r('ance');
+      } else if (ch === 'e') {
+        if (this.ends('izer')) this.r('ize');
+      } else if (ch === 'l') {
+        if (this.ends('bli')) this.r('ble');
+        else if (this.ends('alli')) this.r('al');
+        else if (this.ends('entli')) this.r('ent');
+        else if (this.ends('eli')) this.r('e');
+        else if (this.ends('ousli')) this.r('ous');
+      } else if (ch === 'o') {
+        if (this.ends('ization')) this.r('ize');
+        else if (this.ends('ation')) this.r('ate');
+        else if (this.ends('ator')) this.r('ate');
+      } else if (ch === 's') {
+        if (this.ends('alism')) this.r('al');
+        else if (this.ends('iveness')) this.r('ive');
+        else if (this.ends('fulness')) this.r('ful');
+        else if (this.ends('ousness')) this.r('ous');
+      } else if (ch === 't') {
+        if (this.ends('aliti')) this.r('al');
+        else if (this.ends('iviti')) this.r('ive');
+        else if (this.ends('biliti')) this.r('ble');
+      } else if (ch === 'g') {
+        if (this.ends('logi')) this.r('log');
+      }
+    }
+    step3() {
+      const ch = this.b[this.k];
+      if (ch === 'e') {
+        if (this.ends('icate')) this.r('ic');
+        else if (this.ends('ative')) this.r('');
+        else if (this.ends('alize')) this.r('al');
+      } else if (ch === 'i') {
+        if (this.ends('iciti')) this.r('ic');
+      } else if (ch === 'l') {
+        if (this.ends('ical')) this.r('ic');
+        else if (this.ends('ful')) this.r('');
+      } else if (ch === 's') {
+        if (this.ends('ness')) this.r('');
+      }
+    }
+    step4() {
+      if (this.k < 1) return;
+      const ch = this.b[this.k - 1];
+      if (ch === 'a') {
+        if (!this.ends('al')) return;
+      } else if (ch === 'c') {
+        if (!(this.ends('ance') || this.ends('ence'))) return;
+      } else if (ch === 'e') {
+        if (!this.ends('er')) return;
+      } else if (ch === 'i') {
+        if (!this.ends('ic')) return;
+      } else if (ch === 'l') {
+        if (!(this.ends('able') || this.ends('ible'))) return;
+      } else if (ch === 'n') {
+        if (this.ends('ant') || this.ends('ement') || this.ends('ment') || this.ends('ent')) { /* ok */ }
+        else if (this.ends('ion') && this.j >= 0 && 'st'.includes(this.b[this.j])) { /* ok */ }
+        else return;
+      } else if (ch === 'o') {
+        if (this.ends('ion') && this.j >= 0 && 'st'.includes(this.b[this.j])) { /* ok */ }
+        else if (!this.ends('ou')) return;
+      } else if (ch === 's') {
+        if (!this.ends('ism')) return;
+      } else if (ch === 't') {
+        if (!(this.ends('ate') || this.ends('iti'))) return;
+      } else if (ch === 'u') {
+        if (!this.ends('ous')) return;
+      } else if (ch === 'v') {
+        if (!this.ends('ive')) return;
+      } else if (ch === 'z') {
+        if (!this.ends('ize')) return;
+      } else return;
+      if (this.m() > 1) this.k = this.j;
+    }
+    step5() {
+      this.j = this.k;
+      if (this.b[this.k] === 'e') {
+        const a = this.m();
+        if (a > 1 || (a === 1 && !this.cvc(this.k - 1))) this.k -= 1;
+      }
+      if (this.k > 0 && this.b[this.k] === 'l' && this.doublec(this.k) && this.m() > 1) this.k -= 1;
+    }
+    stem(word) {
+      const lower = String(word || '').toLowerCase();
+      if (lower.length <= 2) return lower;
+      this.b = lower;
+      this.k = lower.length - 1;
+      this.j = 0;
+      this.step1ab();
+      this.step1c();
+      this.step2();
+      this.step3();
+      this.step4();
+      this.step5();
+      return this.b.slice(0, this.k + 1);
+    }
   }
+
+  const porterStemmer = new PorterStemmer();
+  const porterCache = new Map();
+  function porterStem(word) {
+    const lower = String(word || '').toLowerCase();
+    let cached = porterCache.get(lower);
+    if (cached === undefined) {
+      cached = porterStemmer.stem(lower);
+      if (porterCache.size < 50000) porterCache.set(lower, cached);
+    }
+    return cached;
+  }
+
+  const prismTokenize = text => prismWords(text).filter(raw => !STOP_WORDS.has(raw)).map(porterStem);
 
   let prismIndexPromise = null;
 
@@ -166,25 +282,154 @@
     return prismIndexPromise;
   }
 
+  function prismEditDistance(left, right, limit) {
+    if (Math.abs(left.length - right.length) > limit) return limit + 1;
+    if (left === right) return 0;
+    let previous = Array.from({length: right.length + 1}, (_, index) => index);
+    for (let i = 1; i <= left.length; i++) {
+      const current = [i];
+      for (let j = 1; j <= right.length; j++) {
+        current.push(Math.min(previous[j] + 1, current[j - 1] + 1,
+          previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1)));
+      }
+      previous = current;
+    }
+    return previous[right.length];
+  }
+
+  function prismResolveTerm(postings, postingKeys, term) {
+    if (has(postings, term)) return [term];
+    if (term.length < 4 || /^\d+$/.test(term)) return [];
+    const limit = term.length <= 5 ? 1 : 2;
+    let bestDistance = limit + 1;
+    let bestKeys = [];
+    for (const key of postingKeys) {
+      if (Math.abs(key.length - term.length) > limit) continue;
+      const distance = prismEditDistance(term, key, limit);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestKeys = [key];
+      } else if (distance === bestDistance) {
+        bestKeys.push(key);
+      }
+    }
+    if (bestDistance > limit) return [];
+    bestKeys.sort((a, b) => (postings[b] || []).length - (postings[a] || []).length || (a < b ? -1 : a > b ? 1 : 0));
+    return bestKeys.slice(0, 2);
+  }
+
+  function prismParseQuery(rawQuery) {
+    const raw = String(rawQuery || '').trim();
+    const phrases = [];
+    const phrasePattern = /"([^"]+)"/g;
+    let match;
+    while ((match = phrasePattern.exec(raw))) {
+      const phrase = match[1].trim().toLowerCase();
+      if (phrase) phrases.push(phrase);
+    }
+    const rest = raw.replace(/"[^"]*"/g, ' ');
+    const sites = [];
+    const tokens = [];
+    const pairs = [];
+    for (const piece of rest.split(/\s+/)) {
+      if (!piece) continue;
+      const low = piece.toLowerCase();
+      if (low.startsWith('site:') && low.length > 5) {
+        const site = low.slice(5).replace(/^[.,/]+|[.,/]+$/g, '').replace(/^www\./, '');
+        if (site && !sites.includes(site)) sites.push(site);
+        continue;
+      }
+      let cleaned = piece.replace(/^[()[\]{},]+|[()[\]{},]+$/g, '');
+      if (!cleaned) continue;
+      if (['AND', 'OR', 'NOT'].includes(cleaned)) { tokens.push(cleaned); continue; }
+      if (cleaned.startsWith('-') && cleaned.length > 1) { tokens.push('NOT'); cleaned = cleaned.slice(1); }
+      for (const token of prismWords(cleaned)) {
+        if (STOP_WORDS.has(token)) continue;
+        const stem = porterStem(token);
+        tokens.push(stem);
+        if (!pairs.some(item => item[1] === stem)) pairs.push([token, stem]);
+      }
+    }
+    const groups = [[]];
+    const negated = [];
+    let negateNext = false;
+    for (const token of tokens) {
+      if (token === 'OR') {
+        if (groups[groups.length - 1].length) groups.push([]);
+        continue;
+      }
+      if (token === 'AND') continue;
+      if (token === 'NOT') { negateNext = true; continue; }
+      if (negateNext) { negated.push(token); negateNext = false; }
+      else if (!groups[groups.length - 1].includes(token)) groups[groups.length - 1].push(token);
+    }
+    const cleanGroups = groups.filter(group => group.length);
+    const terms = [];
+    for (const group of cleanGroups) for (const token of group) if (!terms.includes(token)) terms.push(token);
+    return {query: raw, phrases, sites, groups: cleanGroups, terms, negated, pairs};
+  }
+
+  function prismMakeSnippet(doc, parsed) {
+    const terms = parsed.terms.concat(prismWords(parsed.phrases.join(' ')).filter(word => !STOP_WORDS.has(word)).map(porterStem));
+    const text = ((doc.description || '') + ' ' + (doc.text || '')).replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    const sentences = text.split(/(?<=[.!?])\s+/).map(item => item.trim()).filter(item => item.length >= 25);
+    let best = '';
+    let bestScore = -1;
+    for (let index = 0; index < sentences.length && index < 12; index++) {
+      const lower = sentences[index].toLowerCase();
+      const overlap = terms.filter(term => lower.includes(term)).length;
+      const score = overlap - index * 0.05;
+      if (score > bestScore) { best = sentences[index]; bestScore = score; }
+    }
+    if (!best || bestScore <= 0) best = text.slice(0, 240);
+    let snippet = best;
+    if (snippet.length > 260) {
+      const cut = snippet.slice(0, 255);
+      const space = cut.lastIndexOf(' ');
+      snippet = cut.slice(0, space > 120 ? space : 255).replace(/[ ,;:]+$/, '') + '…';
+    }
+    return snippet;
+  }
+
   function searchPrismIndex(index, query, limit) {
     const docs = index.docs || [];
     const postings = index.postings || {};
     if (!docs.length) return [];
-    const terms = prismTokenize(query);
-    if (!terms.length) return [];
+    const parsed = prismParseQuery(query);
+    if (!parsed.terms.length && !parsed.phrases.length) return [];
     const lengths = index.lengths || docs.map(() => 1);
     const avgdl = lengths.reduce((sum, value) => sum + value, 0) / Math.max(lengths.length, 1);
     const totalDocs = docs.length;
+    const postingKeys = Object.keys(postings);
+    const termKeys = new Map();
+    const fuzzyPenalty = new Map();
+    for (const term of parsed.terms) {
+      const keys = prismResolveTerm(postings, postingKeys, term);
+      if (keys.length) {
+        termKeys.set(term, keys);
+        if (!keys.includes(term)) fuzzyPenalty.set(term, PRISM_FUZZY_PENALTY);
+      }
+    }
+    if (!termKeys.size && !parsed.phrases.length) return [];
+    let siteIds = null;
+    if (parsed.sites.length) {
+      siteIds = new Set();
+      docs.forEach((doc, id) => {
+        const domain = String(doc.domain || '').toLowerCase().replace(/^www\./, '');
+        if (parsed.sites.some(site => domain === site || domain.endsWith('.' + site))) siteIds.add(id);
+      });
+    }
+    const excluded = new Set();
+    for (const term of parsed.negated) {
+      if (!has(postings, term)) continue;
+      for (const entry of postings[term] || []) excluded.add(entry[0]);
+    }
     const scores = new Map();
     const matched = new Map();
-    const postingKeys = Object.keys(postings);
-    const resolve = term => {
-      if (has(postings, term)) return [term];
-      if (term.length < 4) return [];
-      return postingKeys.filter(key => key.startsWith(term)).slice(0, 8);
-    };
-    for (const term of terms) {
-      for (const key of resolve(term)) {
+    for (const [term, keys] of termKeys) {
+      const factor = (fuzzyPenalty.has(term) ? fuzzyPenalty.get(term) : 1.0) / keys.length;
+      for (const key of keys) {
         const entries = postings[key] || [];
         const df = entries.length;
         if (!df) continue;
@@ -195,32 +440,102 @@
           if (tf <= 0) continue;
           const dl = docId < lengths.length ? lengths[docId] : avgdl;
           const denom = tf + PRISM_K1 * (1 - PRISM_B + PRISM_B * dl / Math.max(avgdl, 1));
-          scores.set(docId, (scores.get(docId) || 0) + idf * tf * (PRISM_K1 + 1) / denom);
+          scores.set(docId, (scores.get(docId) || 0) + factor * idf * tf * (PRISM_K1 + 1) / denom);
           if (!matched.has(docId)) matched.set(docId, new Set());
           matched.get(docId).add(term);
         }
       }
     }
-    const phrase = terms.join(' ');
-    const ranked = [];
-    for (const [docId, baseScore] of scores) {
-      const doc = docs[docId];
-      if (!doc) continue;
-      const coverage = (matched.get(docId)?.size || 0) / terms.length;
-      if (terms.length >= 2 && coverage < 0.6) continue;
-      let score = baseScore * (0.5 + 0.5 * coverage);
-      const title = String(doc.title || '').toLowerCase();
-      const description = String(doc.description || '').toLowerCase();
-      if (phrase && title.includes(phrase)) score += 4.0;
-      else if (phrase && description.includes(phrase)) score += 1.5;
-      if (phrase && title.startsWith(phrase)) score += 2.0;
-      if (title === phrase) score += 6.0;
-      ranked.push([score, docId]);
-    }
+    const haystacks = new Map();
+    const haystack = docId => {
+      if (!haystacks.has(docId)) {
+        const doc = docs[docId];
+        haystacks.set(docId, ((doc.title || '') + ' ' + (doc.description || '') + ' ' + (doc.text || '')).toLowerCase());
+      }
+      return haystacks.get(docId);
+    };
+    const phraseLower = parsed.phrases.map(phrase => phrase.toLowerCase());
+    const minRelaxedCoverage = termKeys.size === parsed.terms.length ? 0.5 : 0.6;
+    const passesFilters = docId => {
+      if (excluded.has(docId)) return false;
+      if (siteIds && !siteIds.has(docId)) return false;
+      if (phraseLower.length) {
+        const text = haystack(docId);
+        if (!phraseLower.every(phrase => text.includes(phrase))) return false;
+      }
+      return true;
+    };
+    const groups = parsed.groups;
+    const rank = relaxed => {
+      const ranked = [];
+      const candidates = scores.size
+        ? [...scores.entries()]
+        : (phraseLower.length ? docs.map((_, id) => [id, 0]) : []);
+      for (const [docId, base] of candidates) {
+        if (!docs[docId] || !passesFilters(docId)) continue;
+        const have = matched.get(docId) || new Set();
+        if (parsed.terms.length && !have.size) continue;
+        if (groups.length && !relaxed) {
+          if (!groups.some(group => group.every(term => have.has(term)))) continue;
+        }
+        if (relaxed && parsed.terms.length >= 2 && have.size / parsed.terms.length < minRelaxedCoverage) continue;
+        const coverage = parsed.terms.length ? have.size / parsed.terms.length : 1;
+        let score = base * (0.55 + 0.45 * coverage);
+        const doc = docs[docId];
+        const titleLower = String(doc.title || '').toLowerCase();
+        for (const phrase of phraseLower) {
+          if (titleLower.includes(phrase)) score += 3.0;
+          else if (haystack(docId).includes(phrase)) score += 1.0;
+        }
+        for (const term of parsed.terms) {
+          if (titleLower.includes(term)) {
+            score += 1.5;
+            if (titleLower.startsWith(term + ' (') || titleLower === term) score += 1.0;
+          }
+        }
+        const descriptionLower = String(doc.description || '').toLowerCase();
+        for (const term of parsed.terms) {
+          if (new RegExp('^(?:the )?' + escapeRegExp(term) + ' (?:is|are|was|were|refers to)\\b').test(descriptionLower)) {
+            score += 1.2;
+            break;
+          }
+        }
+        const authority = Number(doc.authority || 0);
+        score *= 1 + PRISM_AUTHORITY_WEIGHT * authority;
+        ranked.push([score, docId]);
+      }
+      return ranked;
+    };
+    let ranked = rank(false);
+    if (!ranked.length && groups.length) ranked = rank(true);
     ranked.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
-    return ranked.slice(0, limit).map(([score, docId]) => ({
-      ...docs[docId], provider: 'Prism Index', score: Math.round(score * 10000) / 10000
-    }));
+    return ranked.slice(0, limit).map(([score, docId]) => {
+      const doc = {...docs[docId], provider: 'Prism Index', score: Math.round(score * 10000) / 10000};
+      doc.snippet = prismMakeSnippet(doc, parsed);
+      return doc;
+    });
+  }
+
+  function prismSuggest(index, query) {
+    const postings = index.postings || {};
+    const lexicon = index.lexicon || {};
+    const postingKeys = Object.keys(postings);
+    const parsed = prismParseQuery(query);
+    const substituted = new Map();
+    for (const term of parsed.terms) {
+      const keys = prismResolveTerm(postings, postingKeys, term);
+      if (keys.length && !keys.includes(term)) substituted.set(term, lexicon[keys[0]] || keys[0]);
+    }
+    if (!substituted.size) return null;
+    const wordsOut = [];
+    for (const [raw, stem] of parsed.pairs) {
+      const word = substituted.has(stem) ? substituted.get(stem) : raw;
+      if (word) wordsOut.push(word);
+    }
+    if (parsed.phrases.length) wordsOut.push(parsed.phrases.map(phrase => '"' + phrase + '"').join(' '));
+    const suggestion = wordsOut.join(' ').trim();
+    if (!suggestion || suggestion.toLowerCase() === parsed.query.toLowerCase()) return null;
+    return suggestion;
   }
 
   async function prismFallback(query, limit) {
@@ -238,7 +553,7 @@
         };
       }
     }
-    return {docs, answer, called: true};
+    return {docs, answer, suggestion: prismSuggest(index, query), called: true};
   }
 
   async function weatherFallback(query) {
@@ -1047,7 +1362,6 @@
     }
 
     const jobs = {
-      wikipedia: wikipediaFallback(query, limit),
       prism: prismFallback(query, limit),
       weather: weatherFallback(query)
     };
@@ -1061,35 +1375,29 @@
     const sources = {};
     for (const [name, value] of settled) sources[name] = value;
     const errors = [];
-    for (const [key, label] of [['wikipedia', 'Wikipedia'], ['prism', 'Prism Index'], ['weather', 'wttr.in']]) {
+    for (const [key, label] of [['prism', 'Prism Index'], ['weather', 'wttr.in']]) {
       const source = sources[key] || {};
       if (source.error) errors.push({provider: label, message: source.error});
     }
 
     const weather = sources.weather || {};
-    const wikipedia = sources.wikipedia || {};
     const prism = sources.prism || {};
     let answer = null;
     let answerSource = null;
     if (weather.answer) {
       answer = weather.answer;
       answerSource = 'Live weather';
-    } else if (wikipedia.answer) {
-      answer = wikipedia.answer;
-      answerSource = 'Wikipedia summary';
     } else if (prism.answer) {
       answer = prism.answer;
       answerSource = 'Prism Index';
     } else {
-      const candidates = [...(wikipedia.docs || []), ...(prism.docs || []), ...(weather.docs || [])].slice(0, 5);
-      answer = extractiveAnswer(candidates, query);
+      answer = extractiveAnswer((prism.docs || []).slice(0, 5), query);
       if (answer) answerSource = 'Top passages';
     }
 
     const docs = [];
     const seen = new Set();
-    const wikiDocs = wikipedia.docs || [];
-    const lists = [[...wikiDocs.slice(0, 5), ...(prism.docs || []), ...wikiDocs.slice(5), ...(weather.docs || [])]];
+    const lists = weather.answer ? [weather.docs || []] : [prism.docs || [], weather.docs || []];
     for (const list of lists) {
       for (const doc of list) {
         if (!doc || !doc.url || seen.has(doc.url)) continue;
@@ -1104,6 +1412,7 @@
     }
     return {
       query, total: results.length, results, answer, answer_source: answerSource,
+      suggestion: weather.answer ? null : (prism.suggestion || null),
       providers: [], errors
     };
   }

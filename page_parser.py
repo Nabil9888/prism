@@ -1,0 +1,211 @@
+"""HTML page parser: readable text, metadata, canonical URLs and links.
+
+Removes boilerplate (menus, headers, footers, tables, scripts) and prefers the
+main article area when a page has one. Used by the crawler and the indexer.
+"""
+from __future__ import annotations
+
+import re
+import urllib.parse
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+
+MAX_DESCRIPTION = 600
+MAX_TEXT = 900
+MAX_LINKS = 80
+
+SKIP_TAGS = {
+    "script", "style", "noscript", "svg", "nav", "header", "footer", "form", "aside",
+    "template", "iframe", "table", "figure", "sup", "button", "select", "canvas", "dialog",
+}
+SKIP_CLASS = re.compile(
+    r"infobox|navbox|sidebar|hatnote|mw-editsection|reflist|reference|metadata|catlinks|"
+    r"printfooter|noprint|ambox|vertical-navbox|breadcrumb|cookie|advert|siteSub|shortdescription",
+    re.I,
+)
+BLOCK_TAGS = {"p", "li", "h1", "h2", "h3", "h4", "blockquote", "dd"}
+MAIN_TAGS = {"main", "article"}
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+SKIP_EXTENSIONS = re.compile(r"\.(?:jpg|jpeg|png|gif|svg|webp|ico|pdf|zip|gz|tar|mp3|mp4|webm|ogg|wav|woff2?|ttf|exe|dmg)$", re.I)
+TITLE_SUFFIX = re.compile(r"\s*[-|–—]\s*(?:Wikipedia|MDN Web Docs|MDN|Python documentation|Python Software Foundation)\s*$", re.I)
+CITATION_RE = re.compile(r"\[\d+\]|\[note \d+\]|\[citation needed\]|\[edit\]|\[[a-z]\]", re.I)
+TRACKING_PARAMS = re.compile(r"^(?:utm_[a-z]+|fbclid|gclid|mc_cid|mc_eid|ref_src|igshid)$", re.I)
+
+
+class PageExtractor(HTMLParser):
+    """Pull title, description, readable paragraphs and links from HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.og_title = ""
+        self.description = ""
+        self.published = ""
+        self.parts: list[str] = []
+        self.main_parts: list[str] = []
+        self.links: list[str] = []
+        self._skip_depth = 0
+        self._main_depth = 0
+        self._in_title = False
+        self._buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        attrs = dict(attrs)
+        if tag == "meta":
+            name = (attrs.get("name") or attrs.get("property") or attrs.get("itemprop") or "").lower()
+            content = (attrs.get("content") or attrs.get("datetime") or "").strip()
+            if name == "description" and content:
+                self.description = content
+            elif name in {"og:description", "twitter:description"} and content and not self.description:
+                self.description = content
+            elif name == "og:title" and content:
+                self.og_title = content
+            elif name in {"article:published_time", "datepublished", "date"} and content and not self.published:
+                self.published = content[:10] if re.match(r"\d{4}-\d{2}-\d{2}", content) else ""
+        if tag == "title":
+            self._in_title = True
+        if tag == "a" and attrs.get("href"):
+            self.links.append(attrs["href"])
+        if self._skip_depth:
+            if tag not in VOID_TAGS:
+                self._skip_depth += 1
+            return
+        marker = (attrs.get("class") or "") + " " + (attrs.get("id") or "")
+        if tag in SKIP_TAGS or SKIP_CLASS.search(marker):
+            self._skip_depth = 1
+            return
+        if tag in MAIN_TAGS:
+            self._main_depth += 1
+        if tag in BLOCK_TAGS:
+            self._buf = []
+
+    def handle_startendtag(self, tag: str, attrs) -> None:
+        if tag == "meta":
+            self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_title = False
+        if self._skip_depth:
+            if tag not in VOID_TAGS:
+                self._skip_depth -= 1
+            return
+        if tag in MAIN_TAGS and self._main_depth > 0:
+            self._main_depth -= 1
+        if tag in BLOCK_TAGS:
+            text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
+            if len(text) > 25:
+                self.parts.append(text)
+                if self._main_depth > 0:
+                    self.main_parts.append(text)
+            self._buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+        if not self._skip_depth:
+            self._buf.append(data)
+
+
+def clean_text(value: str) -> str:
+    text = CITATION_RE.sub("", value or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def trim_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    boundary = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    if boundary >= limit * 0.6:
+        return cut[:boundary + 1].strip()
+    return cut.rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
+def canonicalize_url(raw: str, base: str | None = None) -> str | None:
+    """Resolve a URL, lower-case the host, sort query keys and drop tracking noise."""
+    try:
+        url = urllib.parse.urljoin(base, raw) if base else raw
+        parts = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"} or not parts.hostname:
+        return None
+    if SKIP_EXTENSIONS.search(parts.path):
+        return None
+    host = parts.hostname.lower().rstrip(".")
+    try:
+        netloc_host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        netloc_host = host
+    port = parts.port
+    netloc = netloc_host if port in {None, 80, 443} else f"{netloc_host}:{port}"
+    path = parts.path or "/"
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/")
+    path = urllib.parse.quote(path, safe="/:@!$&'()*+,;=-._~%")
+    query_pairs = []
+    for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True):
+        if key.lower().startswith("utm_") or TRACKING_PARAMS.match(key):
+            continue
+        query_pairs.append((key, value))
+    query_pairs.sort()
+    return urllib.parse.urlunsplit((scheme, netloc, path, urllib.parse.urlencode(query_pairs), ""))
+
+
+def _skip_link(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path
+    if parts.hostname and parts.hostname.endswith("wikipedia.org"):
+        if not path.startswith("/wiki/") or ":" in path[len("/wiki/"):]:
+            return True
+        if path in {"/wiki/Main_Page"} or "(disambiguation)" in path:
+            return True
+    return False
+
+
+def extract_doc(html_text: str, url: str, base_url: str | None = None) -> dict | None:
+    """Parse one HTML page. Returns None when the page has no usable text."""
+    parser = PageExtractor()
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:
+        pass
+    title = clean_text(parser.og_title or parser.title)
+    title = TITLE_SUFFIX.sub("", title).strip()
+    if not title:
+        return None
+    main_text = clean_text(" ".join(parser.main_parts))
+    body = main_text if len(main_text) >= 160 else clean_text(" ".join(parser.parts))
+    description = clean_text(parser.description)
+    if len(description) < 40:
+        sentences = re.split(r"(?<=[.!?])\s+", body)
+        description = " ".join(sentences[:2]).strip()
+    if len(body) < 120 and len(description) < 60:
+        return None
+    description = trim_text(description, MAX_DESCRIPTION)
+    body = trim_text(body, MAX_TEXT)
+    host = (urllib.parse.urlsplit(url).hostname or "").lower().removeprefix("www.")
+    links: list[str] = []
+    for raw in parser.links:
+        target = canonicalize_url(raw, url)
+        if not target or target == url or target in links:
+            continue
+        if _skip_link(target):
+            continue
+        links.append(target)
+        if len(links) >= MAX_LINKS:
+            break
+    return {
+        "url": url,
+        "domain": host,
+        "title": title[:300],
+        "description": description,
+        "text": body,
+        "published": parser.published,
+        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "provider": "Prism Index",
+        "links": links,
+    }

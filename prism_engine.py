@@ -1,8 +1,14 @@
-"""Prism Index: Prism's own small web index, ranker and answer extractor.
+"""Prism query engine and ranker.
 
-The index is built by build_index.py and stored in prism-index.json. This
-module loads the index and ranks pages with BM25. It uses only the Python
-standard library.
+Reads the index built by indexer.py and answers queries with:
+  - BM25 scoring (title boost, length normalisation)
+  - PageRank authority boost
+  - quoted phrase matching, site: filters, AND / OR / NOT and -term
+  - fuzzy spelling tolerance with a "did you mean" suggestion
+  - snippets selected around the query terms and extractive answers
+
+Only the Python standard library is used. static-search.js holds a browser
+copy of this module for static hosting.
 """
 from __future__ import annotations
 
@@ -10,7 +16,11 @@ import json
 import math
 import re
 import threading
+import time
+from collections import defaultdict
 from pathlib import Path
+
+import stemmer
 
 ROOT = Path(__file__).resolve().parent
 INDEX_PATH = ROOT / "prism-index.json"
@@ -21,37 +31,29 @@ STOP_WORDS = {
     "their", "this", "to", "top", "was", "what", "when", "where", "which", "who", "whom", "why",
     "will", "with", "would", "you", "your", "about", "above", "after", "again", "also", "any",
     "before", "below", "between", "down", "during", "each", "every", "here", "into", "just", "more",
-    "most", "off", "out", "over", "some", "than", "then", "there", "through", "under", "up", "very",
+    "most", "not", "off", "out", "over", "some", "than", "then", "there", "through", "under", "up",
+    "very",
 }
 
-TOKEN_RE = re.compile(r"[a-z0-9]+")
+WORD_RE = re.compile(r"[a-z0-9]+(?:\+\+|#)?")
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 K1, B = 1.2, 0.75
 TITLE_WEIGHT = 3.0
+AUTHORITY_WEIGHT = 0.3
+FUZZY_PENALTY = 0.55
 
 _cache_lock = threading.Lock()
 _cache: dict[str, object] = {"mtime": None, "data": None}
 
 
-def stem(word: str) -> str:
-    """A small suffix stripper shared by the indexer, the server and the browser."""
-    if len(word) > 4 and word.endswith("ies"):
-        return word[:-3] + "y"
-    if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
-        return word[:-1]
-    if len(word) > 5 and word.endswith("ing"):
-        return word[:-3]
-    if len(word) > 4 and word.endswith("ed"):
-        return word[:-2]
-    return word
+def words(text: str) -> list[str]:
+    """Raw lowercase tokens (letters and numbers). Single letters are kept for terms like C and R."""
+    return WORD_RE.findall((text or "").lower())
 
 
 def tokenize(text: str) -> list[str]:
-    tokens = []
-    for raw in TOKEN_RE.findall((text or "").lower()):
-        if len(raw) > 1 and raw not in STOP_WORDS:
-            tokens.append(stem(raw))
-    return tokens
+    """Stemmed, stop-word-free query terms."""
+    return [stemmer.stem(raw) for raw in words(text) if raw not in STOP_WORDS]
 
 
 def load_index(path: str | Path = INDEX_PATH) -> dict | None:
@@ -73,74 +75,301 @@ def load_index(path: str | Path = INDEX_PATH) -> dict | None:
     return data
 
 
-def _resolve_terms(postings: dict, term: str) -> list[str]:
+def edit_distance(left: str, right: str, limit: int) -> int:
+    """Levenshtein distance, capped at limit + 1."""
+    if abs(len(left) - len(right)) > limit:
+        return limit + 1
+    if left == right:
+        return 0
+    previous = list(range(len(right) + 1))
+    for i, char_left in enumerate(left, 1):
+        current = [i]
+        for j, char_right in enumerate(right, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1,
+                               previous[j - 1] + (0 if char_left == char_right else 1)))
+        previous = current
+    return previous[-1]
+
+
+def resolve_term(postings: dict, term: str) -> list[str]:
+    """Return posting keys for a term. Falls back to near spellings (fuzzy match)."""
     if term in postings:
         return [term]
-    if len(term) >= 4:
-        return [key for key in postings if key.startswith(term)][:8]
-    return []
+    if len(term) < 4 or term.isdigit():
+        return []
+    limit = 1 if len(term) <= 5 else 2
+    best_distance, best_keys = limit + 1, []
+    for key in postings:
+        if abs(len(key) - len(term)) > limit:
+            continue
+        distance = edit_distance(term, key, limit)
+        if distance < best_distance:
+            best_distance, best_keys = distance, [key]
+        elif distance == best_distance:
+            best_keys.append(key)
+    if best_distance > limit:
+        return []
+    best_keys.sort(key=lambda key: (-len(postings.get(key) or []), key))
+    return best_keys[:2]
+
+
+def parse_query(query: str) -> dict:
+    """Parse phrases, site: filters, Boolean operators and negated terms."""
+    raw = (query or "").strip()
+    phrases = [match.group(1).strip().lower() for match in re.finditer(r'"([^"]+)"', raw) if match.group(1).strip()]
+    rest = re.sub(r'"[^"]*"', " ", raw)
+    sites: list[str] = []
+    tokens: list[str] = []
+    pairs: list[tuple[str, str]] = []
+    for piece in rest.split():
+        low = piece.lower()
+        if low.startswith("site:") and len(low) > 5:
+            site = low[5:].strip(".,/").removeprefix("www.")
+            if site and site not in sites:
+                sites.append(site)
+            continue
+        cleaned = piece.strip("()[],")
+        if not cleaned:
+            continue
+        if cleaned in {"AND", "OR", "NOT"}:
+            tokens.append(cleaned)
+            continue
+        if cleaned.startswith("-") and len(cleaned) > 1:
+            tokens.append("NOT")
+            cleaned = cleaned[1:]
+        matched_any = False
+        for token in WORD_RE.findall(cleaned.lower()):
+            if token in STOP_WORDS:
+                continue
+            stem = stemmer.stem(token)
+            tokens.append(stem)
+            if stem not in [item[1] for item in pairs]:
+                pairs.append((token, stem))
+            matched_any = True
+        if not matched_any and len(cleaned) == 1:
+            tokens.append(cleaned.lower())
+    groups: list[list[str]] = [[]]
+    negated: list[str] = []
+    negate_next = False
+    for token in tokens:
+        if token == "OR":
+            if groups[-1]:
+                groups.append([])
+            continue
+        if token == "AND":
+            continue
+        if token == "NOT":
+            negate_next = True
+            continue
+        if negate_next:
+            negated.append(token)
+            negate_next = False
+        elif token not in groups[-1]:
+            groups[-1].append(token)
+    groups = [group for group in groups if group]
+    terms: list[str] = []
+    for group in groups:
+        for token in group:
+            if token not in terms:
+                terms.append(token)
+    return {
+        "query": raw, "phrases": phrases, "sites": sites, "groups": groups,
+        "terms": terms, "negated": negated, "pairs": pairs,
+    }
+
+
+def _site_matches(domain: str, site: str) -> bool:
+    domain = (domain or "").lower().removeprefix("www.")
+    return domain == site or domain.endswith("." + site)
+
+
+def make_snippet(doc: dict, parsed: dict) -> str:
+    """Pick the sentence that best covers the query, trimmed to about 240 chars."""
+    terms = parsed["terms"] + [stemmer.stem(word) for word in re.findall(r"[a-z0-9]+", " ".join(parsed["phrases"]).lower())]
+    text = (doc.get("description") or "") + " " + (doc.get("text") or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    sentences = [item.strip() for item in SENTENCE_RE.split(text) if len(item.strip()) >= 25]
+    best, best_score = "", -1.0
+    for index, sentence in enumerate(sentences[:12]):
+        lower = sentence.lower()
+        overlap = sum(1 for term in terms if term in lower)
+        score = overlap - index * 0.05
+        if score > best_score:
+            best, best_score = sentence, score
+    if not best or best_score <= 0:
+        best = text[:240]
+    snippet = best
+    if len(snippet) > 260:
+        cut = snippet[:255]
+        space = cut.rfind(" ")
+        snippet = cut[:space if space > 120 else 255].rstrip(" ,;:") + "…"
+    return snippet
 
 
 def search_index(query: str, limit: int = 10, index: dict | None = None) -> list[dict]:
-    """Rank indexed pages for a query with BM25, a title boost and a phrase bonus."""
+    """Rank indexed pages for a query. Returns result documents with snippets."""
     index = index if index is not None else load_index()
     if not index or not index.get("docs"):
         return []
-    terms = tokenize(query)
-    if not terms:
+    parsed = parse_query(query)
+    if not parsed["terms"] and not parsed["phrases"]:
         return []
     docs = index["docs"]
     postings = index.get("postings") or {}
+    lexicon = index.get("lexicon") or {}
     lengths = index.get("lengths") or [1] * len(docs)
     avgdl = sum(lengths) / max(len(lengths), 1)
     total_docs = len(docs)
-    scores: dict[int, float] = {}
-    matched: dict[int, set[str]] = {}
-    for term in terms:
-        for key in _resolve_terms(postings, term):
+
+    term_keys: dict[str, list[str]] = {}
+    fuzzy_penalty: dict[str, float] = {}
+    for term in parsed["terms"]:
+        keys = resolve_term(postings, term)
+        if keys:
+            term_keys[term] = keys
+            if term not in keys:
+                fuzzy_penalty[term] = FUZZY_PENALTY
+    if not term_keys and not parsed["phrases"]:
+        return []
+
+    sites = parsed["sites"]
+    if sites:
+        site_ids = {doc_id for doc_id, doc in enumerate(docs)
+                    if any(_site_matches(doc.get("domain") or "", site) for site in sites)}
+    else:
+        site_ids = None
+
+    excluded: set[int] = set()
+    for term in parsed["negated"]:
+        if term not in postings:
+            continue
+        for entry in postings.get(term) or []:
+            excluded.add(entry[0])
+
+    scores: dict[int, float] = defaultdict(float)
+    matched: dict[int, set[str]] = defaultdict(set)
+    for term, keys in term_keys.items():
+        factor = fuzzy_penalty.get(term, 1.0) / len(keys)
+        for key in keys:
             entries = postings.get(key) or []
             df = len(entries)
             if not df:
                 continue
             idf = math.log(1 + (total_docs - df + 0.5) / (df + 0.5))
             for entry in entries:
-                doc_id, title_tf, desc_tf = entry[0], entry[1], entry[2]
-                tf = title_tf * TITLE_WEIGHT + desc_tf
+                doc_id, title_tf, body_tf = entry[0], entry[1], entry[2]
+                tf = title_tf * TITLE_WEIGHT + body_tf
                 if tf <= 0:
                     continue
                 dl = lengths[doc_id] if doc_id < len(lengths) else avgdl
                 denom = tf + K1 * (1 - B + B * dl / max(avgdl, 1))
-                scores[doc_id] = scores.get(doc_id, 0.0) + idf * tf * (K1 + 1) / denom
-                matched.setdefault(doc_id, set()).add(term)
-    if not scores:
-        return []
-    phrase = " ".join(terms)
-    ranked = []
-    for doc_id, score in scores.items():
-        doc = docs[doc_id]
-        title = (doc.get("title") or "").lower()
-        description = (doc.get("description") or "").lower()
-        coverage = len(matched.get(doc_id, ())) / len(terms)
-        if len(terms) >= 2 and coverage < 0.6:
-            continue
-        score *= 0.5 + 0.5 * coverage
-        if phrase and phrase in title:
-            score += 4.0
-        elif phrase and phrase in description:
-            score += 1.5
-        if phrase and title.startswith(phrase):
-            score += 2.0
-        if title == phrase:
-            score += 6.0
-        ranked.append((score, doc_id))
+                scores[doc_id] += factor * idf * tf * (K1 + 1) / denom
+                matched[doc_id].add(term)
+
+    phrase_lower = [phrase.lower() for phrase in parsed["phrases"]]
+    groups = parsed["groups"]
+    min_relaxed_coverage = 0.5 if len(term_keys) == len(parsed["terms"]) else 0.6
+    haystacks: dict[int, str] = {}
+
+    def haystack(doc_id: int) -> str:
+        if doc_id not in haystacks:
+            doc = docs[doc_id]
+            haystacks[doc_id] = ((doc.get("title") or "") + " " + (doc.get("description") or "") + " " + (doc.get("text") or "")).lower()
+        return haystacks[doc_id]
+
+    def passes_filters(doc_id: int) -> bool:
+        if doc_id in excluded:
+            return False
+        if site_ids is not None and doc_id not in site_ids:
+            return False
+        if phrase_lower:
+            text = haystack(doc_id)
+            if not all(phrase in text for phrase in phrase_lower):
+                return False
+        return True
+
+    def rank(relaxed: bool) -> list[tuple[float, int]]:
+        ranked = []
+        if scores:
+            candidates = list(scores.items())
+        elif phrase_lower:
+            candidates = [(doc_id, 0.0) for doc_id in range(len(docs))]
+        else:
+            candidates = []
+        for doc_id, base in candidates:
+            if not passes_filters(doc_id):
+                continue
+            have = matched.get(doc_id, set())
+            if parsed["terms"] and not have:
+                continue
+            if groups and not relaxed:
+                if not any(all(term in have for term in group) for group in groups):
+                    continue
+            if relaxed and len(parsed["terms"]) >= 2 and len(have) / len(parsed["terms"]) < min_relaxed_coverage:
+                continue
+            coverage = len(have) / max(len(parsed["terms"]), 1) if parsed["terms"] else 1.0
+            score = base * (0.55 + 0.45 * coverage)
+            doc = docs[doc_id]
+            title_l = (doc.get("title") or "").lower()
+            for phrase in phrase_lower:
+                if phrase in title_l:
+                    score += 3.0
+                elif phrase in haystack(doc_id):
+                    score += 1.0
+            for term in parsed["terms"]:
+                if term in title_l:
+                    score += 1.5
+                    if title_l.startswith(term + " (") or title_l == term:
+                        score += 1.0
+            description_l = (doc.get("description") or "").lower()
+            for term in parsed["terms"]:
+                if re.match(r"^(?:the )?" + re.escape(term) + r" (?:is|are|was|were|refers to)\b", description_l):
+                    score += 1.2
+                    break
+            authority = float(doc.get("authority") or 0.0)
+            score *= 1 + AUTHORITY_WEIGHT * authority
+            ranked.append((score, doc_id))
+        return ranked
+
+    ranked = rank(relaxed=False)
+    if not ranked and groups:
+        ranked = rank(relaxed=True)
     ranked.sort(key=lambda item: (-item[0], item[1]))
     results = []
     for score, doc_id in ranked[:limit]:
         doc = dict(docs[doc_id])
         doc["provider"] = "Prism Index"
         doc["score"] = round(score, 4)
+        doc["snippet"] = make_snippet(doc, parsed)
         results.append(doc)
     return results
+
+
+def suggest(query: str, index: dict | None = None) -> str | None:
+    """Return a corrected query when a term was matched only by fuzzy spelling."""
+    index = index if index is not None else load_index()
+    if not index:
+        return None
+    postings = index.get("postings") or {}
+    lexicon = index.get("lexicon") or {}
+    parsed = parse_query(query)
+    substituted: dict[str, str] = {}
+    for term in parsed["terms"]:
+        keys = resolve_term(postings, term)
+        if keys and term not in keys:
+            substituted[term] = lexicon.get(keys[0], keys[0])
+    if not substituted:
+        return None
+    words_out = [substituted.get(stem, raw) for raw, stem in parsed["pairs"]]
+    words_out = [word for word in words_out if word]
+    if parsed["phrases"]:
+        words_out.append(" ".join(f'"{phrase}"' for phrase in parsed["phrases"]))
+    suggestion = " ".join(words_out).strip()
+    if not suggestion or suggestion.lower() == parsed["query"].lower():
+        return None
+    return suggestion
 
 
 def extractive_answer(query: str, docs: list[dict]) -> dict | None:
@@ -194,4 +423,24 @@ def extractive_answer(query: str, docs: list[dict]) -> dict | None:
         "kind": "index",
         "label": "Prism Index",
         "note": "Selected from Prism's own web index. Open the linked pages to check details.",
+    }
+
+
+def search(query: str, limit: int = 10, index: dict | None = None) -> dict:
+    """Full engine call: results, extractive answer, spelling suggestion and timing."""
+    started = time.perf_counter()
+    index = index if index is not None else load_index()
+    if not index or not index.get("docs"):
+        return {"query": query, "results": [], "total": 0, "answer": None,
+                "suggestion": None, "took_ms": 0.0}
+    results = search_index(query, limit, index)
+    answer = extractive_answer(query, results) if results else None
+    suggestion = suggest(query, index)
+    return {
+        "query": query,
+        "results": results,
+        "total": len(results),
+        "answer": answer,
+        "suggestion": suggestion,
+        "took_ms": round((time.perf_counter() - started) * 1000, 1),
     }
