@@ -109,13 +109,30 @@ async function runSearch(raw) {
   try {
     const params = new URLSearchParams({q: query, limit: '20'});
     const response = await fetch('/api/search?' + params);
-    const data = await response.json();
+    let data;
+    try {
+      data = JSON.parse(await response.text());
+    } catch {
+      throw new Error('The local search server is not available.');
+    }
     if (!response.ok || data.error) throw new Error(data.error || 'Search request failed.');
     renderResults(data);
   } catch (error) {
+    let fallback = null;
+    if (typeof window.prismStaticSearch === 'function') {
+      try {
+        fallback = await window.prismStaticSearch(query, 20);
+      } catch (fallbackError) {
+        fallback = null;
+      }
+    }
+    if (fallback && (fallback.total > 0 || fallback.answer || !(fallback.errors || []).length)) {
+      renderResults(fallback);
+      return;
+    }
     document.getElementById('answer-card').hidden = true;
     document.getElementById('result-count').textContent = 'Offline';
-    document.getElementById('source-list').innerHTML = `<div class="source-empty">${escapeHTML(error.message)}<br>Start Prism with <code>python3 server.py</code> to enable search.</div>`;
+    document.getElementById('source-list').innerHTML = '<div class="source-empty">Search is not reachable right now. Check your connection and try again.</div>';
   }
 }
 

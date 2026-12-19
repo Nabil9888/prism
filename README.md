@@ -12,6 +12,8 @@ python3 server.py
 
 Open `http://localhost:8000`. Set `PORT` to change the port. The server has no user authentication; bind it only on a trusted machine or network.
 
+When Prism is served from a static host such as GitHub Pages, the page switches to a browser fallback. Search then uses Wikipedia and DuckDuckGo, weather uses wttr.in, and math works in the browser. A static host cannot run `server.py` or the Bing RSS search.
+
 ## How it works
 
 1. Type a question, phrase, calculation, or weather query.
