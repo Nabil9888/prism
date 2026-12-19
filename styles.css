@@ -424,3 +424,10 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   .source-title { font-size: 14px; }
   .source-desc { font-size: 12px; }
 }
+
+/* Search engine additions: highlighted snippets and spelling suggestion. */
+.source-desc mark { background: rgba(145, 181, 65, 0.28); color: var(--ink); border-radius: 3px; padding: 0 2px; }
+.search-suggestion { margin: -2px 0 14px; color: var(--muted); font-size: 13px; }
+.search-suggestion[hidden] { display: none; }
+.suggestion-link { background: none; border: 0; padding: 0; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-decoration-color: var(--green); text-underline-offset: 2px; }
+.suggestion-link:hover { color: var(--green); }

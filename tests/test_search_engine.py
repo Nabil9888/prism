@@ -2,28 +2,228 @@ import json
 import unittest
 from unittest.mock import patch
 
-import build_index
+import crawler
+import indexer
+import page_parser
 import prism_engine
 import server
+import stemmer
 
 
-class SearchEngineTests(unittest.TestCase):
+def make_page(url, title, description, text="", links=None):
+    host = url.split("/")[2].replace("www.", "")
+    return {"url": url, "domain": host, "title": title, "description": description, "text": text,
+            "published": "", "fetched_at": "2026-12-19T00:00:00+00:00", "links": links or []}
+
+
+class PipelineTests(unittest.TestCase):
     def setUp(self):
         server.LIVE_CACHE.clear()
+        prism_engine._cache["mtime"] = None
+        prism_engine._cache["data"] = None
 
-    def test_parse_bing_rss_extracts_live_results(self):
-        xml = """<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
-          <item><title>Example &amp; test</title><link>https://www.example.org/a</link>
-          <description>Useful answer text.</description><pubDate>Sat, 19 Dec 2026 08:14:00 GMT</pubDate></item>
-          <item><title>Second page</title><link>https://agency.gov/report</link>
-          <description>Official report text.</description><pubDate>Fri, 18 Dec 2026 00:30:00 GMT</pubDate></item>
-        </channel></rss>"""
-        docs = server.parse_bing_rss(xml)
-        self.assertEqual(len(docs), 2)
-        self.assertEqual(docs[0]["domain"], "example.org")
-        self.assertEqual(docs[0]["provider"], "Bing")
-        self.assertEqual(docs[0]["published"], "2026-12-19")
-        self.assertEqual(docs[1]["url"], "https://agency.gov/report")
+    def test_canonicalize_url_normalizes_and_drops_tracking(self):
+        url = page_parser.canonicalize_url("HTTPS://Example.org:443/a/?utm_source=x&b=2&a=1#frag")
+        self.assertEqual(url, "https://example.org/a?a=1&b=2")
+        self.assertIsNone(page_parser.canonicalize_url("ftp://example.org/file"))
+        self.assertEqual(page_parser.canonicalize_url("/wiki/Test", "https://en.wikipedia.org/wiki/Main"),
+                         "https://en.wikipedia.org/wiki/Test")
+        unicode_url = page_parser.canonicalize_url("https://en.wikipedia.org/wiki/Möbius_strip")
+        self.assertEqual(unicode_url, "https://en.wikipedia.org/wiki/M%C3%B6bius_strip")
+
+    def test_parser_extracts_main_text_and_skips_boilerplate(self):
+        html = """<html><head><title>Crawl Test - Wikipedia</title>
+          <meta name="description" content="A short description of the crawl test page.">
+          <meta property="article:published_time" content="2026-12-18T10:00:00Z"></head>
+          <body><nav>Home About Login</nav>
+          <main><p>This crawl test page explains the URL frontier and robots handling for our search crawler.</p>
+          <p>It links to the <a href="/wiki/Other_Page">other page</a>, a <a href="/wiki/Special:Search">special page</a>
+          and an <a href="https://example.org/x?utm_source=a&b=2#frag">external link</a>.</p></main>
+          <table><tr><td>Ignore this table</td></tr></table><footer>Footer links</footer></body></html>"""
+        doc = page_parser.extract_doc(html, "https://en.wikipedia.org/wiki/Crawl_Test")
+        self.assertEqual(doc["title"], "Crawl Test")
+        self.assertEqual(doc["published"], "2026-12-18")
+        self.assertIn("URL frontier", doc["text"])
+        self.assertNotIn("Ignore this table", doc["text"])
+        self.assertNotIn("Login", doc["text"])
+        self.assertIn("https://en.wikipedia.org/wiki/Other_Page", doc["links"])
+        self.assertIn("https://example.org/x?b=2", doc["links"])
+        self.assertNotIn("https://en.wikipedia.org/wiki/Special:Search", doc["links"])
+
+    def test_frontier_and_throttler(self):
+        frontier = crawler.URLFrontier(max_pages=2)
+        self.assertTrue(frontier.push("https://a.example/1", 1, 1))
+        self.assertTrue(frontier.push("https://a.example/2", 0, 0))
+        self.assertFalse(frontier.push("https://a.example/3", 0, 0))
+        self.assertFalse(frontier.push("https://a.example/1", 0, 0))
+        self.assertEqual(frontier.pop(), (0, "https://a.example/2"))
+        frontier.done()
+        self.assertEqual(frontier.pop(), (1, "https://a.example/1"))
+        frontier.done()
+        self.assertIsNone(frontier.pop())
+        throttler = crawler.HostThrottler(delay=0.0)
+        throttler.wait("example.org")
+        throttler.penalize("example.org", 0.01)
+
+    def test_porter_stemmer_handles_standard_examples(self):
+        cases = {
+            "caresses": "caress", "ponies": "poni", "cats": "cat", "agreed": "agre", "disabled": "disabl",
+            "meeting": "meet", "conditional": "condit", "predication": "predic", "operator": "oper",
+            "feudalism": "feudal", "decisiveness": "decis", "formaliti": "formal", "sensibiliti": "sensibl",
+            "triplicate": "triplic", "formalize": "formal", "electrical": "electr", "goodness": "good",
+            "allowance": "allow", "inference": "infer", "adjustable": "adjust", "replacement": "replac",
+            "dependent": "depend", "adoption": "adopt", "communism": "commun", "activate": "activ",
+            "effective": "effect", "bowdlerize": "bowdler", "controll": "control",
+        }
+        for word, expected in cases.items():
+            with self.subTest(word=word):
+                self.assertEqual(stemmer.stem(word), expected)
+
+    def test_pagerank_rewards_linked_pages(self):
+        pages = [
+            make_page("https://a.example/", "A", "a", links=["https://b.example/"]),
+            make_page("https://b.example/", "B", "b", links=["https://a.example/"]),
+            make_page("https://c.example/", "C", "c"),
+        ]
+        ranks = indexer.compute_pagerank(pages, {page["url"]: i for i, page in enumerate(pages)})
+        self.assertGreater(ranks[1], ranks[2])
+        self.assertAlmostEqual(sum(ranks), 1.0, places=6)
+
+    def test_indexer_builds_postings_lexicon_and_authority(self):
+        pages = [
+            make_page("https://a.example/py", "Python guide", "Python is a programming language used for scripting.",
+                      links=["https://b.example/snakes"]),
+            make_page("https://b.example/snakes", "Python snakes", "A python is a large snake found in warm places."),
+            make_page("https://c.example/copy", "Copyright", "All rights reserved for this page."),
+        ]
+        index = indexer.build_index(pages, built_at="2026-12-19T00:00:00+00:00")
+        titles = [doc["title"] for doc in index["docs"]]
+        self.assertEqual(titles, ["Python guide", "Python snakes"])
+        self.assertEqual(index["doc_count"], 2)
+        self.assertIn("python", index["postings"])
+        self.assertEqual({entry[0] for entry in index["postings"]["python"]}, {0, 1})
+        self.assertEqual(index["lexicon"]["python"], "python")
+        self.assertTrue(0.0 <= index["docs"][0]["authority"] <= 1.0)
+        self.assertEqual(max(doc["authority"] for doc in index["docs"]), 1.0)
+
+
+class QueryEngineTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+        prism_engine._cache["mtime"] = None
+        prism_engine._cache["data"] = None
+        self.pages = [
+            make_page("https://en.wikipedia.org/wiki/Python_(programming_language)", "Python (programming language)",
+                      "Python is a high-level programming language that emphasizes code readability and simplicity.",
+                      "Python is used for machine learning, web development and scripting. Python was created by Guido van Rossum."),
+            make_page("https://en.wikipedia.org/wiki/Python_(genus)", "Python (genus)",
+                      "Python is a genus of large snakes found in Africa and Asia.",
+                      "A python is a nonvenomous snake that kills prey by constriction."),
+            make_page("https://animals.example/boa", "Boa constrictor",
+                      "The boa constrictor is a large snake found in the Americas.",
+                      "Boa constrictors are snakes that kill prey by constriction."),
+            make_page("https://en.wikipedia.org/wiki/Java_(programming_language)", "Java (programming language)",
+                      "Java is a high-level programming language developed by Sun Microsystems.",
+                      "Java is a compiled programming language used for machine learning tools and web services."),
+        ]
+        self.index = indexer.build_index(self.pages, built_at="2026-12-19T00:00:00+00:00")
+
+    def test_ranked_results_use_bm25_authority_and_snippets(self):
+        result = prism_engine.search("python programming language", 5, index=self.index)
+        self.assertEqual(result["results"][0]["title"], "Python (programming language)")
+        self.assertEqual(result["results"][0]["provider"], "Prism Index")
+        self.assertIn("programming", result["results"][0]["snippet"].lower())
+        self.assertIsNotNone(result["answer"])
+        self.assertEqual(result["answer"]["citations"][0]["url"],
+                         "https://en.wikipedia.org/wiki/Python_(programming_language)")
+        self.assertGreaterEqual(result["took_ms"], 0.0)
+
+    def test_phrase_site_boolean_and_negation_filters(self):
+        phrase = prism_engine.search('"machine learning"', 10, index=self.index)
+        self.assertEqual({doc["title"] for doc in phrase["results"]}, {"Python (programming language)", "Java (programming language)"})
+        phrase_and = prism_engine.search('"machine learning" AND java', 10, index=self.index)
+        self.assertEqual([doc["title"] for doc in phrase_and["results"]], ["Java (programming language)"])
+        site = prism_engine.search("snake site:animals.example", 10, index=self.index)
+        self.assertEqual([doc["title"] for doc in site["results"]], ["Boa constrictor"])
+        self.assertEqual(prism_engine.search("python site:animals.example", 10, index=self.index)["results"], [])
+        without_snakes = prism_engine.search("python -snake", 10, index=self.index)
+        self.assertEqual([doc["title"] for doc in without_snakes["results"]], ["Python (programming language)"])
+        either = prism_engine.search("python OR java", 10, index=self.index)
+        self.assertEqual(len(either["results"]), 3)
+
+    def test_fuzzy_spelling_returns_suggestion_but_not_for_numbers(self):
+        pages = [make_page("https://en.wikipedia.org/wiki/Photosynthesis", "Photosynthesis",
+                           "Photosynthesis is the process by which plants convert light into chemical energy.")]
+        index = indexer.build_index(pages)
+        result = prism_engine.search("photoynthesis", 5, index=index)
+        self.assertEqual(result["results"][0]["title"], "Photosynthesis")
+        self.assertEqual(result["suggestion"], "photosynthesis")
+        numeric = prism_engine.search("laptop 50000", 5, index=index)
+        self.assertEqual(numeric["results"], [])
+        self.assertEqual(numeric["suggestion"], None)
+
+    def test_shipped_index_answers_common_queries(self):
+        index = prism_engine.load_index()
+        self.assertIsNotNone(index)
+        self.assertEqual(index["name"], "Prism Index")
+        self.assertGreater(index["doc_count"], 400)
+        result = prism_engine.search("photosynthesis", 5, index=index)
+        self.assertEqual(result["results"][0]["title"], "Photosynthesis")
+        self.assertIn("Photosynthesis", result["answer"]["text"])
+        self.assertEqual(prism_engine.search("best laptop under 50000", 5, index=index)["results"], [])
+        cpp = prism_engine.search("c++", 5, index=index)
+        self.assertEqual(cpp["results"][0]["title"], "C++")
+        self.assertIn("Bjarne Stroustrup", cpp["answer"]["text"])
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+        prism_engine._cache["mtime"] = None
+        prism_engine._cache["data"] = None
+
+    def test_search_web_uses_prism_index(self):
+        with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}):
+            result = server.search_web("photosynthesis", 5)
+        self.assertGreater(result["total"], 0)
+        self.assertEqual(result["results"][0]["provider"], "Prism Index")
+        self.assertIn("snippet", result["results"][0])
+        self.assertEqual(result["answer_source"], "Prism Index")
+        self.assertEqual(result["providers"][0]["name"], "Prism Index")
+        self.assertEqual(result["errors"], [])
+
+    def test_search_web_returns_math_steps_without_web_sources(self):
+        with patch.object(server, "prism_live", side_effect=AssertionError("web search should not run")), \
+             patch.object(server, "weather_live", side_effect=AssertionError("web search should not run")):
+            result = server.search_web("(2+3)^2")
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["results"], [])
+        self.assertEqual(result["answer_source"], "Local calculator")
+        self.assertEqual(result["answer"]["text"], "The result is 25.")
+        self.assertEqual([step["op"] for step in result["answer"]["steps"]], ["2 + 3 = 5", "5 ^ 2 = 25"])
+
+    def test_search_web_reports_provider_failure_without_crashing(self):
+        with patch.object(server, "prism_live", side_effect=RuntimeError("index unreadable")), \
+             patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}):
+            result = server.search_web("photosynthesis")
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["errors"][0]["provider"], "prism")
+        self.assertEqual(result["providers"][0]["name"], "Prism Index")
+        self.assertEqual(result["providers"][0]["status"], "error")
+        self.assertIsNone(result["answer"])
+        self.assertIsNone(result["answer_source"])
+
+    def test_weather_answer_uses_only_weather_results(self):
+        rain = server.live_doc("https://wttr.in/Paris", "Current weather in Paris", "Rain, 10°C.", "", "wttr.in")
+        answer = {"text": "Right now in Paris: light rain, 10°C.",
+                  "citations": [{"title": "wttr.in", "url": rain["url"], "domain": "wttr.in"}],
+                  "kind": "weather", "label": "Live weather", "note": "Check local warnings."}
+        with patch.object(server, "weather_live", return_value={"docs": [rain], "answer": answer, "called": True}):
+            result = server.search_web("weather in Paris")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["results"][0]["provider"], "wttr.in")
+        self.assertEqual(result["answer_source"], "Live weather")
+        self.assertIsNone(result["suggestion"])
 
     def test_calculator_handles_arithmetic_and_rejects_code(self):
         basic = server.calculator_live("what is 2+2")
@@ -49,14 +249,6 @@ class SearchEngineTests(unittest.TestCase):
         self.assertEqual(server.calculator_live("1/0")["text"], "Division by zero is undefined.")
         self.assertEqual(server.calculator_live("sqrt(-4)")["text"], "This expression has no real value.")
 
-    def test_search_web_returns_math_steps_without_web_sources(self):
-        result = server.search_web("(2+3)^2")
-        self.assertEqual(result["total"], 0)
-        self.assertEqual(result["results"], [])
-        self.assertEqual(result["answer_source"], "Local calculator")
-        self.assertEqual(result["answer"]["text"], "The result is 25.")
-        self.assertEqual([step["op"] for step in result["answer"]["steps"]], ["2 + 3 = 5", "5 ^ 2 = 25"])
-
     def test_math_syntax_errors_show_clear_answers_instead_of_web_search(self):
         cases = {
             "2+*3": "Check the operators. Two operators cannot follow each other like that.",
@@ -72,16 +264,6 @@ class SearchEngineTests(unittest.TestCase):
         self.assertIsNone(server.calculator_live("best laptop under 50000"))
         self.assertIsNone(server.calculator_live("capital of France"))
 
-    def test_math_syntax_error_does_not_contact_web_providers(self):
-        with patch.object(server, "fetch_bing_live", side_effect=AssertionError("web search should not run")), \
-             patch.object(server, "wikipedia_live", side_effect=AssertionError("web search should not run")), \
-             patch.object(server, "prism_live", side_effect=AssertionError("web search should not run")), \
-             patch.object(server, "weather_live", side_effect=AssertionError("web search should not run")):
-            result = server.search_web("2(3+4")
-        self.assertEqual(result["total"], 0)
-        self.assertEqual(result["answer_source"], "Local calculator")
-        self.assertIn("closing parenthesis is missing", result["answer"]["text"])
-
     def test_linear_equations_show_steps(self):
         result = server.calculator_live("2x + 3 = 7")
         self.assertEqual(result["text"], "The solution is x = 2.")
@@ -89,10 +271,8 @@ class SearchEngineTests(unittest.TestCase):
             "Move all terms to the left and simplify", "Add 4 to both sides", "Divide both sides by 2"
         ])
         self.assertEqual(result["steps"][-1]["after"], "x = 2")
-        expanded = server.calculator_live("solve 3(x - 1) = 2x + 5")
-        self.assertEqual(expanded["text"], "The solution is x = 8.")
-        fraction = server.calculator_live("x/2 + 1 = 4")
-        self.assertEqual(fraction["text"], "The solution is x = 6.")
+        self.assertEqual(server.calculator_live("solve 3(x - 1) = 2x + 5")["text"], "The solution is x = 8.")
+        self.assertEqual(server.calculator_live("x/2 + 1 = 4")["text"], "The solution is x = 6.")
         self.assertEqual(server.calculator_live("x + 1 = x")["text"], "The equation has no solution.")
         self.assertEqual(server.calculator_live("x = x")["text"], "The equation is true for every real number.")
 
@@ -108,8 +288,7 @@ class SearchEngineTests(unittest.TestCase):
         self.assertEqual(complex_root["text"], "The equation has two complex solutions: x = -1 + 2i and x = -1 - 2i.")
         fractional = server.calculator_live("2x^2 + 3x - 2 = 0")
         self.assertEqual(fractional["text"], "The solutions are x = -2 and x = 1/2.")
-        approximate = server.calculator_live("x^2 - 2 = 0")
-        self.assertIn("approximately", approximate["text"])
+        self.assertIn("approximately", server.calculator_live("x^2 - 2 = 0")["text"])
         self.assertEqual(server.calculator_live("x^3 = 8")["text"], "Only linear and quadratic equations are supported.")
         self.assertEqual(server.calculator_live("x + y = 3")["text"], "Use only one variable in an equation. Found: x, y.")
 
@@ -126,93 +305,6 @@ class SearchEngineTests(unittest.TestCase):
         self.assertIn("10°C", result["answer"]["text"])
         self.assertIn("7°C to 12°C", result["answer"]["text"])
         self.assertEqual(result["docs"][0]["provider"], "wttr.in")
-
-    def test_search_web_returns_results_with_cited_answer(self):
-        web = server.live_doc("https://web.example/a", "Web queryword", "Queryword is a term used in this example sentence.", "", "Bing")
-        empty = {"docs": [], "answer": None, "called": False}
-        with patch.object(server, "fetch_bing_live", return_value=[web]), \
-             patch.object(server, "wikipedia_live", return_value=empty), \
-             patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True}), \
-             patch.object(server, "weather_live", return_value=empty):
-            result = server.search_web("queryword")
-        self.assertEqual(result["total"], 1)
-        self.assertEqual(result["results"][0]["url"], "https://web.example/a")
-        self.assertIsNotNone(result["answer"])
-        self.assertEqual(result["answer"]["citations"][0]["url"], "https://web.example/a")
-        self.assertEqual(result["providers"][0]["name"], "Bing")
-
-    def test_search_web_reports_provider_failures_without_crashing(self):
-        empty = {"docs": [], "answer": None, "called": False}
-        with patch.object(server, "fetch_bing_live", side_effect=RuntimeError("offline")), \
-             patch.object(server, "wikipedia_live", return_value=empty), \
-             patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True}), \
-             patch.object(server, "weather_live", return_value=empty):
-            result = server.search_web("queryword")
-        self.assertEqual(result["total"], 0)
-        self.assertEqual(result["errors"][0]["provider"], "bing")
-        self.assertIsNone(result["answer"])
-
-    def test_weather_answer_uses_only_weather_results(self):
-        wrong = server.live_doc("https://weather.example/other-city", "Other city weather", "Wrong city forecast.", "", "Bing")
-        rain = server.live_doc("https://wttr.in/Paris", "Current weather in Paris", "Rain, 10°C.", "", "wttr.in")
-        answer = {"text": "Right now in Paris: light rain, 10°C.", "citations": [{"title": "wttr.in", "url": rain["url"], "domain": "wttr.in"}],
-                  "kind": "weather", "label": "Live weather", "note": "Check local warnings."}
-        with patch.object(server, "fetch_bing_live", return_value=[wrong]), \
-             patch.object(server, "wikipedia_live", return_value={"docs": [], "answer": None, "called": False}), \
-             patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True}), \
-             patch.object(server, "weather_live", return_value={"docs": [rain], "answer": answer, "called": True}):
-            result = server.search_web("weather in Paris")
-        self.assertEqual(result["total"], 1)
-        self.assertEqual(result["results"][0]["provider"], "wttr.in")
-        self.assertEqual(result["answer_source"], "Live weather")
-
-    def test_prism_index_crawls_extracts_and_ranks_pages(self):
-        page = """<html><head><title>Prism Test Page - Wikipedia</title>
-          <meta name="description" content="Prism test page is a sample document about testing search indexes.">
-          </head><body><nav>Home About</nav><table><tr><td>Ignore this table</td></tr></table>
-          <p>Prism test page is a sample document about testing search indexes. It describes how an inverted index ranks pages with BM25.</p>
-          <p>Second paragraph has enough words to be collected by the crawler for indexing.</p>
-          </body></html>"""
-        doc = build_index.extract_doc(page, "https://example.org/prism")
-        self.assertEqual(doc["title"], "Prism Test Page")
-        self.assertIn("Prism test page is a sample document", doc["description"])
-        self.assertNotIn("Ignore this table", doc["description"])
-        postings, lengths = build_index.build_postings([doc])
-        index = {"docs": [{key: value for key, value in doc.items() if key != "links"}],
-                 "postings": postings, "lengths": lengths}
-        results = prism_engine.search_index("prism test page", 5, index=index)
-        self.assertEqual(results[0]["url"], "https://example.org/prism")
-        self.assertEqual(results[0]["provider"], "Prism Index")
-        answer = prism_engine.extractive_answer("prism test page", results)
-        self.assertIsNotNone(answer)
-        self.assertIn("Prism test page", answer["text"])
-        self.assertEqual(answer["citations"][0]["url"], "https://example.org/prism")
-
-    def test_prism_index_file_answers_common_queries(self):
-        docs = prism_engine.search_index("photosynthesis", 5)
-        self.assertTrue(docs)
-        self.assertEqual(docs[0]["domain"], "en.wikipedia.org")
-        self.assertEqual(docs[0]["provider"], "Prism Index")
-        answer = prism_engine.extractive_answer("photosynthesis", docs)
-        self.assertIn("Photosynthesis", answer["text"])
-        self.assertEqual(prism_engine.search_index("best laptop under 50000", 5), [])
-
-    def test_prism_live_is_used_by_search_web(self):
-        index = prism_engine.load_index()
-        self.assertIsNotNone(index)
-        self.assertGreater(index["doc_count"], 100)
-        server.LIVE_CACHE.clear()
-        source = server.prism_live("photosynthesis")
-        self.assertEqual(source["docs"][0]["provider"], "Prism Index")
-        self.assertIn("Photosynthesis", source["answer"]["text"])
-        empty = {"docs": [], "answer": None, "called": False}
-        with patch.object(server, "fetch_bing_live", side_effect=RuntimeError("offline")), \
-             patch.object(server, "wikipedia_live", return_value=empty), \
-             patch.object(server, "weather_live", return_value=empty):
-            result = server.search_web("photosynthesis")
-        self.assertEqual(result["results"][0]["provider"], "Prism Index")
-        self.assertEqual(result["answer_source"], "Prism Index")
-        self.assertIn("Prism Index", [item["name"] for item in result["providers"]])
 
 
 if __name__ == "__main__":

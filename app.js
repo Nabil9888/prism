@@ -19,6 +19,18 @@ function formatDate(raw) {
   return Number.isNaN(date.getTime()) ? String(raw).slice(0, 30) : date.toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
 }
 
+const HIGHLIGHT_SKIP = new Set(['the', 'and', 'for', 'with', 'what', 'when', 'where', 'which', 'who', 'how', 'why', 'is', 'are', 'was', 'were', 'of', 'in', 'on', 'at', 'to', 'from', 'by', 'or', 'not', 'site']);
+
+function highlightTerms(text, query) {
+  const raw = String(text || '');
+  const terms = [...new Set(String(query || '').toLowerCase().match(/[a-z0-9]+/g) || [])]
+    .filter(term => term.length > 1 && !HIGHLIGHT_SKIP.has(term))
+    .sort((a, b) => b.length - a.length);
+  if (!terms.length) return escapeHTML(raw);
+  const pattern = new RegExp('(' + terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  return raw.split(pattern).map((part, index) => index % 2 ? `<mark>${escapeHTML(part)}</mark>` : escapeHTML(part)).join('');
+}
+
 function toast(message) {
   const node = document.getElementById('toast');
   node.textContent = message;
@@ -53,12 +65,13 @@ function showAnswer(data) {
   document.getElementById('answer-note').textContent = answer.note || '';
 }
 
-function renderSource(doc) {
+function renderSource(doc, query) {
   const date = doc.published ? formatDate(doc.published) : formatDate(doc.fetched_at);
   const meta = [doc.domain, doc.provider, date].filter(Boolean).map(escapeHTML).join(' <span>·</span> ');
+  const snippet = doc.snippet || doc.description || 'No snippet available.';
   return `<article class="source">
     <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer">${escapeHTML(doc.title || doc.url)} ↗</a>
-    <p class="source-desc">${escapeHTML(doc.description || 'No snippet available.')}</p>
+    <p class="source-desc">${highlightTerms(snippet, query)}</p>
     <div class="source-meta">${meta}</div>
   </article>`;
 }
@@ -68,13 +81,22 @@ function renderResults(data) {
   document.getElementById('result-count').textContent = `${data.total} ${data.total === 1 ? 'result' : 'results'}`;
   document.getElementById('source-total').textContent = docs.length ? `(${docs.length})` : '';
   if (data.query) document.getElementById('results-title').textContent = data.query;
+  const suggestionNode = document.getElementById('search-suggestion');
+  if (data.suggestion) {
+    suggestionNode.innerHTML = `Did you mean <button type="button" class="suggestion-link" id="suggestion-link">${escapeHTML(data.suggestion)}</button>?`;
+    suggestionNode.hidden = false;
+    document.getElementById('suggestion-link').addEventListener('click', () => runSearch(data.suggestion));
+  } else {
+    suggestionNode.hidden = true;
+    suggestionNode.innerHTML = '';
+  }
   showAnswer(data);
   document.getElementById('source-head').hidden = !docs.length;
   document.getElementById('results-footer').hidden = !docs.length;
 
   const list = document.getElementById('source-list');
   if (docs.length) {
-    list.innerHTML = docs.map(renderSource).join('');
+    list.innerHTML = docs.map(doc => renderSource(doc, data.query)).join('');
     return;
   }
   if (data.answer && data.answer.kind === 'calculation') {
@@ -98,6 +120,7 @@ async function runSearch(raw) {
   document.getElementById('intro').hidden = true;
   document.getElementById('results').hidden = false;
   document.getElementById('answer-card').hidden = true;
+  document.getElementById('search-suggestion').hidden = true;
   document.getElementById('results-title').textContent = query;
   document.getElementById('result-count').textContent = 'Searching…';
   document.getElementById('source-head').hidden = false;
