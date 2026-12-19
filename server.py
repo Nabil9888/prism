@@ -32,10 +32,12 @@ DB_PATH = Path(os.environ.get("PRISM_DB_PATH", ROOT / "prism.db"))
 USER_AGENT = "PrismResearchBot/1.0 (+local research index; robots.txt respected)"
 MAX_BYTES = 1_500_000
 MAX_TEXT = 100_000
-MAX_PAGES = 12
-MAX_DEPTH = 2
-CRAWL_DELAY = 0.6
+MAX_PAGES = 1_000
+MAX_DEPTH = 5
+MAX_ACTIVE_CRAWLS = 2
+CRAWL_DELAY = 1.0
 FETCH_TIMEOUT = 8
+BLOCKED_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".mp4", ".mp3", ".zip", ".gz", ".pdf", ".woff", ".woff2", ".css", ".js")
 
 
 def utc_now() -> str:
@@ -112,7 +114,9 @@ def normalize_url(raw: str) -> str:
         raise ValueError("Only standard HTTP and HTTPS ports are supported.")
     host = parts.hostname.encode("idna").decode("ascii").lower().rstrip(".")
     path = urllib.parse.quote(urllib.parse.unquote(parts.path or "/"), safe="/%:@!$&'()*+,;=-._~")
-    query = urllib.parse.urlencode(urllib.parse.parse_qsl(parts.query, keep_blank_values=True), doseq=True)
+    params = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    params = [(key, value) for key, value in params if not key.lower().startswith("utm_") and key.lower() not in {"fbclid", "gclid", "mc_cid", "mc_eid"}]
+    query = urllib.parse.urlencode(params, doseq=True)
     return urllib.parse.urlunsplit((parts.scheme.lower(), host, path, query, ""))
 
 
@@ -143,7 +147,7 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         checked = normalize_url(urllib.parse.urljoin(req.full_url, newurl))
         ensure_public_host(checked)
         if urllib.parse.urlsplit(checked).hostname != self.allowed_host:
-            raise ValueError("Cross-site redirects are not followed.")
+            raise ValueError("Cross-site redirects are not followed; crawl the destination host as a new URL.")
         return super().redirect_request(req, fp, code, msg, headers, checked)
 
 
@@ -241,28 +245,65 @@ class CrawlManager:
         self.jobs: dict[str, dict] = {}
         self.active_hosts: set[str] = set()
         self.host_locks: dict[str, threading.Lock] = {}
+        self.last_host_request: dict[str, float] = {}
         self.robots_cache: dict[str, urllib.robotparser.RobotFileParser] = {}
+
+    def _host_lock(self, host: str) -> threading.Lock:
+        with self.lock:
+            return self.host_locks.setdefault(host, threading.Lock())
+
+    def _polite_call(self, url: str, callback):
+        host = urllib.parse.urlsplit(url).hostname or ""
+        lock = self._host_lock(host)
+        with lock:
+            with self.lock:
+                last = self.last_host_request.get(host, 0.0)
+            delay = CRAWL_DELAY - (time.monotonic() - last)
+            if delay > 0:
+                time.sleep(delay)
+            try:
+                return callback()
+            finally:
+                with self.lock:
+                    self.last_host_request[host] = time.monotonic()
 
     def _robots_allowed(self, page_url: str) -> bool:
         parts = urllib.parse.urlsplit(page_url)
         origin = f"{parts.scheme}://{parts.netloc}"
+        host = parts.hostname or ""
         with self.lock:
             parser = self.robots_cache.get(origin)
         if parser is None:
-            parser = urllib.robotparser.RobotFileParser()
-            robots_url = origin + "/robots.txt"
-            try:
-                with safe_fetch(robots_url, timeout=3) as response:
-                    raw = response.read(256_000).decode("utf-8", "replace")
-                    parser.parse(raw.splitlines())
-            except urllib.error.HTTPError as exc:
-                parser.parse([] if exc.code == 404 else ["User-agent: *", "Disallow: /"])
-            except Exception:
-                # If robots policy cannot be checked, fail closed for politeness.
-                parser.parse(["User-agent: *", "Disallow: /"])
-            with self.lock:
-                self.robots_cache[origin] = parser
+            with self._host_lock(host):
+                with self.lock:
+                    parser = self.robots_cache.get(origin)
+                if parser is None:
+                    parser = urllib.robotparser.RobotFileParser()
+                    robots_url = origin + "/robots.txt"
+                    try:
+                        with safe_fetch(robots_url, timeout=3) as response:
+                            raw = response.read(256_000).decode("utf-8", "replace")
+                            parser.parse(raw.splitlines())
+                    except urllib.error.HTTPError as exc:
+                        parser.parse([] if exc.code == 404 else ["User-agent: *", "Disallow: /"])
+                    except Exception:
+                        # If robots policy cannot be checked, fail closed for politeness.
+                        parser.parse(["User-agent: *", "Disallow: /"])
+                    with self.lock:
+                        self.robots_cache[origin] = parser
+                        self.last_host_request[host] = time.monotonic()
         return parser.can_fetch(USER_AGENT, page_url)
+
+    @staticmethod
+    def _skip_url(url: str) -> bool:
+        parts = urllib.parse.urlsplit(url)
+        path = parts.path.lower()
+        if path.endswith(BLOCKED_EXTENSIONS) or len(parts.query) > 300:
+            return True
+        if len([segment for segment in path.split("/") if segment]) > 24:
+            return True
+        query_keys = {key.lower() for key, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)}
+        return bool(query_keys & {"sessionid", "sid", "token", "auth", "sort", "filter"})
 
     @staticmethod
     def _extract(page_url: str) -> dict:
@@ -312,79 +353,101 @@ class CrawlManager:
                     (page["url"], page["domain"], page["title"], page["description"], page["content"],
                      page["published"], now, page["content_hash"], page["source_type"]))
 
-    def start(self, raw_url: str, max_pages: int) -> dict:
+    def start(self, raw_url: str, max_pages: int, scope: str = "web", max_depth: int = 3) -> dict:
         seed = normalize_url(raw_url)
         ensure_public_host(seed)
         host = urllib.parse.urlsplit(seed).hostname or ""
         max_pages = max(1, min(int(max_pages), MAX_PAGES))
+        max_depth = max(0, min(int(max_depth), MAX_DEPTH))
+        if scope not in {"web", "site"}:
+            raise ValueError("Crawl scope must be 'web' or 'site'.")
         with self.lock:
             if host in self.active_hosts:
-                raise ValueError("A crawl for this site is already running.")
+                raise ValueError("A crawl from this seed site is already running.")
+            active = sum(job["status"] in {"queued", "running"} for job in self.jobs.values())
+            if active >= MAX_ACTIVE_CRAWLS:
+                raise ValueError(f"Prism allows up to {MAX_ACTIVE_CRAWLS} active crawls at once.")
             self.active_hosts.add(host)
             job_id = hashlib.sha1(f"{seed}{time.time_ns()}".encode()).hexdigest()[:12]
-            job = {"id": job_id, "seed": seed, "host": host, "status": "queued", "visited": 0,
-                   "indexed": 0, "skipped": 0, "errors": [], "started_at": utc_now(), "finished_at": None}
+            job = {"id": job_id, "seed": seed, "host": host, "scope": scope, "max_pages": max_pages,
+                   "max_depth": max_depth, "status": "queued", "visited": 0, "indexed": 0,
+                   "skipped": 0, "sites": 0, "queued": 1, "current_url": "", "errors": [],
+                   "started_at": utc_now(), "finished_at": None, "_domains": set()}
             self.jobs[job_id] = job
-        threading.Thread(target=self._run, args=(job_id, seed, host, max_pages), daemon=True).start()
+        threading.Thread(target=self._run, args=(job_id, seed, host, max_pages, scope, max_depth), daemon=True).start()
         return self.public_job(job)
 
-    def _run(self, job_id: str, seed: str, host: str, max_pages: int):
+    def _run(self, job_id: str, seed: str, host: str, max_pages: int, scope: str, max_depth: int):
         with self.lock:
             job = self.jobs[job_id]
             job["status"] = "running"
         queue = deque([(seed, 0)])
+        queued: set[str] = {seed}
         seen: set[str] = set()
-        last_fetch = 0.0
-        while queue and len(seen) < max_pages:
-            current, depth = queue.popleft()
-            try:
-                current = normalize_url(current)
-            except ValueError:
-                continue
-            if current in seen or not same_host(current, host):
-                continue
-            seen.add(current)
-            if not self._robots_allowed(current):
+        try:
+            while queue and len(seen) < max_pages:
+                current, depth = queue.popleft()
+                try:
+                    current = normalize_url(current)
+                except ValueError:
+                    continue
+                if current in seen or (scope == "site" and not same_host(current, host)) or self._skip_url(current):
+                    continue
+                seen.add(current)
+                domain = urllib.parse.urlsplit(current).hostname or ""
                 with self.lock:
-                    job["skipped"] += 1
-                continue
-            pause = CRAWL_DELAY - (time.monotonic() - last_fetch)
-            if pause > 0:
-                time.sleep(pause)
-            try:
-                page = self._extract(current)
-                last_fetch = time.monotonic()
-                if not same_host(page["url"], host):
-                    raise ValueError("Cross-site redirect skipped.")
-                if len(page["content"].split()) < 12:
+                    job["visited"] = len(seen)
+                    job["queued"] = len(queue)
+                    job["current_url"] = current
+                    job["_domains"].add(domain)
+                    job["sites"] = len(job["_domains"])
+                if not self._robots_allowed(current):
                     with self.lock:
                         job["skipped"] += 1
                     continue
-                self._save_page(page)
-                with self.lock:
-                    job["indexed"] += 1
-                if depth < MAX_DEPTH:
-                    for link in page["links"]:
-                        try:
-                            link = normalize_url(link)
-                        except ValueError:
-                            continue
-                        if same_host(link, host) and link not in seen and len(seen) + len(queue) < max_pages:
-                            queue.append((link, depth + 1))
-            except Exception as exc:
-                with self.lock:
-                    job["errors"].append({"url": current, "message": str(exc)[:220]})
-                    job["errors"] = job["errors"][-5:]
+                try:
+                    page = self._polite_call(current, lambda: self._extract(current))
+                    final_host = urllib.parse.urlsplit(page["url"]).hostname or ""
+                    if scope == "site" and final_host != host:
+                        raise ValueError("Cross-site redirect skipped in site-only mode.")
+                    if len(page["content"].split()) < 12:
+                        with self.lock:
+                            job["skipped"] += 1
+                        continue
+                    self._save_page(page)
+                    with self.lock:
+                        job["indexed"] += 1
+                        job["_domains"].add(final_host)
+                        job["sites"] = len(job["_domains"])
+                    if depth < max_depth:
+                        for link in page["links"]:
+                            try:
+                                link = normalize_url(link)
+                            except ValueError:
+                                continue
+                            link_host = urllib.parse.urlsplit(link).hostname or ""
+                            allowed = scope == "web" or link_host == host
+                            if allowed and link not in queued and not self._skip_url(link) and len(seen) + len(queue) < max_pages:
+                                queue.append((link, depth + 1))
+                                queued.add(link)
+                    with self.lock:
+                        job["queued"] = len(queue)
+                except Exception as exc:
+                    with self.lock:
+                        job["errors"].append({"url": current, "message": str(exc)[:220]})
+                        job["errors"] = job["errors"][-5:]
+        finally:
             with self.lock:
-                job["visited"] = len(seen)
-        with self.lock:
-            job["status"] = "completed" if job["indexed"] else "completed_with_errors"
-            job["finished_at"] = utc_now()
-            self.active_hosts.discard(host)
+                job = self.jobs[job_id]
+                job["status"] = "completed" if job["indexed"] else "completed_with_errors"
+                job["queued"] = 0
+                job["current_url"] = ""
+                job["finished_at"] = utc_now()
+                self.active_hosts.discard(host)
 
     @staticmethod
     def public_job(job: dict) -> dict:
-        return {key: value for key, value in job.items() if key != "host"}
+        return {key: value for key, value in job.items() if not key.startswith("_") and key != "host"}
 
     def get(self, job_id: str):
         with self.lock:
@@ -495,7 +558,10 @@ class Handler(SimpleHTTPRequestHandler):
             if length > 8192:
                 return self._send_json({"error": "Request body is too large."}, 413)
             payload = json.loads(self.rfile.read(length) or b"{}")
-            job = CRAWLER.start(payload.get("url", ""), payload.get("max_pages", 8))
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a JSON object with url and crawl options.")
+            job = CRAWLER.start(payload.get("url", ""), payload.get("max_pages", 100),
+                                payload.get("scope", "web"), payload.get("max_depth", 3))
             return self._send_json(job, 202)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             return self._send_json({"error": str(exc)}, 400)
