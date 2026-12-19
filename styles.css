@@ -11,11 +11,13 @@ html { scroll-behavior: smooth; }
 body {
   margin: 0;
   background: var(--paper);
+  background-image: radial-gradient(1100px 520px at 50% -160px, #fff 0%, rgba(255, 255, 255, 0) 70%);
   color: var(--ink);
   font-family: 'DM Sans', sans-serif;
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
+::selection { background: #dbe8c8; color: #1d2b20; }
 button, input { font: inherit; }
 button { color: inherit; }
 code {
@@ -27,16 +29,20 @@ code {
   padding: 1px 4px;
 }
 
-.app-shell { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+.app-shell { max-width: 1040px; margin: 0 auto; padding: 0 24px; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+main { flex: 1; }
+body:not(.searching) main { display: flex; flex-direction: column; justify-content: center; padding-bottom: 64px; }
 
 /* Header */
 .topbar {
   height: 64px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  transition: border-color .25s;
 }
+body.searching .topbar { border-bottom-color: var(--line); }
 .brand {
   color: var(--ink);
   text-decoration: none;
@@ -82,7 +88,8 @@ code {
 
 /* Home */
 body:not(.searching) .topbar .brand { visibility: hidden; }
-.intro { padding-top: 12vh; padding-bottom: 22px; text-align: center; }
+.intro { padding-top: 0; padding-bottom: 26px; text-align: center; animation: intro-in .5s ease both; }
+@keyframes intro-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 .intro-mark { display: flex; justify-content: center; margin-bottom: 10px; }
 .intro-mark .brand-mark { width: 52px; height: 52px; gap: 4px; }
 .intro-mark .brand-mark i { width: 9px; border-radius: 9px; }
@@ -107,25 +114,26 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   line-height: 1.3;
   letter-spacing: -.4px;
   color: #6f7c71;
-  margin: 16px 0 0;
+  margin: 18px 0 0;
 }
 .intro-tagline em { color: #829c4a; }
 
 /* Search */
-.search-area { max-width: 720px; margin: 0 auto; }
+.search-area { width: 100%; max-width: 720px; margin: 0 auto; }
 .intro[hidden] + .search-area { margin-top: 28px; }
 .search-box {
-  height: 56px;
-  border: 1px solid #cfd5ce;
+  height: 58px;
+  border: 1px solid #d3d9d0;
   background: #fff;
-  border-radius: 6px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
-  padding: 0 8px 0 16px;
-  box-shadow: 0 4px 14px #293a2008;
-  transition: border .2s, box-shadow .2s;
+  padding: 0 9px 0 18px;
+  box-shadow: 0 1px 2px #293a200a, 0 10px 28px -12px #293a2026;
+  transition: border-color .2s, box-shadow .2s, transform .2s;
 }
-.search-box:focus-within { border-color: #9aac7e; box-shadow: 0 4px 18px #293a2014; }
+.search-box:focus-within { border-color: #9aac7e; box-shadow: 0 1px 2px #293a200a, 0 0 0 4px #91b5411f, 0 14px 32px -14px #293a2033; }
+.intro:not([hidden]) + .search-area { max-width: 660px; }
 .search-icon {
   width: 18px;
   height: 18px;
@@ -155,24 +163,27 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   font-size: 20px;
   line-height: 1;
   cursor: pointer;
-  padding: 5px 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
   display: none;
 }
-.clear-button:hover { color: #526057; }
+.clear-button:hover { color: #526057; background: #f0f3ee; }
 .search-submit {
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 10px;
   background: #26372e;
   display: grid;
   place-items: center;
   margin-left: 4px;
   cursor: pointer;
-  transition: background .2s;
+  transition: background .2s, transform .2s;
   flex: none;
 }
-.search-submit:hover { background: #345139; }
+.search-submit:hover { background: #345139; transform: translateY(-1px); }
+.search-submit:active { transform: translateY(0); }
 .search-submit svg {
   width: 17px;
   stroke: #f4f6ef;
@@ -221,10 +232,10 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   background: #fff;
   border: 1px solid #d9e3cf;
   border-left: 3px solid var(--green);
-  border-radius: 4px;
-  padding: 18px 20px 16px;
+  border-radius: 12px;
+  padding: 20px 22px 18px;
   margin-bottom: 26px;
-  box-shadow: 0 3px 12px #293a2008;
+  box-shadow: 0 1px 2px #293a200a, 0 12px 28px -18px #293a2026;
 }
 .answer-head {
   display: flex;
@@ -240,8 +251,8 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   background: #edf3e6;
   color: #6f8454;
   border: 1px solid #dfe9d3;
-  border-radius: 2px;
-  padding: 3px 6px;
+  border-radius: 6px;
+  padding: 3px 7px;
   white-space: nowrap;
 }
 .answer-text { font-size: 15px; line-height: 1.7; color: #2e3e34; margin: 0; overflow-wrap: anywhere; }
@@ -301,8 +312,8 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   color: #51683c;
   background: #f1f5eb;
   border: 1px solid #dbe5cf;
-  border-radius: 2px;
-  padding: 4px 7px;
+  border-radius: 6px;
+  padding: 4px 8px;
   font-size: 10px;
   line-height: 1.35;
 }
@@ -376,7 +387,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   background: #29372f;
   color: #f0f2eb;
   padding: 10px 15px;
-  border-radius: 3px;
+  border-radius: 8px;
   font-size: 11px;
   box-shadow: 0 5px 20px #202c2230;
   transition: .25s;
@@ -390,7 +401,8 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   .topbar { height: 56px; }
   .brand { font-size: 21px; }
   .topbar-status { font-size: 8px; }
-  .intro { padding-top: 9vh; padding-bottom: 18px; }
+  body:not(.searching) main { padding-bottom: 56px; }
+  .intro { padding-top: 0; padding-bottom: 18px; }
   .intro-mark { margin-bottom: 8px; }
   .intro-mark .brand-mark { width: 42px; height: 42px; gap: 3px; }
   .intro-mark .brand-mark i { width: 7px; }
@@ -399,7 +411,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   .intro-mark .brand-mark i:nth-child(3) { height: 28px; }
   .intro-name { font-size: 38px; letter-spacing: -2.8px; }
   .intro-tagline { font-size: 19px; margin-top: 13px; }
-  .search-box { height: 52px; padding-left: 13px; }
+  .search-box { height: 54px; padding-left: 14px; border-radius: 12px; }
   .search-box input { font-size: 13px; }
   .search-submit { width: 36px; height: 36px; }
   .results { margin-top: 24px; }
