@@ -2,6 +2,8 @@ import json
 import unittest
 from unittest.mock import patch
 
+import build_index
+import prism_engine
 import server
 
 
@@ -73,7 +75,7 @@ class SearchEngineTests(unittest.TestCase):
     def test_math_syntax_error_does_not_contact_web_providers(self):
         with patch.object(server, "fetch_bing_live", side_effect=AssertionError("web search should not run")), \
              patch.object(server, "wikipedia_live", side_effect=AssertionError("web search should not run")), \
-             patch.object(server, "ddg_live", side_effect=AssertionError("web search should not run")), \
+             patch.object(server, "prism_live", side_effect=AssertionError("web search should not run")), \
              patch.object(server, "weather_live", side_effect=AssertionError("web search should not run")):
             result = server.search_web("2(3+4")
         self.assertEqual(result["total"], 0)
@@ -130,7 +132,7 @@ class SearchEngineTests(unittest.TestCase):
         empty = {"docs": [], "answer": None, "called": False}
         with patch.object(server, "fetch_bing_live", return_value=[web]), \
              patch.object(server, "wikipedia_live", return_value=empty), \
-             patch.object(server, "ddg_live", return_value={"docs": [], "answer": None}), \
+             patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True}), \
              patch.object(server, "weather_live", return_value=empty):
             result = server.search_web("queryword")
         self.assertEqual(result["total"], 1)
@@ -143,7 +145,7 @@ class SearchEngineTests(unittest.TestCase):
         empty = {"docs": [], "answer": None, "called": False}
         with patch.object(server, "fetch_bing_live", side_effect=RuntimeError("offline")), \
              patch.object(server, "wikipedia_live", return_value=empty), \
-             patch.object(server, "ddg_live", return_value={"docs": [], "answer": None}), \
+             patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True}), \
              patch.object(server, "weather_live", return_value=empty):
             result = server.search_web("queryword")
         self.assertEqual(result["total"], 0)
@@ -157,12 +159,60 @@ class SearchEngineTests(unittest.TestCase):
                   "kind": "weather", "label": "Live weather", "note": "Check local warnings."}
         with patch.object(server, "fetch_bing_live", return_value=[wrong]), \
              patch.object(server, "wikipedia_live", return_value={"docs": [], "answer": None, "called": False}), \
-             patch.object(server, "ddg_live", return_value={"docs": [], "answer": None}), \
+             patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True}), \
              patch.object(server, "weather_live", return_value={"docs": [rain], "answer": answer, "called": True}):
             result = server.search_web("weather in Paris")
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["results"][0]["provider"], "wttr.in")
         self.assertEqual(result["answer_source"], "Live weather")
+
+    def test_prism_index_crawls_extracts_and_ranks_pages(self):
+        page = """<html><head><title>Prism Test Page - Wikipedia</title>
+          <meta name="description" content="Prism test page is a sample document about testing search indexes.">
+          </head><body><nav>Home About</nav><table><tr><td>Ignore this table</td></tr></table>
+          <p>Prism test page is a sample document about testing search indexes. It describes how an inverted index ranks pages with BM25.</p>
+          <p>Second paragraph has enough words to be collected by the crawler for indexing.</p>
+          </body></html>"""
+        doc = build_index.extract_doc(page, "https://example.org/prism")
+        self.assertEqual(doc["title"], "Prism Test Page")
+        self.assertIn("Prism test page is a sample document", doc["description"])
+        self.assertNotIn("Ignore this table", doc["description"])
+        postings, lengths = build_index.build_postings([doc])
+        index = {"docs": [{key: value for key, value in doc.items() if key != "links"}],
+                 "postings": postings, "lengths": lengths}
+        results = prism_engine.search_index("prism test page", 5, index=index)
+        self.assertEqual(results[0]["url"], "https://example.org/prism")
+        self.assertEqual(results[0]["provider"], "Prism Index")
+        answer = prism_engine.extractive_answer("prism test page", results)
+        self.assertIsNotNone(answer)
+        self.assertIn("Prism test page", answer["text"])
+        self.assertEqual(answer["citations"][0]["url"], "https://example.org/prism")
+
+    def test_prism_index_file_answers_common_queries(self):
+        docs = prism_engine.search_index("photosynthesis", 5)
+        self.assertTrue(docs)
+        self.assertEqual(docs[0]["domain"], "en.wikipedia.org")
+        self.assertEqual(docs[0]["provider"], "Prism Index")
+        answer = prism_engine.extractive_answer("photosynthesis", docs)
+        self.assertIn("Photosynthesis", answer["text"])
+        self.assertEqual(prism_engine.search_index("best laptop under 50000", 5), [])
+
+    def test_prism_live_is_used_by_search_web(self):
+        index = prism_engine.load_index()
+        self.assertIsNotNone(index)
+        self.assertGreater(index["doc_count"], 100)
+        server.LIVE_CACHE.clear()
+        source = server.prism_live("photosynthesis")
+        self.assertEqual(source["docs"][0]["provider"], "Prism Index")
+        self.assertIn("Photosynthesis", source["answer"]["text"])
+        empty = {"docs": [], "answer": None, "called": False}
+        with patch.object(server, "fetch_bing_live", side_effect=RuntimeError("offline")), \
+             patch.object(server, "wikipedia_live", return_value=empty), \
+             patch.object(server, "weather_live", return_value=empty):
+            result = server.search_web("photosynthesis")
+        self.assertEqual(result["results"][0]["provider"], "Prism Index")
+        self.assertEqual(result["answer_source"], "Prism Index")
+        self.assertIn("Prism Index", [item["name"] for item in result["providers"]])
 
 
 if __name__ == "__main__":

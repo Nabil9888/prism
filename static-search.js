@@ -9,7 +9,9 @@
     'a', 'an', 'and', 'are', 'as', 'at', 'be', 'best', 'by', 'can', 'do', 'does', 'for', 'from',
     'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'please', 'tell', 'that', 'the',
     'their', 'this', 'to', 'top', 'was', 'what', 'when', 'where', 'which', 'who', 'whom', 'why',
-    'will', 'with', 'would', 'you', 'your'
+    'will', 'with', 'would', 'you', 'your', 'about', 'above', 'after', 'again', 'also', 'any',
+    'before', 'below', 'between', 'down', 'during', 'each', 'every', 'here', 'into', 'just', 'more',
+    'most', 'off', 'out', 'over', 'some', 'than', 'then', 'there', 'through', 'under', 'up', 'very'
   ]);
   const LIVE_TRANSACTIONAL = /\b(weather|forecast|temperature|news|latest|best|top|buy|price|near me|vs|versus|how to|why|stock|score|live)\b/i;
   const ANSWER_PREFIXES = /^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|calculate|compute|solve)\b[\s:]*/i;
@@ -125,42 +127,116 @@
     return {docs, answer, called: true};
   }
 
-  async function ddgFallback(query) {
-    const url = 'https://api.duckduckgo.com/?q=' + encodeURIComponent(query) +
-      '&format=json&no_html=1&skip_disambig=1';
-    const response = await fetch(url, {headers: {'Accept': 'application/json'}});
-    if (!response.ok) throw new Error('DuckDuckGo request failed.');
-    const data = await response.json();
-    const text = cleanText(data.AbstractText || data.Answer || data.Definition || '', 900);
-    const sourceUrl = data.AbstractURL || data.DefinitionURL || '';
-    const heading = cleanText(data.Heading || data.DefinitionSource || query, 300);
-    const docs = [];
-    let answer = null;
-    if (text && sourceUrl) {
-      const doc = liveDoc(sourceUrl, heading, text, '', 'DuckDuckGo');
-      if (doc) {
-        docs.push(doc);
-        const short = text.length <= 520 ? text : text.slice(0, 517).replace(/\s+\S*$/, '') + '…';
-        answer = {
-          text: short,
-          citations: [{title: heading, url: doc.url, domain: doc.domain}],
-          kind: 'abstract',
-          label: 'DuckDuckGo instant answer',
-          note: 'An abstract supplied by DuckDuckGo. It can be incomplete or out of date.'
-        };
+  /* ---------- Prism Index: our own web index, searched in the browser ---------- */
+
+  const PRISM_TITLE_WEIGHT = 3.0;
+  const PRISM_K1 = 1.2;
+  const PRISM_B = 0.75;
+
+  function prismStem(word) {
+    if (word.length > 4 && word.endsWith('ies')) return word.slice(0, -3) + 'y';
+    if (word.length > 4 && word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+    if (word.length > 5 && word.endsWith('ing')) return word.slice(0, -3);
+    if (word.length > 4 && word.endsWith('ed')) return word.slice(0, -2);
+    return word;
+  }
+
+  function prismTokenize(text) {
+    const tokens = [];
+    for (const raw of String(text || '').toLowerCase().match(/[a-z0-9]+/g) || []) {
+      if (raw.length > 1 && !STOP_WORDS.has(raw)) tokens.push(prismStem(raw));
+    }
+    return tokens;
+  }
+
+  let prismIndexPromise = null;
+
+  function loadPrismIndex() {
+    if (!prismIndexPromise) {
+      prismIndexPromise = fetch('prism-index.json', {headers: {'Accept': 'application/json'}})
+        .then(response => {
+          if (!response.ok) throw new Error('Prism Index file not found.');
+          return response.json();
+        })
+        .catch(error => {
+          prismIndexPromise = null;
+          throw error;
+        });
+    }
+    return prismIndexPromise;
+  }
+
+  function searchPrismIndex(index, query, limit) {
+    const docs = index.docs || [];
+    const postings = index.postings || {};
+    if (!docs.length) return [];
+    const terms = prismTokenize(query);
+    if (!terms.length) return [];
+    const lengths = index.lengths || docs.map(() => 1);
+    const avgdl = lengths.reduce((sum, value) => sum + value, 0) / Math.max(lengths.length, 1);
+    const totalDocs = docs.length;
+    const scores = new Map();
+    const matched = new Map();
+    const postingKeys = Object.keys(postings);
+    const resolve = term => {
+      if (has(postings, term)) return [term];
+      if (term.length < 4) return [];
+      return postingKeys.filter(key => key.startsWith(term)).slice(0, 8);
+    };
+    for (const term of terms) {
+      for (const key of resolve(term)) {
+        const entries = postings[key] || [];
+        const df = entries.length;
+        if (!df) continue;
+        const idf = Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
+        for (const entry of entries) {
+          const docId = entry[0];
+          const tf = entry[1] * PRISM_TITLE_WEIGHT + entry[2];
+          if (tf <= 0) continue;
+          const dl = docId < lengths.length ? lengths[docId] : avgdl;
+          const denom = tf + PRISM_K1 * (1 - PRISM_B + PRISM_B * dl / Math.max(avgdl, 1));
+          scores.set(docId, (scores.get(docId) || 0) + idf * tf * (PRISM_K1 + 1) / denom);
+          if (!matched.has(docId)) matched.set(docId, new Set());
+          matched.get(docId).add(term);
+        }
       }
     }
-    const addTopic = item => {
-      if (!item || docs.length >= 8 || !item.FirstURL || !item.Text) return;
-      const label = cleanText(item.Text, 500);
-      const title = label.split(' - ')[0].slice(0, 120) || heading;
-      const doc = liveDoc(item.FirstURL, title, label, '', 'DuckDuckGo');
-      if (doc) docs.push(doc);
-    };
-    for (const item of Array.isArray(data.RelatedTopics) ? data.RelatedTopics : []) {
-      if (Array.isArray(item?.Topics)) item.Topics.forEach(addTopic);
-      else addTopic(item);
-      if (docs.length >= 8) break;
+    const phrase = terms.join(' ');
+    const ranked = [];
+    for (const [docId, baseScore] of scores) {
+      const doc = docs[docId];
+      if (!doc) continue;
+      const coverage = (matched.get(docId)?.size || 0) / terms.length;
+      if (terms.length >= 2 && coverage < 0.6) continue;
+      let score = baseScore * (0.5 + 0.5 * coverage);
+      const title = String(doc.title || '').toLowerCase();
+      const description = String(doc.description || '').toLowerCase();
+      if (phrase && title.includes(phrase)) score += 4.0;
+      else if (phrase && description.includes(phrase)) score += 1.5;
+      if (phrase && title.startsWith(phrase)) score += 2.0;
+      if (title === phrase) score += 6.0;
+      ranked.push([score, docId]);
+    }
+    ranked.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    return ranked.slice(0, limit).map(([score, docId]) => ({
+      ...docs[docId], provider: 'Prism Index', score: Math.round(score * 10000) / 10000
+    }));
+  }
+
+  async function prismFallback(query, limit) {
+    const index = await loadPrismIndex();
+    const docs = searchPrismIndex(index, query, limit);
+    let answer = null;
+    if (docs.length) {
+      const base = extractiveAnswer(docs.slice(0, 5), query);
+      if (base) {
+        answer = {
+          ...base,
+          kind: 'index',
+          label: 'Prism Index',
+          note: "Selected from Prism's own web index. Open the linked pages to check details."
+        };
+      }
     }
     return {docs, answer, called: true};
   }
@@ -218,6 +294,7 @@
       for (const sentence of sentences) {
         const lower = sentence.toLowerCase();
         const overlap = terms.length ? terms.filter(term => lower.includes(term)).length : 0;
+        if (terms.length && !overlap) continue;
         let score = (overlap / Math.max(terms.length, 1)) + (terms.length && lower.includes(terms.join(' ')) ? 0.35 : 0);
         if (/\b(is|are|was|were|refers to|means|defined as|offers|allows|describes|process by which|consists of)\b/.test(lower)) score += 0.45;
         if (/^(learn|in this article|read more|discover|explore|find)\b/.test(lower)) score -= 0.45;
@@ -971,7 +1048,7 @@
 
     const jobs = {
       wikipedia: wikipediaFallback(query, limit),
-      ddg: ddgFallback(query),
+      prism: prismFallback(query, limit),
       weather: weatherFallback(query)
     };
     const settled = await Promise.all(Object.entries(jobs).map(async ([name, promise]) => {
@@ -984,14 +1061,14 @@
     const sources = {};
     for (const [name, value] of settled) sources[name] = value;
     const errors = [];
-    for (const [key, label] of [['wikipedia', 'Wikipedia'], ['ddg', 'DuckDuckGo'], ['weather', 'wttr.in']]) {
+    for (const [key, label] of [['wikipedia', 'Wikipedia'], ['prism', 'Prism Index'], ['weather', 'wttr.in']]) {
       const source = sources[key] || {};
       if (source.error) errors.push({provider: label, message: source.error});
     }
 
     const weather = sources.weather || {};
     const wikipedia = sources.wikipedia || {};
-    const ddg = sources.ddg || {};
+    const prism = sources.prism || {};
     let answer = null;
     let answerSource = null;
     if (weather.answer) {
@@ -1000,20 +1077,18 @@
     } else if (wikipedia.answer) {
       answer = wikipedia.answer;
       answerSource = 'Wikipedia summary';
-    } else if (ddg.answer) {
-      answer = ddg.answer;
-      answerSource = 'DuckDuckGo instant answer';
+    } else if (prism.answer) {
+      answer = prism.answer;
+      answerSource = 'Prism Index';
     } else {
-      const candidates = [...(wikipedia.docs || []), ...(ddg.docs || [])].slice(0, 5);
+      const candidates = [...(wikipedia.docs || []), ...(prism.docs || []), ...(weather.docs || [])].slice(0, 5);
       answer = extractiveAnswer(candidates, query);
       if (answer) answerSource = 'Top passages';
     }
 
     const docs = [];
     const seen = new Set();
-    const lists = weather.answer
-      ? [wikipedia.docs || [], ddg.docs || [], weather.docs || []]
-      : [wikipedia.docs || [], ddg.docs || [], weather.docs || []];
+    const lists = [wikipedia.docs || [], prism.docs || [], weather.docs || []];
     for (const list of lists) {
       for (const doc of list) {
         if (!doc || !doc.url || seen.has(doc.url)) continue;

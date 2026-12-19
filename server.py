@@ -2,7 +2,7 @@
 """Prism Search: a small, live web search service with cited answers.
 
 Uses only the Python standard library. Live results come from Bing RSS,
-Wikipedia, DuckDuckGo Instant Answers, and wttr.in. Arithmetic is solved locally.
+Wikipedia, Prism Index (our own crawled index) and wttr.in. Arithmetic is solved locally.
 """
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ from email.utils import parsedate_to_datetime
 from fractions import Fraction
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import prism_engine
 
 ROOT = Path(__file__).resolve().parent
 LIVE_TIMEOUT = 9
@@ -244,25 +246,13 @@ def wikipedia_live(query: str, limit: int = 3) -> dict:
     return live_cache("wiki:" + query.lower() + f":{limit}", load)
 
 
-def ddg_live(query: str) -> dict:
-    """DuckDuckGo Instant Answer API: useful for definitions and topic abstracts."""
+def prism_live(query: str, limit: int = 10) -> dict:
+    """Prism Index: our own crawled web index, ranked with our own BM25 engine."""
     def load():
-        url = "https://api.duckduckgo.com/?q=" + urllib.parse.quote(query) + "&format=json&no_html=1&skip_disambig=1"
-        data = json.loads(live_get(url, "application/json"))
-        text = clean_live_text(data.get("AbstractText") or data.get("Answer") or data.get("Definition") or "", 900)
-        source_url = data.get("AbstractURL") or data.get("DefinitionURL") or ""
-        heading = clean_live_text(data.get("Heading") or data.get("DefinitionSource") or query, 300)
-        docs, answer = [], None
-        if text and source_url:
-            doc = live_doc(source_url, heading, text, "", "DuckDuckGo")
-            if doc:
-                docs.append(doc)
-                short = text if len(text) <= 520 else text[:517].rsplit(" ", 1)[0] + "…"
-                answer = {"text": short, "citations": [{"title": heading, "url": doc["url"], "domain": doc["domain"]}],
-                          "kind": "abstract", "label": "DuckDuckGo instant answer",
-                          "note": "An abstract supplied by DuckDuckGo. It can be incomplete or out of date."}
-        return {"docs": docs, "answer": answer}
-    return live_cache("ddg:" + query.lower(), load)
+        docs = prism_engine.search_index(query, limit)
+        answer = prism_engine.extractive_answer(query, docs) if docs else None
+        return {"docs": docs, "answer": answer, "called": True}
+    return live_cache("prism:" + query.lower() + f":{limit}", load)
 
 
 def weather_live(query: str) -> dict:
@@ -905,7 +895,7 @@ def search_web(query: str, limit: int = 20) -> dict:
         return {"query": query, "total": 0, "results": [], "answer": calculation, "answer_source": "Local calculator",
                 "providers": [{"name": "Local calculator", "status": "ok", "count": 1}], "errors": []}
 
-    jobs = {"bing": fetch_bing_live, "wikipedia": wikipedia_live, "ddg": ddg_live, "weather": weather_live}
+    jobs = {"bing": fetch_bing_live, "wikipedia": wikipedia_live, "prism": prism_live, "weather": weather_live}
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = {name: pool.submit(func, query, 10) if name == "bing" else pool.submit(func, query) for name, func in jobs.items()}
         for name, future in futures.items():
@@ -922,7 +912,7 @@ def search_web(query: str, limit: int = 20) -> dict:
         provider_status.append({"name": "Bing", "status": "error", "count": 0, "message": bing["error"]})
     else:
         provider_status.append({"name": "Bing", "status": "ok", "count": len(bing["docs"])})
-    for key, label in (("wikipedia", "Wikipedia"), ("ddg", "DuckDuckGo"), ("weather", "wttr.in")):
+    for key, label in (("wikipedia", "Wikipedia"), ("prism", "Prism Index"), ("weather", "wttr.in")):
         source = sources.get(key) or {}
         if not source.get("called"):
             continue
@@ -933,13 +923,13 @@ def search_web(query: str, limit: int = 20) -> dict:
 
     weather = sources.get("weather") or {}
     wikipedia = sources.get("wikipedia") or {}
-    ddg = sources.get("ddg") or {}
+    prism = sources.get("prism") or {}
     if weather.get("answer"):
         answer, answer_source = weather["answer"], "Live weather"
     elif wikipedia.get("answer"):
         answer, answer_source = wikipedia["answer"], "Wikipedia summary"
-    elif ddg.get("answer"):
-        answer, answer_source = ddg["answer"], "DuckDuckGo instant answer"
+    elif prism.get("answer"):
+        answer, answer_source = prism["answer"], "Prism Index"
     else:
         candidates = list(bing.get("docs") or [])
         for doc in candidates[:5]:
@@ -950,7 +940,7 @@ def search_web(query: str, limit: int = 20) -> dict:
 
     # A general web search can guess the wrong city for weather queries; use the weather source alone when it answered.
     live_docs = [] if weather.get("answer") else list(bing.get("docs") or [])
-    for source in (wikipedia, ddg, weather):
+    for source in (wikipedia, prism, weather):
         live_docs.extend(source.get("docs") or [])
     deduped, seen = [], set()
     for doc in live_docs:
@@ -993,7 +983,7 @@ class Handler(SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/status":
             return self._send_json({"status": "ok", "live_search": True,
-                                    "providers": ["Bing RSS", "Wikipedia", "DuckDuckGo", "wttr.in"]})
+                                    "providers": ["Bing RSS", "Wikipedia", "Prism Index", "wttr.in"]})
         if parsed.path == "/api/search":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
