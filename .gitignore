@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+prism.db
+prism.db-shm
+prism.db-wal
