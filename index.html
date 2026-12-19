@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#f4f5f2" />
+  <title>Prism — Search with perspective</title>
+  <meta name="description" content="A transparent research search engine that maps consensus, disagreement, and primary sources." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Prism home">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>prism<span class="brand-dot">.</span></span>
+      </a>
+      <div class="topbar-center"><span class="status-dot"></span> CURATED PROTOTYPE INDEX <span class="topbar-divider">/</span> <span id="index-count">12 SOURCES</span></div>
+      <button class="icon-button history-button" id="history-button" aria-label="Show recent searches" title="Recent searches">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.49-6.01L3.5 8.5M3.5 4.5v4h4M12 7v5l3.2 2"/></svg>
+      </button>
+    </header>
+
+    <main>
+      <section class="hero" id="hero">
+        <div class="eyebrow"><span class="eyebrow-line"></span> LOOK CLOSER. THINK CLEARER.</div>
+        <h1>Search beyond<br>the <span class="headline-italic">surface.</span></h1>
+        <p class="hero-copy">The answer is rarely the whole story.<br>Find what holds up, where experts diverge, and where it all began.</p>
+      </section>
+
+      <section class="search-area" aria-label="Search">
+        <form id="search-form" class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.4 4.4"/></svg>
+          <input id="query-input" type="search" placeholder="Ask a question or explore a topic..." autocomplete="off" aria-label="Search query" />
+          <button type="button" class="clear-button" id="clear-button" aria-label="Clear search">×</button>
+          <span class="search-shortcut">↵</span>
+          <button class="search-submit" type="submit" aria-label="Run search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        </form>
+        <div class="search-underbar"><span>Try a lens:</span>
+          <button class="lens-chip" data-lens="primary"><span class="chip-slash">/</span> primary</button>
+          <button class="lens-chip" data-lens="indie"><span class="chip-slash">/</span> indie</button>
+          <button class="lens-chip" data-lens="contrarian"><span class="chip-slash">/</span> contrarian</button>
+          <button class="lens-chip" data-lens="temporal"><span class="chip-slash">/</span> temporal</button>
+          <span class="search-tip">or type <code>/lens:name</code></span>
+        </div>
+        <div class="recent-panel" id="recent-panel" hidden></div>
+      </section>
+
+      <section class="results" id="results" aria-live="polite" hidden>
+        <div class="results-head">
+          <div><div class="results-kicker"><span class="live-dot"></span> RESEARCH BRIEF <span class="head-sep">·</span> <span id="result-count">0 SOURCES</span></div><h2 id="results-title"></h2></div>
+          <button class="new-search" id="new-search"><span>＋</span> New search</button>
+        </div>
+        <div class="lens-banner" id="lens-banner"></div>
+
+        <div class="brief-grid">
+          <section class="brief-card consensus-card">
+            <div class="card-heading"><span class="section-index">01</span><div><span class="section-label">THE SIGNAL</span><h3>What holds up</h3></div><span class="evidence-pip">EVIDENCE BASED</span></div>
+            <div id="consensus-content" class="card-content"></div>
+          </section>
+          <section class="brief-card fault-card">
+            <div class="card-heading"><span class="section-index">02</span><div><span class="section-label">THE FRICTION</span><h3>Where views diverge</h3></div></div>
+            <div id="fault-content" class="card-content"></div>
+          </section>
+        </div>
+
+        <section class="source-section">
+          <div class="source-section-head"><div><span class="section-label">FOLLOW THE EVIDENCE</span><h3>Source trail <span id="source-total"></span></h3></div><button class="sort-button" id="sort-button">BEST MATCH <span>⌄</span></button></div>
+          <div id="source-list" class="source-list"></div>
+          <div class="lineage-note" id="lineage-note"><span class="lineage-icon">↳</span><div><strong>Lineage check</strong><p id="lineage-text"></p></div></div>
+        </section>
+
+        <section class="thread-card">
+          <div class="thread-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3m9-9h-3M6 12H3m15.36-6.36-2.12 2.12M7.76 16.24l-2.12 2.12m12.72 0-2.12-2.12M7.76 7.76 5.64 5.64"/><circle cx="12" cy="12" r="4"/></svg></div>
+          <div class="thread-main"><div class="thread-title"><span class="section-label">LIVING THREAD</span><span class="thread-date" id="thread-date"></span></div><div class="thread-columns"><div><strong>Current baseline</strong><p id="baseline-text"></p></div><div><strong>What could change this</strong><p id="triggers-text"></p></div><div><strong>Keep exploring</strong><div class="next-angles" id="next-angles"></div></div></div></div>
+        </section>
+        <footer class="results-footer"><span>CURATED DEMO · SOURCES NOT RE-CHECKED LIVE.</span><span>Follow links to inspect the original evidence.</span><button id="feedback-button">Something missing? <span>Tell us ↗</span></button></footer>
+      </section>
+
+      <section class="starter" id="starter">
+        <div class="starter-top"><span class="section-label">A FEW PLACES TO BEGIN</span><span class="starter-note">CURATED QUERIES <span>↘</span></span></div>
+        <div class="starter-grid">
+          <button class="starter-card" data-query="How do search engines rank results?"><span class="starter-number">01 / SYSTEMS</span><span class="starter-title">How do search engines<br>rank results?</span><span class="starter-arrow">↗</span><span class="starter-tag">RANKING LENSES <b>4</b></span></button>
+          <button class="starter-card" data-query="Does remote work improve productivity?"><span class="starter-number">02 / WORK</span><span class="starter-title">Does remote work<br>improve productivity?</span><span class="starter-arrow">↗</span><span class="starter-tag">STUDIES <b>3</b></span></button>
+          <button class="starter-card" data-query="What do we know about AI energy use?"><span class="starter-number">03 / CLIMATE</span><span class="starter-title">What do we know about<br>AI energy use?</span><span class="starter-arrow">↗</span><span class="starter-tag">PRIMARY DATA <b>3</b></span></button>
+        </div>
+      </section>
+      <div class="bottom-note"><span>CURATED DEMO · NOT LIVE WEB SEARCH</span><span>NO PERSONALIZATION. NO BLACK BOX.</span></div>
+    </main>
+    <div class="toast" id="toast" role="status"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
