@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import server
 
@@ -66,12 +67,7 @@ class SearchEngineTests(unittest.TestCase):
         manager = server.CrawlManager()
         seed = "https://first.example/"
         external = "https://second.example/article"
-        common = {
-            "description": "Example description",
-            "content": "This is enough extracted body text to pass the minimum crawler threshold.",
-            "published": "",
-            "source_type": "unknown",
-        }
+        common = {"description": "Example description", "content": "This is enough extracted body text to pass the minimum crawler threshold.", "published": "", "source_type": "unknown"}
         pages = {
             seed: {**common, "url": seed, "domain": "first.example", "title": "First page", "content_hash": "first", "links": [external]},
             external: {**common, "url": external, "domain": "second.example", "title": "Second page", "content_hash": "second", "links": []},
@@ -81,16 +77,42 @@ class SearchEngineTests(unittest.TestCase):
         manager._extract = lambda url: pages[url]
         manager._save_page = lambda page: saved.append(page["url"])
         job_id = "test-web-crawl"
-        manager.jobs[job_id] = {"id": job_id, "seed": seed, "host": "first.example", "scope": "web",
-                                "max_pages": 2, "max_depth": 1, "status": "running", "visited": 0,
-                                "indexed": 0, "skipped": 0, "sites": 0, "queued": 1, "current_url": "",
-                                "errors": [], "started_at": server.utc_now(), "finished_at": None,
-                                "_domains": set()}
+        manager.jobs[job_id] = {"id": job_id, "seed": seed, "host": "first.example", "scope": "web", "max_pages": 2,
+                                "max_depth": 1, "status": "running", "visited": 0, "indexed": 0, "skipped": 0,
+                                "sites": 0, "queued": 1, "current_url": "", "errors": [], "started_at": server.utc_now(),
+                                "finished_at": None, "_domains": set()}
         manager.active_hosts.add("first.example")
         manager._run(job_id, seed, "first.example", 2, "web", 1)
         self.assertEqual(saved, [seed, external])
         self.assertEqual(manager.jobs[job_id]["sites"], 2)
         self.assertEqual(manager.jobs[job_id]["status"], "completed")
+
+    def test_live_search_parser_and_extracts_query_matched_answers(self):
+        html = """<html><div class='result'><a class='result__a' href='https://example.org/a'>Photosynthesis</a>
+          <a class='result__snippet'>Photosynthesis is the process by which plants convert sunlight into chemical energy.</a>
+          </div></html>"""
+        parser = server.DuckDuckGoResultsParser()
+        parser.feed(html)
+        self.assertEqual(parser.results[0]["url"], "https://example.org/a")
+        results = [server._live_result(parser.results[0]["url"], parser.results[0]["title"], parser.results[0]["snippet"], "Test")]
+        answer = server.extractive_answer("What is photosynthesis?", results)
+        self.assertTrue(answer)
+        self.assertIn("convert sunlight", answer[0]["text"])
+        generic = [{"title": "GitHub", "url": "https://github.com/", "excerpt": "GitHub keeps you ahead with products for modern software teams."}]
+        self.assertEqual(server.extractive_answer("github", generic), [])
+        with patch("server._duckduckgo_search", return_value=results), patch("server._wikipedia_search"):
+            data = server.search_everywhere("photosynthesis", live=True)
+        self.assertEqual(data["results"][0]["origin"], "Test")
+        self.assertTrue(data["answer"])
+
+    def test_live_provider_failure_still_returns_local_answer_and_error(self):
+        self.add("https://example.org/photosynthesis", "example.org", "Photosynthesis", "Photosynthesis is the process by which plants convert sunlight into chemical energy.")
+        with patch("server._duckduckgo_search", side_effect=RuntimeError("network blocked")), patch("server._wikipedia_search", side_effect=RuntimeError("network blocked")):
+            data = server.search_everywhere("What is photosynthesis?", live=True)
+        self.assertEqual(data["total"], 1)
+        self.assertTrue(data["live_error"])
+        self.assertTrue(data["answer"])
+        self.assertEqual(data["answer"][0]["url"], "https://example.org/photosynthesis")
 
     def test_blocks_private_network_urls(self):
         with self.assertRaises(ValueError):

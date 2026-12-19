@@ -77,9 +77,12 @@ def init_db() -> None:
             content_hash TEXT NOT NULL,
             source_type TEXT NOT NULL DEFAULT 'unknown'
         )""")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version < 1:
+            db.executescript("DROP TRIGGER IF EXISTS documents_ai; DROP TRIGGER IF EXISTS documents_ad; DROP TRIGGER IF EXISTS documents_au; DROP TABLE IF EXISTS document_search;")
         db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS document_search USING fts5(
             title, description, content, content='documents', content_rowid='id',
-            tokenize='unicode61 remove_diacritics 2'
+            tokenize='porter unicode61 remove_diacritics 2'
         )""")
         db.executescript("""
         CREATE TRIGGER IF NOT EXISTS documents_ai AFTER INSERT ON documents BEGIN
@@ -97,6 +100,9 @@ def init_db() -> None:
           VALUES(new.id,new.title,new.description,new.content);
         END;
         """)
+        if version < 1:
+            db.execute("INSERT INTO document_search(document_search) VALUES('rebuild')")
+            db.execute("PRAGMA user_version = 1")
 
 
 def normalize_url(raw: str) -> str:
@@ -151,11 +157,13 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, checked)
 
 
-def safe_fetch(url: str, timeout: int = FETCH_TIMEOUT):
+def safe_fetch(url: str, timeout: int = FETCH_TIMEOUT, headers: dict | None = None):
     normalized = normalize_url(url)
     ensure_public_host(normalized)
     allowed_host = urllib.parse.urlsplit(normalized).hostname or ""
-    request = urllib.request.Request(normalized, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"})
+    request_headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"}
+    request_headers.update(headers or {})
+    request = urllib.request.Request(normalized, headers=request_headers)
     opener = urllib.request.build_opener(SafeRedirect(allowed_host))
     return opener.open(request, timeout=timeout)
 
@@ -463,6 +471,184 @@ def fts_query(query: str) -> str:
     return " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
 
 
+class PlainTextParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    def text(self):
+        return re.sub(r"\s+", " ", " ".join(self.parts)).strip()
+
+
+class DuckDuckGoResultsParser(HTMLParser):
+    """Parse public HTML search results (upstream markup may change)."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.results, self.current = [], None
+        self.capture_kind = self.capture_tag = None
+        self.capture_parts = []
+
+    def _finish(self):
+        if self.current and self.current.get("title") and self.current.get("url"):
+            self.results.append(self.current)
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = set((attrs.get("class") or "").split())
+        if tag == "a" and "result__a" in classes:
+            if self.current and self.current.get("title"):
+                self._finish()
+            self.current = {"title": "", "url": "", "snippet": ""}
+            href = urllib.parse.urljoin("https://html.duckduckgo.com", attrs.get("href", ""))
+            parts = urllib.parse.urlsplit(href)
+            if parts.hostname and parts.hostname.endswith("duckduckgo.com"):
+                href = urllib.parse.parse_qs(parts.query).get("uddg", [""])[0]
+            parsed = urllib.parse.urlsplit(href)
+            if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.hostname.endswith("duckduckgo.com"):
+                self.current["url"] = href
+            self.capture_kind, self.capture_tag, self.capture_parts = "title", tag, []
+        elif "result__snippet" in classes and self.current:
+            self.capture_kind, self.capture_tag, self.capture_parts = "snippet", tag, []
+
+    def handle_data(self, data):
+        if self.capture_kind:
+            self.capture_parts.append(data)
+
+    def handle_endtag(self, tag):
+        if self.capture_kind and tag == self.capture_tag:
+            if self.current:
+                self.current[self.capture_kind] = re.sub(r"\s+", " ", " ".join(self.capture_parts)).strip()
+            self.capture_kind = self.capture_tag = None
+            self.capture_parts = []
+        if tag == "html":
+            self._finish()
+
+
+def _live_result(url: str, title: str, excerpt: str, provider: str) -> dict | None:
+    try:
+        url = normalize_url(url)
+        parts = urllib.parse.urlsplit(url)
+        if not parts.hostname or parts.hostname.endswith("duckduckgo.com"):
+            return None
+        host = parts.hostname.lower()
+        if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal", ".test")):
+            return None
+        try:
+            if not ipaddress.ip_address(host).is_global:
+                return None
+        except ValueError:
+            pass
+        excerpt = re.sub(r"\s+", " ", excerpt).strip()[:1200]
+        title = re.sub(r"\s+", " ", title).strip()[:300] or parts.hostname
+        excerpt = excerpt or title
+        return {"id": None, "url": url, "domain": parts.hostname, "title": title,
+                "description": excerpt, "excerpt": excerpt, "published": "", "fetched_at": "",
+                "source_type": probable_source_type(url), "content_hash": hashlib.sha256(excerpt.encode()).hexdigest(),
+                "rank": 0.0, "origin": provider}
+    except (ValueError, AttributeError):
+        return None
+
+
+def _duckduckgo_search(query: str, limit: int) -> list[dict]:
+    url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
+    with safe_fetch(url, timeout=8, headers={"User-Agent": "PrismSearch/1.0 (user-initiated web search)", "Accept-Language": "en-US,en;q=0.8"}) as response:
+        raw = response.read(2_000_000).decode(response.headers.get_content_charset() or "utf-8", "replace")
+    parser = DuckDuckGoResultsParser()
+    parser.feed(raw)
+    parser.close()
+    results = [_live_result(item["url"], item["title"], item["snippet"], "DuckDuckGo live result") for item in parser.results]
+    results = [item for item in results if item]
+    if not results:
+        raise RuntimeError("The live search provider returned no parseable results.")
+    return results[:limit]
+
+
+def _wikipedia_search(query: str, limit: int) -> list[dict]:
+    url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+        "action": "query", "list": "search", "srsearch": query, "format": "json", "utf8": 1, "srlimit": limit
+    })
+    with safe_fetch(url, timeout=8) as response:
+        payload = json.loads(response.read(2_000_000).decode("utf-8", "replace"))
+    results = []
+    for item in payload.get("query", {}).get("search", []):
+        title = item.get("title", "")
+        parser = PlainTextParser()
+        parser.feed(item.get("snippet", ""))
+        page_url = "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"), safe="()_,-")
+        result = _live_result(page_url, title, parser.text(), "Wikipedia live result")
+        if result:
+            results.append(result)
+    return results
+
+
+def live_web_search(query: str, lens: str = "standard", limit: int = 10) -> tuple[list[dict], str, str]:
+    provider_query = query
+    if lens == "contrarian":
+        provider_query += " critique replication limitations counter-evidence"
+    elif lens == "primary":
+        provider_query += " primary sources research official data"
+    elif lens == "indie":
+        provider_query += " independent researcher"
+    errors = []
+    for provider, operation in (("DuckDuckGo live result", _duckduckgo_search), ("Wikipedia live result", _wikipedia_search)):
+        try:
+            results = operation(provider_query, limit)
+            if results:
+                for index, result in enumerate(results):
+                    result["rank"] = float(index)
+                return results, provider, ""
+        except Exception as exc:
+            errors.append(f"{provider}: {str(exc)[:160]}")
+    return [], "", "; ".join(errors) or "Live search returned no results."
+
+
+ANSWER_STOPWORDS = {"about", "after", "again", "also", "are", "because", "been", "before", "being", "between", "could", "does", "from", "have", "into", "more", "most", "other", "should", "some", "such", "than", "that", "their", "there", "these", "they", "this", "those", "through", "under", "using", "what", "when", "where", "which", "while", "with", "would", "your", "the", "and", "for", "not", "but", "was", "were", "you", "our", "how", "why", "who", "whose", "will", "can", "did", "has", "had", "its", "his", "her", "all", "any", "per", "one", "two", "over", "then", "them", "use", "used", "make", "many", "much", "is", "it", "of", "to", "in", "on", "at", "by", "as", "an", "a", "or", "if"}
+
+
+def extractive_answer(query: str, documents: list[dict], max_sentences: int = 4) -> list[dict]:
+    """Select query-overlapping source sentences; never invent a synthesis."""
+    terms = re.findall(r"[a-z0-9][a-z0-9+-]*", query.lower())
+    key_terms = {term for term in terms if len(term) >= 2 and term not in ANSWER_STOPWORDS}
+    if not key_terms:
+        key_terms = {term for term in terms if term not in ANSWER_STOPWORDS}
+    candidates = []
+    for source_index, doc in enumerate(documents):
+        parser = PlainTextParser()
+        parser.feed(doc.get("excerpt") or doc.get("description") or doc.get("title", ""))
+        extracted_text = parser.text().replace("[[[", "").replace("]]", "")
+        for sentence in re.split(r"(?<=[.!?])\s+|\s+[•·]\s+", extracted_text):
+            sentence = sentence.strip(" -–—")
+            words = set(re.findall(r"[a-z0-9][a-z0-9+-]*", sentence.lower()))
+            overlap = words & key_terms
+            if len(sentence) < 35 or not overlap:
+                continue
+            score = len(overlap) / max(1, len(key_terms))
+            definitional = False
+            if len(key_terms) == 1 and overlap:
+                term = next(iter(key_terms))
+                position = sentence.lower().find(term)
+                definitional = bool(re.search(r"\b(is|are|means|refers|uses|causes|provides)\b", sentence[position + len(term):position + len(term) + 40], re.I))
+            relevant = definitional if len(key_terms) == 1 else (len(overlap) >= 2 or score >= 0.5)
+            if relevant:
+                candidates.append({"text": sentence[:500], "source": source_index, "url": doc.get("url", ""), "title": doc.get("title", ""), "overlap": score})
+    candidates.sort(key=lambda item: (item["overlap"], -item["source"]), reverse=True)
+    chosen, seen_text, seen_sources = [], set(), set()
+    for item in candidates:
+        normalized = re.sub(r"\W+", " ", item["text"].lower()).strip()
+        if normalized in seen_text or item["source"] in seen_sources:
+            continue
+        chosen.append(item)
+        seen_text.add(normalized)
+        seen_sources.add(item["source"])
+        if len(chosen) >= max_sentences:
+            break
+    return chosen
+
+
 def search_documents(query: str, lens: str = "standard", limit: int = 20, offset: int = 0) -> dict:
     match = fts_query(query)
     if not match:
@@ -497,6 +683,40 @@ def search_documents(query: str, lens: str = "standard", limit: int = 20, offset
             item["rank"] = round(abs(item["rank"]), 4)
             results.append(item)
         return {"query": query, "lens": lens, "total": total, "results": results}
+
+
+def search_everywhere(query: str, lens: str = "standard", live: bool = True, limit: int = 30) -> dict:
+    local = search_documents(query, lens, limit, 0)
+    live_results, provider, live_error = ([], "", "")
+    if live:
+        live_results, provider, live_error = live_web_search(query, lens, min(12, limit))
+    if lens == "primary":
+        live_results = [doc for doc in live_results if doc["source_type"] == "likely_primary"]
+    elif lens == "indie":
+        major_publishers = ("nytimes.com", "cnn.com", "bbc.co.uk", "bbc.com", "reuters.com", "theguardian.com", "washingtonpost.com")
+        live_results.sort(key=lambda doc: any(doc["domain"].endswith(host) for host in major_publishers))
+    elif lens == "contrarian":
+        cues = re.compile(r"critique|replication|failure|limitations|counter|rebuttal|debunk|challenge", re.I)
+        live_results.sort(key=lambda doc: not cues.search(doc.get("title", "") + " " + doc.get("excerpt", "")))
+    combined, by_url = [], {}
+    for document in live_results + local["results"]:
+        key = normalize_url(document["url"])
+        if key in by_url:
+            existing = by_url[key]
+            if existing["origin"] != "Local index" and document["origin"] == "Local index":
+                document["origin"] = "Live result + Local index"
+                by_url[key] = document
+                combined[combined.index(existing)] = document
+            continue
+        by_url[key] = document
+        combined.append(document)
+    if lens == "temporal":
+        combined.sort(key=lambda doc: doc.get("published") or doc.get("fetched_at") or "", reverse=True)
+    combined = combined[:limit]
+    answer = extractive_answer(query, combined)
+    return {"query": query, "lens": lens, "total": len(by_url), "results": combined,
+            "answer": answer, "answer_type": "extractive", "provider": provider,
+            "live_enabled": live, "live_error": live_error}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -536,7 +756,9 @@ class Handler(SimpleHTTPRequestHandler):
             if lens not in {"standard", "primary", "indie", "contrarian", "temporal"}:
                 lens = "standard"
             try:
-                return self._send_json(search_documents(query, lens, params.get("limit", [20])[0], params.get("offset", [0])[0]))
+                live = params.get("live", ["1"])[0].lower() not in {"0", "false", "off"}
+                limit = max(1, min(int(params.get("limit", [30])[0]), 30))
+                return self._send_json(search_everywhere(query, lens, live, limit))
             except (ValueError, TypeError) as exc:
                 return self._send_json({"error": f"Invalid search options: {exc}"}, 400)
             except sqlite3.OperationalError as exc:
