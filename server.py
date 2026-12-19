@@ -268,7 +268,7 @@ def ddg_live(query: str) -> dict:
 def weather_live(query: str) -> dict:
     if not WEATHER_RE.search(query):
         return {"docs": [], "answer": None, "called": False}
-    match = re.search(r"\b(?:in|for|at)\s+([A-Za-zÀ-ÿ][\w .,'\-]{1,60}?)(?:\s+(?:today|now|tomorrow|this week|right now|tonight))?\s*[?]?$", query, re.I)
+    match = re.search(r"\b(?:in|for|at)\s+([A-Za-z0-9À-ÿ][\w .,'\-]{1,60}?)(?:\s+(?:today|now|tomorrow|this week|right now|tonight))?\s*[?]?$", query, re.I)
     if match:
         location = match.group(1).strip(" .,?")
     else:

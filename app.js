@@ -128,9 +128,20 @@ input.addEventListener('input', () => {
   clearButton.style.display = input.value ? 'block' : 'none';
 });
 
+document.querySelector('.brand')?.addEventListener('click', event => {
+  event.preventDefault();
+  document.body.classList.remove('searching');
+  document.getElementById('intro').hidden = false;
+  document.getElementById('results').hidden = true;
+  input.value = '';
+  clearButton.style.display = 'none';
+  window.scrollTo({top: 0, behavior: 'smooth'});
+});
+
 clearButton.addEventListener('click', () => {
   input.value = '';
   clearButton.style.display = 'none';
   input.focus();
 });
+
 
