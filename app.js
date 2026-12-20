@@ -159,6 +159,39 @@ async function runSearch(raw) {
   }
 }
 
+async function runAskPrim() {
+  const query = String(input.value || '').trim();
+  if (!query) {
+    toast('Enter a question first.');
+    input.focus();
+    return;
+  }
+  document.body.classList.add('searching');
+  document.getElementById('intro').hidden = true;
+  document.getElementById('results').hidden = false;
+  document.getElementById('results-title').textContent = query;
+  document.getElementById('result-count').textContent = 'Asking prim…';
+  document.getElementById('source-list').innerHTML = '';
+  document.getElementById('source-head').hidden = true;
+  document.getElementById('results-footer').hidden = true;
+  document.getElementById('answer-card').hidden = true;
+  window.scrollTo({top: 0, behavior: 'smooth'});
+  try {
+    const params = new URLSearchParams({q: query});
+    const response = await fetch('/api/ask?' + params);
+    const data = await response.json();
+    if (!response.ok || data.error) throw new Error(data.error || 'prim request failed.');
+    document.getElementById('result-count').textContent = '1 result';
+    showAnswer({answer: data.answer, answer_source: data.answer.label});
+  } catch (error) {
+    document.getElementById('answer-card').hidden = true;
+    document.getElementById('result-count').textContent = 'prim unavailable';
+    document.getElementById('source-list').innerHTML = `<div class="source-empty">${escapeHTML(error.message)}</div>`;
+  }
+}
+
+document.getElementById('ask-prim-button').addEventListener('click', runAskPrim);
+
 document.getElementById('search-form').addEventListener('submit', event => {
   event.preventDefault();
   runSearch(input.value);

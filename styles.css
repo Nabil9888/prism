@@ -6,6 +6,8 @@
   --line: #dfe3dc;
   --green: #91b541;
   --serif: Georgia, 'Times New Roman', serif;
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 }
 html { scroll-behavior: smooth; }
 body {
@@ -13,7 +15,7 @@ body {
   background: var(--paper);
   background-image: radial-gradient(1100px 520px at 50% -160px, #fff 0%, rgba(255, 255, 255, 0) 70%);
   color: var(--ink);
-  font-family: 'DM Sans', sans-serif;
+  font-family: var(--sans);
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
@@ -21,7 +23,7 @@ body {
 button, input { font: inherit; }
 button { color: inherit; }
 code {
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   font-size: .92em;
   color: #62745a;
   background: #e9ede4;
@@ -46,7 +48,7 @@ body.searching .topbar { border-bottom-color: var(--line); }
 .brand {
   color: var(--ink);
   text-decoration: none;
-  font-family: Manrope, sans-serif;
+  font-family: var(--sans);
   font-weight: 800;
   font-size: 22px;
   letter-spacing: -1.6px;
@@ -58,18 +60,12 @@ body.searching .topbar { border-bottom-color: var(--line); }
 .brand-mark {
   height: 20px;
   width: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  transform: rotate(-24deg);
+  display: inline-block;
+  color: var(--ink);
+  flex: none;
 }
-.brand-mark i { display: block; background: var(--green); width: 4px; border-radius: 4px; }
-.brand-mark i:nth-child(1) { height: 11px; }
-.brand-mark i:nth-child(2) { height: 18px; }
-.brand-mark i:nth-child(3) { height: 14px; }
 .topbar-status {
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   letter-spacing: .055em;
   font-size: 9px;
   color: #7c867f;
@@ -91,13 +87,9 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
 .intro { padding-top: 0; padding-bottom: 26px; text-align: center; animation: intro-in .5s ease both; }
 @keyframes intro-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 .intro-mark { display: flex; justify-content: center; margin-bottom: 10px; }
-.intro-mark .brand-mark { width: 52px; height: 52px; gap: 4px; }
-.intro-mark .brand-mark i { width: 9px; border-radius: 9px; }
-.intro-mark .brand-mark i:nth-child(1) { height: 27px; }
-.intro-mark .brand-mark i:nth-child(2) { height: 45px; }
-.intro-mark .brand-mark i:nth-child(3) { height: 35px; }
+.intro-mark .brand-mark { width: 52px; height: 52px; }
 .intro-name {
-  font-family: Manrope, sans-serif;
+  font-family: var(--sans);
   font-weight: 800;
   font-size: 46px;
   line-height: 1;
@@ -184,6 +176,22 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
 }
 .search-submit:hover { background: #345139; transform: translateY(-1px); }
 .search-submit:active { transform: translateY(0); }
+.prim-button {
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: #26372e;
+  color: #f4f6ef;
+  font-weight: 700;
+  font-size: 13px;
+  margin-left: 4px;
+  cursor: pointer;
+  flex: none;
+  transition: background .2s, transform .2s;
+}
+.prim-button:hover { background: #345139; transform: translateY(-1px); }
+.prim-button:active { transform: translateY(0); }
 .search-submit svg {
   width: 17px;
   stroke: #f4f6ef;
@@ -203,7 +211,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   margin-bottom: 18px;
 }
 .results-head h2 {
-  font-family: Manrope, sans-serif;
+  font-family: var(--sans);
   font-weight: 600;
   letter-spacing: -1px;
   font-size: 25px;
@@ -212,7 +220,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   overflow-wrap: anywhere;
 }
 .result-count {
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   font-size: 9px;
   letter-spacing: .045em;
   text-transform: uppercase;
@@ -223,7 +231,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
 
 /* Answer */
 .section-label {
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   letter-spacing: .055em;
   font-size: 8.5px;
   color: #8c9684;
@@ -245,7 +253,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   margin-bottom: 10px;
 }
 .answer-kind {
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   font-size: 7.5px;
   letter-spacing: .04em;
   background: #edf3e6;
@@ -260,7 +268,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
 
 .answer-steps { margin-top: 14px; padding-top: 13px; border-top: 1px solid #edf0eb; }
 .steps-label {
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   font-size: 8px;
   letter-spacing: .06em;
   color: #8c9684;
@@ -294,13 +302,13 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   background: #f1f5eb;
   border: 1px solid #dbe5cf;
   color: #7d9559;
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   font-size: 8.5px;
   display: grid;
   place-items: center;
 }
-.step-op { display: block; font-family: 'DM Mono', monospace; font-size: 11px; color: #2d4033; overflow-wrap: anywhere; }
-.step-after { display: block; font-family: 'DM Mono', monospace; font-size: 10px; color: #8b958d; margin-top: 1px; overflow-wrap: anywhere; }
+.step-op { display: block; font-family: var(--mono); font-size: 11px; color: #2d4033; overflow-wrap: anywhere; }
+.step-after { display: block; font-family: var(--mono); font-size: 10px; color: #8b958d; margin-top: 1px; overflow-wrap: anywhere; }
 
 .answer-citations { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .answer-citations:empty { display: none; }
@@ -318,9 +326,9 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   line-height: 1.35;
 }
 .answer-citations a:hover { border-color: #9aac7e; background: #e9f0e0; }
-.answer-citations a b { font-family: 'DM Mono', monospace; font-size: 8px; color: #91a86a; }
+.answer-citations a b { font-family: var(--mono); font-size: 8px; color: #91a86a; }
 .answer-note {
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   font-size: 8.5px;
   line-height: 1.55;
   color: #8c958d;
@@ -336,19 +344,19 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   border-bottom: 1px solid #dfe4dc;
 }
 .source-head h3 {
-  font-family: Manrope, sans-serif;
+  font-family: var(--sans);
   font-weight: 600;
   letter-spacing: -.3px;
   font-size: 16px;
   margin: 0;
 }
-.source-total { font-family: 'DM Mono', monospace; font-size: 10px; color: #9ca49b; }
+.source-total { font-family: var(--mono); font-size: 10px; color: #9ca49b; }
 .source-list { display: flex; flex-direction: column; }
 .source { padding: 15px 0 14px; border-bottom: 1px solid #e4e8e2; }
 .source-title {
   display: inline-block;
   color: #344a39;
-  font-family: Manrope, sans-serif;
+  font-family: var(--sans);
   font-weight: 600;
   font-size: 15px;
   letter-spacing: -.2px;
@@ -359,7 +367,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
 .source-title:hover { text-decoration: underline; text-decoration-color: #9daf82; text-underline-offset: 3px; }
 .source-desc { font-size: 12.5px; line-height: 1.6; color: #68736c; margin: 5px 0 0; max-width: 700px; overflow-wrap: anywhere; }
 .source-meta {
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   font-size: 8.5px;
   line-height: 1.5;
   color: #98a098;
@@ -370,7 +378,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
 .source-empty { padding: 22px 0; color: #7d877f; font-size: 12px; line-height: 1.7; }
 .results-footer {
   margin-top: 18px;
-  font-family: 'DM Mono', monospace;
+  font-family: var(--mono);
   font-size: 8px;
   letter-spacing: .02em;
   color: #9ba29b;
@@ -404,11 +412,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   body:not(.searching) main { padding-bottom: 56px; }
   .intro { padding-top: 0; padding-bottom: 18px; }
   .intro-mark { margin-bottom: 8px; }
-  .intro-mark .brand-mark { width: 42px; height: 42px; gap: 3px; }
-  .intro-mark .brand-mark i { width: 7px; }
-  .intro-mark .brand-mark i:nth-child(1) { height: 22px; }
-  .intro-mark .brand-mark i:nth-child(2) { height: 36px; }
-  .intro-mark .brand-mark i:nth-child(3) { height: 28px; }
+  .intro-mark .brand-mark { width: 42px; height: 42px; }
   .intro-name { font-size: 38px; letter-spacing: -2.8px; }
   .intro-tagline { font-size: 19px; margin-top: 13px; }
   .search-box { height: 54px; padding-left: 14px; border-radius: 12px; }

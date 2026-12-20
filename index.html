@@ -6,20 +6,17 @@
   <meta name="theme-color" content="#f4f5f2" />
   <title>Prism — Search and solve</title>
   <meta name="description" content="Search the web, get a short cited answer, and solve math with every step shown." />
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=12" />
+  <link rel="stylesheet" href="styles.css?v=13" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
-      <a class="brand" href="#" aria-label="Prism home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>prism<span class="brand-dot">.</span></span></a>
+      <a class="brand" href="#" aria-label="Prism home"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><line x1="0" y1="12" x2="3" y2="12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><polygon points="3,4 3,20 13,12" fill="currentColor"/><g stroke-linecap="round" stroke-width="1.3"><line x1="13" y1="12" x2="24" y2="4" stroke="#ff5f5f"/><line x1="13" y1="12" x2="24" y2="6.5" stroke="#ff9f3f"/><line x1="13" y1="12" x2="24" y2="9" stroke="#ffd93f"/><line x1="13" y1="12" x2="24" y2="12" stroke="#91b541"/><line x1="13" y1="12" x2="24" y2="15" stroke="#3fb3ff"/><line x1="13" y1="12" x2="24" y2="17.5" stroke="#5f5fff"/><line x1="13" y1="12" x2="24" y2="20" stroke="#b05fff"/></g></svg><span>prism<span class="brand-dot">.</span></span></a>
     </header>
 
     <main>
       <section class="intro" id="intro">
-        <div class="intro-mark" aria-hidden="true"><span class="brand-mark"><i></i><i></i><i></i></span></div>
+        <div class="intro-mark" aria-hidden="true"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><line x1="0" y1="12" x2="3" y2="12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><polygon points="3,4 3,20 13,12" fill="currentColor"/><g stroke-linecap="round" stroke-width="1.3"><line x1="13" y1="12" x2="24" y2="4" stroke="#ff5f5f"/><line x1="13" y1="12" x2="24" y2="6.5" stroke="#ff9f3f"/><line x1="13" y1="12" x2="24" y2="9" stroke="#ffd93f"/><line x1="13" y1="12" x2="24" y2="12" stroke="#91b541"/><line x1="13" y1="12" x2="24" y2="15" stroke="#3fb3ff"/><line x1="13" y1="12" x2="24" y2="17.5" stroke="#5f5fff"/><line x1="13" y1="12" x2="24" y2="20" stroke="#b05fff"/></g></svg></div>
         <h1 class="intro-name">prism<span class="intro-dot">.</span></h1>
         <p class="intro-tagline">Search beyond<br>the <em>surface.</em></p>
       </section>
@@ -30,6 +27,7 @@
           <input id="query-input" type="search" placeholder="Ask a question or type a math expression…" autocomplete="off" aria-label="Search the web or enter a math expression" />
           <button type="button" class="clear-button" id="clear-button" aria-label="Clear search">×</button>
           <button class="search-submit" type="submit" aria-label="Run search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+          <button type="button" class="prim-button" id="ask-prim-button" aria-label="Ask prim">prim</button>
         </form>
       </section>
 
