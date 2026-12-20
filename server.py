@@ -25,6 +25,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import prism_engine
+import prim
 
 ROOT = Path(__file__).resolve().parent
 LIVE_TIMEOUT = 9
@@ -777,7 +778,7 @@ class Handler(SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/status":
             return self._send_json({"status": "ok", "engine": "Prism Index",
-                                    "providers": ["Prism Index", "wttr.in", "Local calculator"]})
+                                    "providers": ["Prism Index", "wttr.in", "Local calculator", "prim"]})
         if parsed.path == "/api/search":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
@@ -787,6 +788,16 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"error": f"Invalid search options: {exc}"}, 400)
             except Exception as exc:
                 return self._send_json({"error": f"Search failed: {exc}"}, 500)
+        if parsed.path == "/api/ask":
+            params = urllib.parse.parse_qs(parsed.query)
+            query = params.get("q", [""])[0][:500]
+            try:
+                text = prim.answer(query)
+                answer = {"text": text, "citations": [], "kind": "ai", "label": "prim",
+                          "note": "Answered by prim, a small neural model built from scratch."}
+                return self._send_json({"query": query, "answer": answer})
+            except Exception as exc:
+                return self._send_json({"error": f"prim failed: {exc}"}, 500)
         if parsed.path.startswith("/api/"):
             return self._send_json({"error": "API endpoint not found."}, 404)
         self.path = urllib.parse.unquote(parsed.path)
@@ -803,9 +814,10 @@ class Handler(SimpleHTTPRequestHandler):
 
 def main():
     port = int(os.environ.get("PORT", "8000"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    host = os.environ.get("HOST", "127.0.0.1")
+    server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
-    print(f"Prism Search listening on http://0.0.0.0:{port}", flush=True)
+    print(f"Prism Search listening on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
