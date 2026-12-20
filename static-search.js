@@ -269,7 +269,7 @@
 
   function loadPrismIndex() {
     if (!prismIndexPromise) {
-      prismIndexPromise = fetch('prism-index.json', {headers: {'Accept': 'application/json'}})
+      prismIndexPromise = fetch('prism-index.json?v=3', {cache: 'no-cache', headers: {'Accept': 'application/json'}})
         .then(response => {
           if (!response.ok) throw new Error('Prism Index file not found.');
           return response.json();

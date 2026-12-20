@@ -21,11 +21,15 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
 ## How the engine is built
 
 1. **Crawler — `crawler.py`**
-   - A URL frontier: a priority queue (seeds first, then deeper pages) with a seen set and worker threads.
-   - URL canonicalization: lower-case host, default ports removed, fragments dropped, `utm_*` and other tracking parameters removed, query keys sorted, non-ASCII paths encoded.
-   - `robots.txt` handling with `urllib.robotparser` (cached per host), a clear `User-Agent`, and a per-host delay (default 1 request per second per host).
-   - Retry with backoff on HTTP 429/503 or timeouts. Utility pages (bugs, copyright, changelog, contents, …) are not followed.
-   - Seed URLs live in `seeds.txt`. Crawled pages and link lists go to `crawl-data.json`.
+   - A URL frontier: a priority queue ordered by link depth and link quality (clean, shallow links first), a seen set, worker threads, and an optional time limit.
+   - URL canonicalization: lower-case host, default ports removed, fragments dropped, `utm_*` and other tracking parameters removed, query keys sorted, path escapes normalized (`C%2B%2B` and `C++` are one URL), non-ASCII paths encoded.
+   - Politeness: `robots.txt` cached per host with `urllib.robotparser` (HTTP 401/403 blocks the host, `Crawl-delay` is honored), a per-host delay (default 1 request per second per host), retry with backoff on HTTP 429/503 and timeouts, and a clear `User-Agent`.
+   - HTTP: HTML/XHTML only, size cap, gzip/deflate decoding, charset detection, redirect tracking, and conditional requests (`If-None-Match` / `If-Modified-Since`) for incremental recrawls.
+   - Discovery: follows page links (same host by default, `--any-host` for all hosts) and can seed from `sitemap.xml`, sitemap indexes and `.gz` sitemaps listed in `robots.txt` (`--sitemaps`). Utility pages (bugs, copyright, changelog, contents, …) and binary URLs are not followed.
+   - Quality: honors `<meta name="robots">`, `X-Robots-Tag` and `rel="nofollow"` (noindex/nofollow), drops near-duplicate pages with a 64-bit SimHash filter, and records why a URL was skipped.
+   - Incremental mode: `--incremental` reuses pages fetched within `--recrawl-after` hours, sends validators for stale pages, keeps cached pages that this run did not reach, and reports 304 Not Modified pages.
+   - Output: `crawl-data.json` with pages (text, links, etag, last_modified) and stats (status codes, per-host page counts, redirects, reuse, near duplicates, elapsed time).
+   - Seed URLs live in `seeds.txt`.
 
 2. **Parser — `page_parser.py`**
    - Reads HTML with `html.parser`, removes boilerplate (menus, headers, footers, tables, scripts, infoboxes) and prefers `<main>` / `<article>` text when present.
@@ -36,7 +40,7 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
    - An inverted index: `term → [[page id, title count, body count], …]` plus document lengths.
    - **PageRank** over the link graph between indexed pages (damping 0.85, 20 iterations), stored as a normalized `authority` score.
    - A small lexicon (stem → most common word) for spelling suggestions.
-   - Output: `prism-index.json` (about 620 pages and 7,400 terms in this snapshot).
+   - Output: `prism-index.json` (about 960 pages and 9,200 terms in this snapshot).
 
 4. **Query engine — `prism_engine.py` (and its browser copy in `static-search.js`)**
    - **BM25** ranking (`k1 = 1.2`, `b = 0.75`) with a title boost, a phrase bonus, a definition bonus and a PageRank authority boost.
@@ -54,17 +58,25 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
 ## Build the index
 
 ```sh
-# Crawl seeds.txt, then index the pages (writes crawl-data.json and prism-index.json)
-python3 indexer.py --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
-
-# Or run the two steps separately
+# Full crawl, then index
 python3 crawler.py --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
 python3 indexer.py --input crawl-data.json --out prism-index.json
+
+# Incremental recrawl: reuse pages fetched in the last 24 hours, send validators for the rest
+python3 crawler.py --incremental --recrawl-after 24 --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
+python3 indexer.py --input crawl-data.json --out prism-index.json
+
+# Add URLs from robots.txt sitemaps or /sitemap.xml
+python3 crawler.py --seeds seeds.txt --sitemaps --max-sitemap-urls 300 --depth 1 --delay 1.0
+python3 indexer.py --input crawl-data.json --out prism-index.json
+
+# Crawl and index in one step
+python3 indexer.py --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
 ```
 
-Options: `--depth` (link levels to follow), `--max-pages`, `--max-links` (links followed per page), `--workers`, `--delay` (minimum seconds between requests to one host, default 1.0), `--any-host` (follow links to other hosts too). Edit `seeds.txt` to add or remove pages. The server reloads `prism-index.json` when its timestamp changes; the browser loads it on page load.
+Crawler options: `--depth` (link levels to follow), `--max-pages`, `--max-links` (links followed per page), `--workers`, `--delay` (minimum seconds between requests to one host, default 1.0), `--any-host` (follow links to other hosts too), `--sitemaps`, `--max-sitemap-urls` (default 500), `--incremental`, `--recrawl-after` (hours, default 24), `--time-limit` (seconds, 0 = no limit), `--deny` (regex of URLs to skip). Edit `seeds.txt` to add or remove pages. The server reloads `prism-index.json` when its timestamp changes; the browser loads it on page load.
 
-The bundled snapshot was built with `--depth 2 --delay 0.2` so it finishes quickly. Use the default `--delay 1.0` for a slower, more polite crawl.
+The bundled snapshot was built with `--depth 1 --max-pages 1000 --max-links 8 --sitemaps --max-sitemap-urls 60 --delay 0.15` so it finishes quickly. Use the default `--delay 1.0` for a slower, more polite crawl.
 
 ## Query examples
 
@@ -85,7 +97,8 @@ Searches in Prism Index stay local: the server and the browser read `prism-index
 
 ## Limits
 
-- **Small index.** Prism Index covers only pages crawled from `seeds.txt`, about 620 pages in the bundled snapshot. It is not a full web index, and pages become stale until you rebuild.
+- **Small index.** Prism Index covers only pages crawled from `seeds.txt` and its sitemaps, about 960 pages in the bundled snapshot. It is not a full web index, and pages become stale until you rebuild.
+- **Crawler scope.** The crawler reads HTML and XHTML only. It does not run JavaScript, so pages that render their text in the browser are not indexed. The near-duplicate filter is a 64-bit SimHash; it can miss small changes and may skip a short page that copies another page. Always respect `robots.txt` and site terms.
 - **PageRank is small-scale.** Authority is computed on the link graph of the indexed pages only.
 - **Answers are extractive.** Snippets and quick answers are copied from the indexed pages. They can be incomplete, outdated or wrong. Prism does not call a language model and does not fact-check claims.
 - **Crawling rules.** Always respect `robots.txt` and site terms. The crawler honors `robots.txt` and limits its request rate per host.

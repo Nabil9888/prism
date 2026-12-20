@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 
 MAX_DESCRIPTION = 600
 MAX_TEXT = 900
-MAX_LINKS = 80
+MAX_LINKS = 200
 
 SKIP_TAGS = {
     "script", "style", "noscript", "svg", "nav", "header", "footer", "form", "aside",
@@ -26,10 +26,14 @@ SKIP_CLASS = re.compile(
 BLOCK_TAGS = {"p", "li", "h1", "h2", "h3", "h4", "blockquote", "dd"}
 MAIN_TAGS = {"main", "article"}
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
-SKIP_EXTENSIONS = re.compile(r"\.(?:jpg|jpeg|png|gif|svg|webp|ico|pdf|zip|gz|tar|mp3|mp4|webm|ogg|wav|woff2?|ttf|exe|dmg)$", re.I)
+SKIP_EXTENSIONS = re.compile(
+    r"\.(?:jpg|jpeg|png|gif|svg|webp|ico|pdf|zip|gz|tar|7z|rar|iso|mp3|mp4|avi|mov|webm|ogg|wav|woff2?|ttf|"
+    r"exe|dmg|msi|apk|docx?|xlsx?|pptx?|css|js|json|xml|rss|atom)$", re.I)
 TITLE_SUFFIX = re.compile(r"\s*[-|–—]\s*(?:Wikipedia|MDN Web Docs|MDN|Python documentation|Python Software Foundation)\s*$", re.I)
 CITATION_RE = re.compile(r"\[\d+\]|\[note \d+\]|\[citation needed\]|\[edit\]|\[[a-z]\]", re.I)
 TRACKING_PARAMS = re.compile(r"^(?:utm_[a-z]+|fbclid|gclid|mc_cid|mc_eid|ref_src|igshid)$", re.I)
+PATH_SAFE = "/:@!$&'()*+,;=-._~"
+PATH_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 
 
 class PageExtractor(HTMLParser):
@@ -41,6 +45,7 @@ class PageExtractor(HTMLParser):
         self.og_title = ""
         self.description = ""
         self.published = ""
+        self.robots = ""
         self.parts: list[str] = []
         self.main_parts: list[str] = []
         self.links: list[str] = []
@@ -62,10 +67,14 @@ class PageExtractor(HTMLParser):
                 self.og_title = content
             elif name in {"article:published_time", "datepublished", "date"} and content and not self.published:
                 self.published = content[:10] if re.match(r"\d{4}-\d{2}-\d{2}", content) else ""
+            elif name == "robots" and content:
+                self.robots = content
         if tag == "title":
             self._in_title = True
         if tag == "a" and attrs.get("href"):
-            self.links.append(attrs["href"])
+            rel = (attrs.get("rel") or "").lower()
+            if "nofollow" not in rel.split() and "ugc" not in rel.split():
+                self.links.append(attrs["href"])
         if self._skip_depth:
             if tag not in VOID_TAGS:
                 self._skip_depth += 1
@@ -144,7 +153,12 @@ def canonicalize_url(raw: str, base: str | None = None) -> str | None:
     path = parts.path or "/"
     if len(path) > 1 and path.endswith("/"):
         path = path.rstrip("/")
-    path = urllib.parse.quote(path, safe="/:@!$&'()*+,;=-._~%")
+    path = urllib.parse.quote(path, safe=PATH_SAFE + "%")
+    # Normalize escapes of path-safe characters: C%2B%2B and C++ are the same page.
+    path = PATH_ESCAPE.sub(
+        lambda match: chr(int(match.group(1), 16)) if chr(int(match.group(1), 16)) in PATH_SAFE else "%" + match.group(1).upper(),
+        path,
+    )
     query_pairs = []
     for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True):
         if key.lower().startswith("utm_") or TRACKING_PARAMS.match(key):
@@ -207,5 +221,6 @@ def extract_doc(html_text: str, url: str, base_url: str | None = None) -> dict |
         "published": parser.published,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "provider": "Prism Index",
+        "robots": parser.robots,
         "links": links,
     }
