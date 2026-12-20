@@ -1,10 +1,12 @@
 # Prism Search
 
-Prism is a small search engine built from scratch. It follows the pipeline described in [Build a Search Engine from Scratch](https://dev.to/mshojaei77/build-a-search-engine-from-scratch-1jf):
+Prism is a small search engine built from scratch, using the pipeline from the [Build a Search Engine from Scratch](https://dev.to/mshojaei77/build-a-search-engine-from-scratch-1jf) guide:
 
 `crawler → parser → indexer (inverted index + PageRank) → query engine (BM25) → API / UI`
 
 It uses only the Python standard library for the engine and plain HTML, CSS and JavaScript for the page. There is no build step and no third-party search API.
+
+Prism depends on no other search engine and no other crawler. It fetches pages with its own crawler (`crawler.py`), builds its own index (`indexer.py`), and ranks results with its own query engine (`prism_engine.py` and its browser copy). It does not use search results, crawl data, sitemaps or indexes from any other search engine or crawler. The only outside requests are direct page downloads by the crawler (plus each site's own `robots.txt` and `sitemap.xml`), live weather from wttr.in, and no remote fonts or scripts in the page.
 
 ## Run it
 
@@ -93,7 +95,7 @@ The bundled snapshot was built with `--depth 1 --max-pages 1000 --max-links 8 --
 
 ## Privacy
 
-Searches in Prism Index stay local: the server and the browser read `prism-index.json` directly and send the query to no external search API. The crawler fetches pages listed in `seeds.txt`. Weather queries go to wttr.in. Prism does not store search terms, and request logs strip query strings.
+Searches in Prism Index stay local: the server and the browser read `prism-index.json` directly and send the query to no external search API or other search engine. The crawler fetches pages listed in `seeds.txt` and follows their links itself. Weather queries go to wttr.in. Prism does not store search terms, and request logs strip query strings.
 
 ## Limits
 
