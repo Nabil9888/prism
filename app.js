@@ -184,6 +184,16 @@ async function runAskPrim() {
     document.getElementById('result-count').textContent = '1 result';
     showAnswer({answer: data.answer, answer_source: data.answer.label});
   } catch (error) {
+    if (typeof window.prismStaticAsk === 'function') {
+      try {
+        const answer = await window.prismStaticAsk(query);
+        if (answer && answer.text) {
+          document.getElementById('result-count').textContent = '1 result';
+          showAnswer({answer, answer_source: answer.label});
+          return;
+        }
+      } catch (ignored) { /* fall through to the error message */ }
+    }
     document.getElementById('answer-card').hidden = true;
     document.getElementById('result-count').textContent = 'prim unavailable';
     document.getElementById('source-list').innerHTML = `<div class="source-empty">${escapeHTML(error.message)}</div>`;
@@ -216,5 +226,4 @@ clearButton.addEventListener('click', () => {
   clearButton.style.display = 'none';
   input.focus();
 });
-
 

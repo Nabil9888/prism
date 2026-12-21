@@ -18,7 +18,7 @@ python3 server.py
 
 Open `http://localhost:8000`. Set `PORT` to change the port. The server has no user authentication; bind it only on a trusted machine or network.
 
-When Prism is opened from a static host such as GitHub Pages, the page switches to a browser copy of the query engine. It loads `prism-index.json` and runs the same Porter stemmer, BM25 ranking, fuzzy matching and query filters in the browser. Weather uses wttr.in and math works in the browser. A static host cannot run `server.py`.
+When Prism is opened from a static host such as GitHub Pages, the page switches to a browser copy of the query engine. It loads `prism-index.json` and runs the same Porter stemmer, BM25 ranking, fuzzy matching and query filters in the browser. It also runs prim, the small trained model, from `prim-model.json`. Weather uses wttr.in and math works in the browser. A static host cannot run `server.py`.
 
 ## How the engine is built
 
@@ -51,8 +51,16 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
    - **Snippets:** the sentence that best covers the query is chosen and trimmed to about 240 characters.
    - **Quick answers:** the best matching sentences are copied from the top results with numbered citations. They are not generated text.
 
-5. **Server and UI — `server.py`, `index.html`, `app.js`, `styles.css`**
+5. **prim — `prim.py`, `prim-model.json`**
+   - A small trained model built from scratch with the Python standard library only. It answers the `prim` button and `GET /api/ask?q=...`.
+   - Step 1: word embeddings (dimension 16) trained with a contrastive hinge loss on the index. A page title should be close to sentences on that page and far from sentences on other pages.
+   - Step 2: a logistic regression sentence scorer with 11 features (query overlap, title overlap, starts-with-term, definition pattern, position, embedding cosine, all terms present, boilerplate start, sentence length, creator pattern for `who` questions, bias). The first sentence of each page description is the positive example. Real search positions are used during training.
+   - `python3 prim.py --train` rebuilds `prim-model.json` from `prism-index.json` (about 44 KB, trained in about 8 seconds).
+   - The browser runs the same model from `prim-model.json`, so the `prim` button works on a static host too.
+
+6. **Server and UI — `server.py`, `index.html`, `app.js`, `styles.css`**
    - `GET /api/search?q=...&limit=20` returns results, snippets, a quick answer and a spelling suggestion.
+   - `GET /api/ask?q=...` returns a prim answer with a citation.
    - `GET /api/status` lists the engine and optional providers.
    - Math and equations are solved locally before any search runs. Live weather comes from wttr.in.
    - Search snippets highlight the query words. Answers (copied or condensed from the linked pages) are not independently verified.
@@ -102,7 +110,7 @@ Searches in Prism Index stay local: the server and the browser read `prism-index
 - **Small index.** Prism Index covers only pages crawled from `seeds.txt` and its sitemaps, about 960 pages in the bundled snapshot. It is not a full web index, and pages become stale until you rebuild.
 - **Crawler scope.** The crawler reads HTML and XHTML only. It does not run JavaScript, so pages that render their text in the browser are not indexed. The near-duplicate filter is a 64-bit SimHash; it can miss small changes and may skip a short page that copies another page. Always respect `robots.txt` and site terms.
 - **PageRank is small-scale.** Authority is computed on the link graph of the indexed pages only.
-- **Answers are extractive.** Snippets and quick answers are copied from the indexed pages. They can be incomplete, outdated or wrong. Prism does not call a language model and does not fact-check claims.
+- **Answers are extractive.** Snippets and quick answers are copied from the indexed pages. They can be incomplete, outdated or wrong. `prim` is a small model trained on the Prism Index; it selects an answer sentence from the indexed pages. Prism does not call a remote language model and does not fact-check claims.
 - **Crawling rules.** Always respect `robots.txt` and site terms. The crawler honors `robots.txt` and limits its request rate per host.
 - **Math solver scope.** Arithmetic expressions and single-variable linear or quadratic equations only.
 
