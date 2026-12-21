@@ -108,8 +108,8 @@ body.searching .topbar { border-bottom-color: var(--line); }
 }
 .brand-dot { color: var(--green); }
 .brand-mark {
-  height: 20px;
-  width: 20px;
+  height: 34px;
+  width: 34px;
   display: inline-block;
   color: var(--ink);
   flex: none;
@@ -133,11 +133,10 @@ body.searching .topbar { border-bottom-color: var(--line); }
 }
 
 /* Home */
-body:not(.searching) .topbar .brand { visibility: hidden; }
 .intro { padding-top: 0; padding-bottom: 26px; text-align: center; animation: intro-in .5s ease both; }
 @keyframes intro-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 .intro-mark { display: flex; justify-content: center; margin-bottom: 10px; }
-.intro-mark .brand-mark { width: 52px; height: 52px; }
+.intro-mark .brand-mark { width: 92px; height: 92px; }
 .intro-name {
   font-family: var(--sans);
   font-weight: 800;
@@ -462,7 +461,7 @@ body:not(.searching) .topbar .brand { visibility: hidden; }
   body:not(.searching) main { padding-bottom: 56px; }
   .intro { padding-top: 0; padding-bottom: 18px; }
   .intro-mark { margin-bottom: 8px; }
-  .intro-mark .brand-mark { width: 42px; height: 42px; }
+  .intro-mark .brand-mark { width: 64px; height: 64px; }
   .intro-name { font-size: 38px; letter-spacing: -2.8px; }
   .intro-tagline { font-size: 19px; margin-top: 13px; }
   .search-box { height: 54px; padding-left: 14px; border-radius: 12px; }
