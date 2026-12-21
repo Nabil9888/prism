@@ -307,5 +307,98 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["docs"][0]["provider"], "wttr.in")
 
 
+
+class ParserAndEngineImprovementTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+        prism_engine._cache["mtime"] = None
+        prism_engine._cache["data"] = None
+
+    def test_parser_uses_jsonld_loose_divs_headings_canonical_and_time(self):
+        html = """<html><head><title>Example</title><link rel="canonical" href="/real">
+          <script type="application/ld+json">{"@type":"Article","headline":"LD headline",
+          "datePublished":"2024-03-04T05:00:00Z",
+          "description":"JSON-LD description that is long enough to serve as the page description text."}</script>
+          </head><body><nav class="menu"><p>Menu junk text that must never be extracted into the page body at all.</p></nav>
+          <main><h1>Main Heading Words</h1>
+          <div>Loose div prose about crawler politeness and robots handling for search indexing engines everywhere.</div>
+          <p>Paragraph text after the loose div explains canonical URLs and structured data in detail.</p>
+          <time datetime="2025-06-07">June</time></main></body></html>"""
+        doc = page_parser.extract_doc(html, "https://example.org/landing/")
+        self.assertEqual(doc["canonical"], "https://example.org/real")
+        self.assertEqual(doc["published"], "2025-06-07")
+        self.assertIn("JSON-LD description", doc["description"])
+        self.assertIn("Loose div prose", doc["text"])
+        self.assertNotIn("Menu junk", doc["text"])
+        self.assertIn("Main Heading Words", doc["headings"])
+
+    def test_indexer_uses_true_lengths_headings_and_drops_stubs(self):
+        repeated = make_page("https://a.example/rep", "Repeated",
+                             "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha repeated content here now.",
+                             text="alpha alpha alpha more repeated words follow in this body text for length counting.")
+        stub = make_page("https://a.example/stub", "Stub", "tiny")
+        headed = make_page("https://a.example/headed", "Headed page",
+                           "A headed page description with enough text to be indexed by the builder today.",
+                           text="Body text of the headed page carries the searched term exactly once in prose.")
+        headed["headings"] = "Gamma bursts explained"
+        index = indexer.build_index([repeated, stub, headed])
+        titles = [doc["title"] for doc in index["docs"]]
+        self.assertNotIn("Stub", titles)
+        rep = index["docs"][titles.index("Repeated")]
+        self.assertGreaterEqual(index["lengths"][titles.index("Repeated")], 12)  # token count, not unique count
+        self.assertEqual(index["docs"][titles.index("Headed page")]["headings"], "Gamma bursts explained")
+
+    def test_heading_boost_and_date_filters(self):
+        pages = [
+            make_page("https://a.example/one", "Gamma rays one",
+                      "Gamma rays are energetic light described in this first article about the topic.",
+                      text="Gamma radiation travels fast and carries energy through deep space over long distances."),
+            make_page("https://a.example/two", "Gamma rays two",
+                      "Gamma rays are energetic light described in this second article about the topic.",
+                      text="Gamma radiation travels fast and carries energy through deep space over long distances."),
+        ]
+        pages[0]["headings"] = "Gamma bursts in deep space"
+        pages[1]["headings"] = "Unrelated oven cooking notes"
+        for page in pages:
+            page["fetched_at"] = "2026-12-19T00:00:00+00:00"
+        index = indexer.build_index(pages)
+        ranked = prism_engine.search_index("gamma", 5, index=index)
+        self.assertEqual(ranked[0]["url"], "https://a.example/one")
+        # make_page stamps fetched_at=2026-12-19, and no published date is set.
+        self.assertEqual(len(prism_engine.search_index("gamma after:2026-01-01", 5, index=index)), 2)
+        self.assertEqual(prism_engine.search_index("gamma after:2027-01-01", 5, index=index), [])
+        self.assertEqual(prism_engine.search_index("gamma before:2026-01-01", 5, index=index), [])
+
+    def test_snippets_match_tokens_and_window_around_late_terms(self):
+        parsed = prism_engine.parse_query("cat")
+        doc = {"description": ("Category theory studies categories with functors and natural transformations in depth. "
+                               "A cat sleeps peacefully on the warm windowsill all afternoon long today."),
+               "text": ""}
+        self.assertIn("A cat sleeps", prism_engine.make_snippet(doc, parsed))
+
+        filler = " ".join(f"word{index}" for index in range(55))
+        long_sentence = (filler + " photosynthesis was reported by botanists studying ocean algae "
+                         "blooms last spring season in detail for the study.")
+        doc = {"description": "", "text": long_sentence}
+        snippet = prism_engine.make_snippet(doc, prism_engine.parse_query("photosynthesis"))
+        self.assertIn("photosynthesis was reported", snippet)
+        self.assertTrue(snippet.startswith("…"))
+        self.assertLessEqual(len(snippet), 265)
+
+    def test_extract_answer_falls_back_to_body_sentences(self):
+        doc = {"title": "Photosynthesis", "url": "https://a.example/p", "domain": "a.example",
+               "description": "A page whose description says little of interest about the query subject itself.",
+               "text": "Photosynthesis is the process by which plants convert sunlight into chemical energy for growth."}
+        answer = prism_engine.extractive_answer("photosynthesis", [doc])
+        self.assertIsNotNone(answer)
+        self.assertIn("Photosynthesis is the process", answer["text"])
+
+    def test_search_web_surfaces_timing(self):
+        with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}):
+            result = server.search_web("photosynthesis", 5)
+        self.assertIn("took_ms", result)
+        self.assertGreaterEqual(result["took_ms"], 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

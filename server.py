@@ -697,17 +697,18 @@ def calculator_live(query: str) -> dict | None:
 
 def search_web(query: str, limit: int = 20) -> dict:
     """Answer from Prism Index, plus live weather when asked. Math runs first."""
-    limit = max(1, min(int(limit), 30))
+    limit = max(1, min(int(limit), 100))
     query = (query or "").strip()
     provider_status, errors = [], []
     if not query:
         return {"query": query, "total": 0, "results": [], "answer": None, "answer_source": None,
-                "suggestion": None, "providers": [], "errors": []}
+                "suggestion": None, "providers": [], "errors": [], "took_ms": 0.0}
 
     calculation = calculator_live(query)
     if calculation:
         return {"query": query, "total": 0, "results": [], "answer": calculation, "answer_source": "Local calculator",
-                "suggestion": None, "providers": [{"name": "Local calculator", "status": "ok", "count": 1}], "errors": []}
+                "suggestion": None, "providers": [{"name": "Local calculator", "status": "ok", "count": 1}],
+                "errors": [], "took_ms": 0.0}
 
     prism: dict = {}
     weather: dict = {}
@@ -746,7 +747,8 @@ def search_web(query: str, limit: int = 20) -> dict:
         answer_source = "Prism Index" if answer else None
     suggestion = prism.get("suggestion") if not weather.get("answer") else None
     return {"query": query, "total": len(results), "results": results, "answer": answer,
-            "answer_source": answer_source, "suggestion": suggestion, "providers": provider_status, "errors": errors}
+            "answer_source": answer_source, "suggestion": suggestion, "providers": provider_status,
+            "errors": errors, "took_ms": prism.get("took_ms", 0.0) if not weather.get("answer") else 0.0}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -777,8 +779,18 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/status":
-            return self._send_json({"status": "ok", "engine": "Prism Index",
-                                    "providers": ["Prism Index", "wttr.in", "Local calculator", "prim"]})
+            index = prism_engine.load_index() or {}
+            return self._send_json({
+                "status": "ok", "engine": "Prism Index",
+                "providers": ["Prism Index", "wttr.in", "Local calculator", "prim"],
+                "index": {
+                    "name": index.get("name", "Prism Index"),
+                    "version": index.get("version"),
+                    "built_at": index.get("built_at", ""),
+                    "doc_count": index.get("doc_count", 0),
+                    "term_count": index.get("term_count", 0),
+                },
+            })
         if parsed.path == "/api/search":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
@@ -801,7 +813,69 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/api/"):
             return self._send_json({"error": "API endpoint not found."}, 404)
         self.path = urllib.parse.unquote(parsed.path)
+        if self._try_serve_gzipped():
+            return None
         return super().do_GET()
+
+    _GZIP_EXTENSIONS = {".html", ".css", ".js", ".json", ".txt", ".xml", ".svg"}
+    _gzip_cache: dict[str, tuple[float, int, bytes]] = {}
+
+    def _try_serve_gzipped(self) -> bool:
+        """Serve compressible static files gzipped (the index JSON is ~2 MB).
+
+        Falls through (returns False) for anything unsuitable so the stock
+        handler keeps its directory/redirect/range-free behaviour.
+        """
+        if "gzip" not in (self.headers.get("Accept-Encoding") or ""):
+            return False
+        fs_path = self.translate_path(self.path)
+        candidate = Path(fs_path)
+        if candidate.is_dir():
+            candidate = candidate / "index.html"
+        if candidate.suffix.lower() not in self._GZIP_EXTENSIONS or not candidate.is_file():
+            return False
+        try:
+            stat = candidate.stat()
+        except OSError:
+            return False
+        if stat.st_size < 4096:
+            return False
+        key = str(candidate)
+        cached = self._gzip_cache.get(key)
+        if cached and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
+            payload = cached[2]
+        else:
+            import gzip as _gzip
+            try:
+                payload = _gzip.compress(candidate.read_bytes(), compresslevel=6)
+            except OSError:
+                return False
+            if len(self._gzip_cache) > 32:
+                self._gzip_cache.clear()
+            self._gzip_cache[key] = (stat.st_mtime, stat.st_size, payload)
+        if len(payload) >= stat.st_size:
+            return False
+        modified = self.headers.get("If-Modified-Since", "")
+        if modified:
+            try:
+                since = parsedate_to_datetime(modified)
+                if since is not None and since.timestamp() >= int(stat.st_mtime):
+                    self.send_response(304)
+                    self.send_header("Last-Modified", self.date_time_string(stat.st_mtime))
+                    self.send_header("Vary", "Accept-Encoding")
+                    self.end_headers()
+                    return True
+            except (TypeError, ValueError):
+                pass
+        self.send_response(200)
+        self.send_header("Content-Type", self.guess_type(candidate))
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Last-Modified", self.date_time_string(stat.st_mtime))
+        self.send_header("Vary", "Accept-Encoding")
+        self.end_headers()
+        self.wfile.write(payload)
+        return True
 
     def do_POST(self):
         return self._send_json({"error": "API endpoint not found."}, 404)
@@ -809,6 +883,12 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        # No inline scripts/styles and no third-party origins (wttr.in is
+        # only contacted by the browser fallback in static mode).
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self'; style-src 'self'; "
+                         "img-src 'self' data:; connect-src 'self' https://wttr.in; "
+                         "base-uri 'self'; form-action 'self'; object-src 'none'")
         super().end_headers()
 
 

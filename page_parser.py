@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 
 MAX_DESCRIPTION = 600
-MAX_TEXT = 900
+MAX_TEXT = 2400
 MAX_LINKS = 200
 
 SKIP_TAGS = {
@@ -20,10 +20,13 @@ SKIP_TAGS = {
 }
 SKIP_CLASS = re.compile(
     r"infobox|navbox|sidebar|hatnote|mw-editsection|reflist|reference|metadata|catlinks|"
-    r"printfooter|noprint|ambox|vertical-navbox|breadcrumb|cookie|advert|siteSub|shortdescription",
+    r"printfooter|noprint|ambox|vertical-navbox|breadcrumb|cookie|advert|siteSub|shortdescription|"
+    r"(?:^|[-_ ])menu(?:$|[-_ ])|navigation|toolbar",
     re.I,
 )
-BLOCK_TAGS = {"p", "li", "h1", "h2", "h3", "h4", "blockquote", "dd"}
+# div/section are blocks too: modern pages keep their prose in <div> rather
+# than <p>, and loose text before a nested block must not be discarded.
+BLOCK_TAGS = {"p", "li", "h1", "h2", "h3", "h4", "blockquote", "dd", "div", "section"}
 MAIN_TAGS = {"main", "article"}
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 SKIP_EXTENSIONS = re.compile(
@@ -46,13 +49,33 @@ class PageExtractor(HTMLParser):
         self.description = ""
         self.published = ""
         self.robots = ""
+        self.canonical = ""
+        self.headings: list[str] = []
+        self.ldjson_blocks: list[str] = []
         self.parts: list[str] = []
         self.main_parts: list[str] = []
         self.links: list[str] = []
         self._skip_depth = 0
         self._main_depth = 0
         self._in_title = False
+        self._heading_tag = ""
+        self._heading_buf: list[str] = []
+        self._in_ldjson = False
+        self._ldjson_buf: list[str] = []
         self._buf: list[str] = []
+
+    def _set_published(self, content: str) -> None:
+        match = re.match(r"(\d{4}-\d{2}-\d{2})", content or "")
+        if match and not self.published:
+            self.published = match.group(1)
+
+    def _flush_buf(self) -> None:
+        text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
+        if len(text) > 25:
+            self.parts.append(text)
+            if self._main_depth > 0:
+                self.main_parts.append(text)
+        self._buf = []
 
     def handle_starttag(self, tag: str, attrs) -> None:
         attrs = dict(attrs)
@@ -65,10 +88,19 @@ class PageExtractor(HTMLParser):
                 self.description = content
             elif name == "og:title" and content:
                 self.og_title = content
-            elif name in {"article:published_time", "datepublished", "date"} and content and not self.published:
-                self.published = content[:10] if re.match(r"\d{4}-\d{2}-\d{2}", content) else ""
+            elif name in {"article:published_time", "datepublished", "date"} and content:
+                self._set_published(content)
             elif name == "robots" and content:
                 self.robots = content
+        if tag == "link" and not self.canonical:
+            rel = (attrs.get("rel") or "").lower().split()
+            if "canonical" in rel and attrs.get("href"):
+                self.canonical = (attrs.get("href") or "").strip()
+        if tag == "script" and "ld+json" in (attrs.get("type") or "").lower():
+            self._in_ldjson = True
+            self._ldjson_buf = []
+        if tag == "time" and attrs.get("datetime"):
+            self._set_published(attrs["datetime"])
         if tag == "title":
             self._in_title = True
         if tag == "a" and attrs.get("href"):
@@ -85,35 +117,88 @@ class PageExtractor(HTMLParser):
             return
         if tag in MAIN_TAGS:
             self._main_depth += 1
+        if tag in {"h1", "h2"}:
+            self._heading_tag = tag
+            self._heading_buf = []
         if tag in BLOCK_TAGS:
-            self._buf = []
+            # Flush loose text gathered before this block (e.g. in a <div>
+            # before a nested <p>) instead of throwing it away.
+            self._flush_buf()
 
     def handle_startendtag(self, tag: str, attrs) -> None:
-        if tag == "meta":
+        if tag in {"meta", "link"}:
             self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
             self._in_title = False
+        if tag == "script" and self._in_ldjson:
+            self._in_ldjson = False
+            block = "".join(getattr(self, "_ldjson_buf", [])).strip()
+            if block:
+                self.ldjson_blocks.append(block)
         if self._skip_depth:
             if tag not in VOID_TAGS:
                 self._skip_depth -= 1
             return
+        if tag in {"h1", "h2"} and self._heading_tag == tag:
+            text = re.sub(r"\s+", " ", "".join(self._heading_buf)).strip()
+            if len(text) > 2:
+                self.headings.append(text)
+            self._heading_tag = ""
+            self._heading_buf = []
         if tag in MAIN_TAGS and self._main_depth > 0:
             self._main_depth -= 1
         if tag in BLOCK_TAGS:
-            text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
-            if len(text) > 25:
-                self.parts.append(text)
-                if self._main_depth > 0:
-                    self.main_parts.append(text)
-            self._buf = []
+            self._flush_buf()
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
+        if self._in_ldjson:
+            self._ldjson_buf.append(data)
+            return
         if not self._skip_depth:
             self._buf.append(data)
+            if self._heading_tag:
+                self._heading_buf.append(data)
+
+
+def _jsonld_fields(blocks: list[str]) -> dict:
+    """Best-effort headline/description/date from schema.org JSON-LD blocks."""
+    import json as _json
+
+    found: dict = {}
+
+    def visit(node) -> None:
+        if found.get("description") and found.get("published"):
+            return
+        if isinstance(node, list):
+            for item in node:
+                visit(item)
+        elif isinstance(node, dict):
+            graph = node.get("@graph")
+            if isinstance(graph, list):
+                for item in graph:
+                    visit(item)
+            name = node.get("headline") or node.get("name")
+            if isinstance(name, str) and name.strip() and "title" not in found:
+                found["title"] = name.strip()
+            for key in ("description", "articleBody"):
+                value = node.get(key)
+                if isinstance(value, str) and value.strip() and key not in found:
+                    found[key] = value.strip()
+            for key in ("datePublished", "dateCreated"):
+                value = node.get(key)
+                if isinstance(value, str) and re.match(r"\d{4}-\d{2}-\d{2}", value) and "published" not in found:
+                    found["published"] = value[:10]
+
+    for block in blocks[:5]:
+        try:
+            visit(_json.loads(block))
+        except Exception:
+            continue
+    return found
 
 
 def clean_text(value: str) -> str:
@@ -187,13 +272,18 @@ def extract_doc(html_text: str, url: str, base_url: str | None = None) -> dict |
         parser.close()
     except Exception:
         pass
-    title = clean_text(parser.og_title or parser.title)
+    ld = _jsonld_fields(parser.ldjson_blocks)
+    title = clean_text(parser.og_title or parser.title or ld.get("title", ""))
     title = TITLE_SUFFIX.sub("", title).strip()
     if not title:
         return None
+    if not parser.published and ld.get("published"):
+        parser.published = ld["published"]
     main_text = clean_text(" ".join(parser.main_parts))
     body = main_text if len(main_text) >= 160 else clean_text(" ".join(parser.parts))
     description = clean_text(parser.description)
+    if len(description) < 40 and ld.get("description"):
+        description = clean_text(ld["description"])
     if len(description) < 40:
         sentences = re.split(r"(?<=[.!?])\s+", body)
         description = " ".join(sentences[:2]).strip()
@@ -201,6 +291,12 @@ def extract_doc(html_text: str, url: str, base_url: str | None = None) -> dict |
         return None
     description = trim_text(description, MAX_DESCRIPTION)
     body = trim_text(body, MAX_TEXT)
+    headings_seen: list[str] = []
+    for heading in parser.headings:
+        cleaned = clean_text(heading)
+        if cleaned and cleaned.lower() != title.lower() and cleaned not in headings_seen:
+            headings_seen.append(cleaned)
+    headings = " ".join(headings_seen)[:400]
     host = (urllib.parse.urlsplit(url).hostname or "").lower().removeprefix("www.")
     links: list[str] = []
     for raw in parser.links:
@@ -212,15 +308,18 @@ def extract_doc(html_text: str, url: str, base_url: str | None = None) -> dict |
         links.append(target)
         if len(links) >= MAX_LINKS:
             break
+    canonical = canonicalize_url(parser.canonical, url) if parser.canonical else ""
     return {
         "url": url,
         "domain": host,
         "title": title[:300],
         "description": description,
         "text": body,
+        "headings": headings,
         "published": parser.published,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "provider": "Prism Index",
         "robots": parser.robots,
+        "canonical": canonical or "",
         "links": links,
     }

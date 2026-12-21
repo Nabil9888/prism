@@ -3,15 +3,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#f4f5f2" />
+  <meta name="theme-color" content="#f4f5f2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#121613" media="(prefers-color-scheme: dark)" />
   <title>Prism — Search and solve</title>
   <meta name="description" content="Search the web, get a short cited answer, and solve math with every step shown." />
-  <link rel="stylesheet" href="styles.css?v=14" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 3.2 21.4 19H2.6Z' fill='%2318221f'/%3E%3Cg fill='none' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='m17 11.3 7-6.1' stroke='%23e5484d'/%3E%3Cpath d='m17.2 12 6.8.3' stroke='%237ca63a'/%3E%3Cpath d='m17 12.7 7 6.1' stroke='%233b82f6'/%3E%3C/g%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css?v=15" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <a class="brand" href="#" aria-label="Prism home"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 21.4 19H2.6Z" fill="currentColor"/><path d="M0 12h7.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="m17 11.3 7-6.1" stroke="#e5484d"/><path d="m17.2 12 6.8.3" stroke="#7ca63a"/><path d="m17 12.7 7 6.1" stroke="#3b82f6"/></g></svg><span>prism<span class="brand-dot">.</span></span></a>
+      <span class="topbar-status" id="engine-status" hidden><span class="status-dot" aria-hidden="true"></span><span id="engine-status-text">Index</span></span>
     </header>
 
     <main>
@@ -22,19 +25,30 @@
       </section>
 
       <section class="search-area" aria-label="Search">
-        <form id="search-form" class="search-box">
+        <form id="search-form" class="search-box" role="search">
           <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.4 4.4"/></svg>
-          <input id="query-input" type="search" placeholder="Ask a question or type a math expression…" autocomplete="off" aria-label="Search the web or enter a math expression" />
+          <input id="query-input" type="search" placeholder="Ask a question or type a math expression…" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Search the web or enter a math expression" />
+          <kbd class="search-kbd" id="search-kbd" aria-hidden="true">/</kbd>
           <button type="button" class="clear-button" id="clear-button" aria-label="Clear search">×</button>
           <button class="search-submit" type="submit" aria-label="Run search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
           <button type="button" class="prim-button" id="ask-prim-button" aria-label="Ask prim">prim</button>
         </form>
+        <p class="search-hints">Try <code>"machine learning"</code> <code>python -snake</code> <code>site:docs.python.org</code> <code>after:2024-01-01</code> — or type <code>2x + 3 = 7</code></p>
+        <div class="chips" id="example-chips" aria-label="Example searches"></div>
+        <div class="chips recents" id="recent-wrap" hidden>
+          <span class="chips-label">Recent</span>
+          <span id="recent-chips"></span>
+          <button type="button" class="chips-clear" id="recents-clear">Clear</button>
+        </div>
       </section>
 
       <section class="results" id="results" aria-live="polite" hidden>
         <div class="results-head">
-          <h2 id="results-title"></h2>
-          <span id="result-count" class="result-count"></span>
+          <h2 id="results-title" tabindex="-1"></h2>
+          <span class="results-head-right">
+            <span id="result-count" class="result-count"></span>
+            <button type="button" class="results-action" id="copy-link-button" hidden>Copy link</button>
+          </span>
         </div>
         <p class="search-suggestion" id="search-suggestion" hidden></p>
 
@@ -51,13 +65,14 @@
 
         <div class="source-head" id="source-head"><h3>Sources</h3><span id="source-total" class="source-total"></span></div>
         <div id="source-list" class="source-list"></div>
+        <div class="show-more-wrap"><button type="button" class="show-more" id="show-more-button" hidden>Show more results</button></div>
         <footer class="results-footer" id="results-footer">Answers are copied or condensed from sources. Check the links.</footer>
       </section>
     </main>
     <div class="toast" id="toast" role="status"></div>
   </div>
-  <script src="static-search.js?v=16"></script>
+  <script src="static-search.js?v=17"></script>
   <script src="prim-static.js?v=1"></script>
-  <script src="app.js?v=14"></script>
+  <script src="app.js?v=15"></script>
 </body>
 </html>
