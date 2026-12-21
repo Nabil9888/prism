@@ -113,7 +113,7 @@
         loadModel(),
         typeof window.prismStaticSearch === 'function' ? window.prismStaticSearch(query, 8) : Promise.resolve(null)
       ]);
-      const docs = (result && result.docs) || [];
+      const docs = (result && (result.results || result.docs)) || [];
       if (!docs.length) return reply('I could not find anything about that in the Prism Index.');
       const qVec = encode(query, model);
       let best = null;
