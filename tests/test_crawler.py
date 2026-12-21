@@ -92,21 +92,21 @@ class CrawlerTests(unittest.TestCase):
         self.assertEqual(crawler.parse_sitemap("not xml at all"), ([], []))
         gz = gzip.compress(f"<urlset><url><loc>{self.base}/from-gz</loc></url></urlset>".encode("utf-8"))
         self.server.routes["/sitemap.xml.gz"] = (200, {"Content-Type": "application/gzip"}, gz)
-        self.assertIn(f"{self.base}/from-gz", crawler.fetch_sitemap(f"{self.base}/sitemap.xml.gz"))
+        self.assertIn(f"{self.base}/from-gz", crawler.fetch_sitemap(f"{self.base}/sitemap.xml.gz", allow_private=True))
 
     def test_fetch_html_decodes_gzip_and_rejects_non_html(self):
         page = html_page("Gzip page", "This gzipped page explains how compressed responses are decoded by the crawler.")
         compressed = gzip.compress(page.encode("utf-8"))
         self.server.routes["/gzip"] = (200, {"Content-Type": "text/html; charset=utf-8", "Content-Encoding": "gzip"}, compressed)
-        result = crawler.fetch_html(f"{self.base}/gzip")
+        result = crawler.fetch_html(f"{self.base}/gzip", allow_private=True)
         self.assertIn("Gzip page", result.text)
         self.assertNotIn("\ufffd", result.text)
         self.server.routes["/image.png"] = (200, {"Content-Type": "image/png"}, b"\x89PNG\r\n")
         with self.assertRaises(crawler.FetchError) as ctx:
-            crawler.fetch_html(f"{self.base}/image.png")
+            crawler.fetch_html(f"{self.base}/image.png", allow_private=True)
         self.assertIn("not HTML", ctx.exception.reason)
         with self.assertRaises(crawler.FetchError) as ctx:
-            crawler.fetch_html(f"{self.base}/missing")
+            crawler.fetch_html(f"{self.base}/missing", allow_private=True)
         self.assertEqual(ctx.exception.status, 404)
 
     def test_crawl_uses_robots_nofollow_dedupe_and_sitemaps(self):
@@ -140,7 +140,7 @@ class CrawlerTests(unittest.TestCase):
         self.route("/from-sitemap", html_page("From sitemap", "This page was found only through the XML sitemap file that robots.txt listed for the crawler to read."))
 
         result = crawler.crawl([f"{self.base}/"], depth=3, max_pages=50, workers=2, delay=0.0, max_links=20,
-                               sitemaps=True, max_sitemap_urls=10, log=lambda *a: None)
+                               sitemaps=True, max_sitemap_urls=10, log=lambda *a: None, allow_private=True)
         titles = {page["title"] for page in result["pages"]}
         urls = [page["url"] for page in result["pages"]]
         stats = result["stats"]
@@ -178,7 +178,7 @@ class CrawlerTests(unittest.TestCase):
                                   links=["/child"]), {"ETag": '"root-v1"'})
         self.route("/child", html_page("Child incremental", "Child text for the incremental crawl test has enough words to be parsed as a useful page."),
                    {"ETag": '"child-v1"'})
-        first = crawler.crawl([f"{self.base}/"], depth=1, max_pages=10, workers=1, delay=0.0, log=lambda *a: None)
+        first = crawler.crawl([f"{self.base}/"], depth=1, max_pages=10, workers=1, delay=0.0, log=lambda *a: None, allow_private=True)
         self.assertEqual({page["title"] for page in first["pages"]}, {"Root incremental", "Child incremental"})
         root = next(page for page in first["pages"] if page["url"] == f"{self.base}/")
         self.assertEqual(root["etag"], '"root-v1"')
@@ -186,7 +186,7 @@ class CrawlerTests(unittest.TestCase):
 
         self.server.requests.clear()
         second = crawler.crawl([f"{self.base}/"], depth=1, max_pages=10, workers=1, delay=0.0,
-                               previous=first["pages"], recrawl_after_hours=0, log=lambda *a: None)
+                               previous=first["pages"], recrawl_after_hours=0, log=lambda *a: None, allow_private=True)
         self.assertEqual(second["stats"]["not_modified"], 2)
         self.assertEqual(second["stats"]["crawled"], 2)
         conditional = [(path, etag) for path, etag, _ in self.server.requests if path in ("/", "/child")]
@@ -195,7 +195,7 @@ class CrawlerTests(unittest.TestCase):
 
         self.server.requests.clear()
         third = crawler.crawl([f"{self.base}/"], depth=1, max_pages=10, workers=1, delay=0.0,
-                              previous=first["pages"], recrawl_after_hours=24, log=lambda *a: None)
+                              previous=first["pages"], recrawl_after_hours=24, log=lambda *a: None, allow_private=True)
         self.assertGreaterEqual(third["stats"]["reused"], 2)
         self.assertEqual([path for path in self.requested_paths() if path != "/robots.txt"], [])
         self.assertEqual({page["title"] for page in third["pages"]}, {"Root incremental", "Child incremental"})
@@ -225,6 +225,92 @@ class CrawlerTests(unittest.TestCase):
         self.assertLess(clean, crawler.link_priority("https://a.example/article?ref=home"))
         self.assertLess(clean, crawler.link_priority("https://a.example/a/b/c/d"))
         self.assertLess(clean, crawler.link_priority("https://a.example/login"))
+
+
+
+class CrawlerHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.server.routes = {}
+        self.server.requests = []
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+    def route(self, path, page, headers=None, status=200):
+        body_headers = {"Content-Type": "text/html; charset=utf-8"}
+        body_headers.update(headers or {})
+        self.server.routes[path] = (status, body_headers, page.encode("utf-8") if isinstance(page, str) else page)
+
+    def test_private_targets_blocked_by_default(self):
+        self.route("/", html_page("Local root", "Local root text that is long enough to be parsed as a page by the parser."))
+        result = crawler.crawl([f"{self.base}/"], depth=0, max_pages=5, workers=1, delay=0.0, log=lambda *a: None)
+        self.assertEqual(result["pages"], [])
+        self.assertGreaterEqual(result["stats"]["private_blocked"], 1)
+        self.assertEqual(self.server.requests, [])  # never even contacted, robots.txt included
+        with self.assertRaises(crawler.FetchError) as ctx:
+            crawler.fetch_html(f"{self.base}/")
+        self.assertIn("private", ctx.exception.reason)
+
+    def test_redirect_guard_blocks_private_hops(self):
+        handler = crawler._GuardedRedirectHandler(allow_private=False)
+        with self.assertRaises(crawler.FetchError):
+            handler.redirect_request(None, None, 302, {}, {}, "http://127.0.0.1:9/internal")
+        with self.assertRaises(crawler.FetchError):
+            handler.redirect_request(None, None, 302, {}, {}, "file:///etc/passwd")
+        self.assertTrue(crawler.host_is_private("http://169.254.169.254/latest/meta-data/"))
+        self.assertTrue(crawler.host_is_private("http://[::1]/"))
+        self.assertFalse(crawler.host_is_private("https://example.com/"))
+
+    def test_bounded_decompression_and_retry_after(self):
+        raw = gzip.compress(b"x" * 2_000_000)
+        self.assertEqual(len(crawler._decode_body(raw, "gzip", 1000)), 1000)
+        self.assertEqual(crawler.parse_retry_after("30"), 30.0)
+        self.assertEqual(crawler.parse_retry_after("99999"), 60.0)  # capped
+        self.assertEqual(crawler.parse_retry_after("garbage"), 0.0)
+        self.route("/busy", "busy", {"Retry-After": "7"}, status=503)
+        with self.assertRaises(crawler.FetchError) as ctx:
+            crawler.fetch_html(f"{self.base}/busy", allow_private=True)
+        self.assertEqual(ctx.exception.status, 503)
+        self.assertEqual(ctx.exception.retry_after, 7.0)
+
+    def test_canonical_link_is_indexed_instead_of_landing_url(self):
+        landing = ("<html><head><title>Landing page</title>"
+                   "<link rel='canonical' href='/canonical-target'></head><body><main>"
+                   "<p>Landing page text about canonical URLs and search indexing engines in general terms.</p>"
+                   "</main></body></html>")
+        self.route("/", landing)
+        other = ("<html><head><title>Other page</title>"
+                 "<link rel='canonical' href='https://example.org/elsewhere'></head><body><main>"
+                 "<p>Other page text that points its canonical elsewhere on purpose for the test case.</p>"
+                 "</main></body></html>")
+        self.route("/other", other)
+        result = crawler.crawl([f"{self.base}/", f"{self.base}/other"], depth=0, max_pages=10, workers=1,
+                               delay=0.0, log=lambda *a: None, allow_private=True)
+        urls = [page["url"] for page in result["pages"]]
+        self.assertIn(f"{self.base}/canonical-target", urls)
+        self.assertNotIn(f"{self.base}/", urls)
+        self.assertIn(f"{self.base}/other", urls)  # cross-host canonical ignored
+        self.assertGreaterEqual(result["stats"]["canonicalized"], 1)
+        for page in result["pages"]:
+            self.assertNotIn("canonical", page)
+            self.assertNotIn("_seq", page)
+
+    def test_link_budget_prefers_clean_links_over_first_listed(self):
+        self.route("/", html_page("Root links", "Root page that links to a messy deep URL first and a clean one second.",
+                                  links=["/a/very/deep/path?ref=home&x=1", "/clean"]))
+        self.route("/clean", html_page("Clean page", "The clean shallow page that should win the single link budget slot here."))
+        self.route("/a/very/deep/path?ref=home&x=1", html_page("Deep page", "Deep messy page text that should not be reached within the link budget."))
+        result = crawler.crawl([f"{self.base}/"], depth=1, max_pages=10, workers=1, delay=0.0, max_links=1,
+                               log=lambda *a: None, allow_private=True)
+        titles = {page["title"] for page in result["pages"]}
+        self.assertIn("Clean page", titles)
+        self.assertNotIn("Deep page", titles)
 
 
 if __name__ == "__main__":

@@ -3,38 +3,71 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#f4f5f2" />
+  <meta name="theme-color" content="#f4f5f2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#121613" media="(prefers-color-scheme: dark)" />
   <title>Prism — Search and solve</title>
   <meta name="description" content="Search the web, get a short cited answer, and solve math with every step shown." />
-  <link rel="stylesheet" href="styles.css?v=14" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2048%2048%27%3E%3Cpath%20d%3D%27M3%2021%20L16.4%2023%27%20stroke%3D%27%252318221f%27%20stroke-width%3D%273.4%27%20stroke-linecap%3D%27round%27%20fill%3D%27none%27%2F%3E%3Cg%20stroke-linecap%3D%27round%27%20stroke-width%3D%273.4%27%20fill%3D%27none%27%3E%3Cpath%20d%3D%27M31.2%2023%20L45%209.5%27%20stroke%3D%27%25238b5cf6%27%2F%3E%3Cpath%20d%3D%27M31.2%2023%20L46%2015.5%27%20stroke%3D%27%25233b82f6%27%2F%3E%3Cpath%20d%3D%27M31.2%2023%20L46.5%2021.5%27%20stroke%3D%27%25235da244%27%2F%3E%3Cpath%20d%3D%27M31.2%2023%20L46%2027.5%27%20stroke%3D%27%2523e9a13b%27%2F%3E%3Cpath%20d%3D%27M31.2%2023%20L44%2034%27%20stroke%3D%27%2523e5484d%27%2F%3E%3C%2Fg%3E%3Cpolygon%20points%3D%2724%2C7%2038%2C38%2010%2C38%27%20fill%3D%27%252318221f%27%20fill-opacity%3D%27.08%27%20stroke%3D%27%252318221f%27%20stroke-width%3D%272.8%27%20stroke-linejoin%3D%27round%27%2F%3E%3C%2Fsvg%3E" />
+  <link rel="stylesheet" href="styles.css?v=15" />
 </head>
 <body>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+      <symbol id="prism-logo" viewBox="0 0 48 48">
+        <path d="M3 21 L16.4 23" stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none"/>
+        <g stroke-linecap="round" stroke-width="3" fill="none">
+          <path d="M31.2 23 L45 9.5" stroke="#8b5cf6"/>
+          <path d="M31.2 23 L46 15.5" stroke="#3b82f6"/>
+          <path d="M31.2 23 L46.5 21.5" stroke="#5da244"/>
+          <path d="M31.2 23 L46 27.5" stroke="#e9a13b"/>
+          <path d="M31.2 23 L44 34" stroke="#e5484d"/>
+        </g>
+        <polygon points="10,38 38,38 24,27.7" fill="currentColor" fill-opacity=".07"/>
+        <polygon points="24,7 10,38 24,27.7" fill="currentColor" fill-opacity=".16"/>
+        <polygon points="24,7 24,27.7 38,38" fill="currentColor" fill-opacity=".1"/>
+        <polygon points="24,7 38,38 10,38" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M24 7 L24 27.7 M10 38 L24 27.7 M38 38 L24 27.7" stroke="currentColor" stroke-opacity=".3" stroke-width="1.3" fill="none"/>
+        <circle cx="16.6" cy="23" r="2" fill="#fff" stroke="currentColor" stroke-width="1.2"/>
+        <circle cx="31.2" cy="23" r="2" fill="#fff" stroke="currentColor" stroke-width="1.2"/>
+      </symbol>
+    </svg>
   <div class="app-shell">
     <header class="topbar">
-      <a class="brand" href="#" aria-label="Prism home"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 21.4 19H2.6Z" fill="currentColor"/><path d="M0 12h7.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="m17 11.3 7-6.1" stroke="#e5484d"/><path d="m17.2 12 6.8.3" stroke="#7ca63a"/><path d="m17 12.7 7 6.1" stroke="#3b82f6"/></g></svg><span>prism<span class="brand-dot">.</span></span></a>
+      <a class="brand" href="#" aria-label="Prism home"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><use href="#prism-logo"/></svg><span>prism<span class="brand-dot">.</span></span></a>
+      <span class="topbar-status" id="engine-status" hidden><span class="status-dot" aria-hidden="true"></span><span id="engine-status-text">Index</span></span>
     </header>
 
     <main>
       <section class="intro" id="intro">
-        <div class="intro-mark" aria-hidden="true"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 21.4 19H2.6Z" fill="currentColor"/><path d="M0 12h7.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="m17 11.3 7-6.1" stroke="#e5484d"/><path d="m17.2 12 6.8.3" stroke="#7ca63a"/><path d="m17 12.7 7 6.1" stroke="#3b82f6"/></g></svg></div>
+        <div class="intro-mark" aria-hidden="true"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><use href="#prism-logo"/></svg></div>
         <h1 class="intro-name">prism<span class="intro-dot">.</span></h1>
         <p class="intro-tagline">Search beyond<br>the <em>surface.</em></p>
       </section>
 
       <section class="search-area" aria-label="Search">
-        <form id="search-form" class="search-box">
+        <form id="search-form" class="search-box" role="search">
           <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.4 4.4"/></svg>
-          <input id="query-input" type="search" placeholder="Ask a question or type a math expression…" autocomplete="off" aria-label="Search the web or enter a math expression" />
+          <input id="query-input" type="search" placeholder="Ask a question or type a math expression…" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Search the web or enter a math expression" />
+          <kbd class="search-kbd" id="search-kbd" aria-hidden="true">/</kbd>
           <button type="button" class="clear-button" id="clear-button" aria-label="Clear search">×</button>
           <button class="search-submit" type="submit" aria-label="Run search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
           <button type="button" class="prim-button" id="ask-prim-button" aria-label="Ask prim">prim</button>
         </form>
+        <p class="search-hints">Try <code>"machine learning"</code> <code>python -snake</code> <code>site:docs.python.org</code> <code>after:2024-01-01</code> — or type <code>2x + 3 = 7</code></p>
+        <div class="chips" id="example-chips" aria-label="Example searches"></div>
+        <div class="chips recents" id="recent-wrap" hidden>
+          <span class="chips-label">Recent</span>
+          <span id="recent-chips"></span>
+          <button type="button" class="chips-clear" id="recents-clear">Clear</button>
+        </div>
       </section>
 
       <section class="results" id="results" aria-live="polite" hidden>
         <div class="results-head">
-          <h2 id="results-title"></h2>
-          <span id="result-count" class="result-count"></span>
+          <h2 id="results-title" tabindex="-1"></h2>
+          <span class="results-head-right">
+            <span id="result-count" class="result-count"></span>
+            <button type="button" class="results-action" id="copy-link-button" hidden>Copy link</button>
+          </span>
         </div>
         <p class="search-suggestion" id="search-suggestion" hidden></p>
 
@@ -51,13 +84,14 @@
 
         <div class="source-head" id="source-head"><h3>Sources</h3><span id="source-total" class="source-total"></span></div>
         <div id="source-list" class="source-list"></div>
+        <div class="show-more-wrap"><button type="button" class="show-more" id="show-more-button" hidden>Show more results</button></div>
         <footer class="results-footer" id="results-footer">Answers are copied or condensed from sources. Check the links.</footer>
       </section>
     </main>
     <div class="toast" id="toast" role="status"></div>
   </div>
-  <script src="static-search.js?v=16"></script>
+  <script src="static-search.js?v=17"></script>
   <script src="prim-static.js?v=1"></script>
-  <script src="app.js?v=14"></script>
+  <script src="app.js?v=15"></script>
 </body>
 </html>

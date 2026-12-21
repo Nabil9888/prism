@@ -47,13 +47,6 @@
     };
   };
 
-  const queryTerms = text => {
-    const terms = [];
-    for (const token of String(text || '').toLowerCase().match(/[a-z0-9]+/g) || []) {
-      if (token.length > 1 && !STOP_WORDS.has(token) && !terms.includes(token)) terms.push(token);
-    }
-    return terms;
-  };
 
   /* ---------- Prism Index: our own index, Porter stemmer and query engine ---------- */
 
@@ -329,6 +322,8 @@
     }
     const rest = raw.replace(/"[^"]*"/g, ' ');
     const sites = [];
+    const after = [];
+    const before = [];
     const tokens = [];
     const pairs = [];
     for (const piece of rest.split(/\s+/)) {
@@ -337,6 +332,14 @@
       if (low.startsWith('site:') && low.length > 5) {
         const site = low.slice(5).replace(/^[.,/]+|[.,/]+$/g, '').replace(/^www\./, '');
         if (site && !sites.includes(site)) sites.push(site);
+        continue;
+      }
+      if (low.startsWith('after:') || low.startsWith('before:')) {
+        const value = low.slice(low.indexOf(':') + 1).replace(/^[.,/]+|[.,/]+$/g, '');
+        if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          const target = low.startsWith('after:') ? after : before;
+          if (!target.includes(value)) target.push(value);
+        }
         continue;
       }
       let cleaned = piece.replace(/^[()[\]{},]+|[()[\]{},]+$/g, '');
@@ -366,28 +369,42 @@
     const cleanGroups = groups.filter(group => group.length);
     const terms = [];
     for (const group of cleanGroups) for (const token of group) if (!terms.includes(token)) terms.push(token);
-    return {query: raw, phrases, sites, groups: cleanGroups, terms, negated, pairs};
+    return {query: raw, phrases, sites, after, before, groups: cleanGroups, terms, negated, pairs};
   }
 
+  const prismStemSet = text => new Set(prismWords(text).map(porterStem));
+
   function prismMakeSnippet(doc, parsed) {
-    const terms = parsed.terms.concat(prismWords(parsed.phrases.join(' ')).filter(word => !STOP_WORDS.has(word)).map(porterStem));
+    const terms = new Set(parsed.terms.concat(prismTokenize(parsed.phrases.join(' '))));
     const text = ((doc.description || '') + ' ' + (doc.text || '')).replace(/\s+/g, ' ').trim();
     if (!text) return '';
     const sentences = text.split(/(?<=[.!?])\s+/).map(item => item.trim()).filter(item => item.length >= 25);
     let best = '';
     let bestScore = -1;
     for (let index = 0; index < sentences.length && index < 12; index++) {
-      const lower = sentences[index].toLowerCase();
-      const overlap = terms.filter(term => lower.includes(term)).length;
+      const overlap = [...prismStemSet(sentences[index])].filter(term => terms.has(term)).length;
       const score = overlap - index * 0.05;
       if (score > bestScore) { best = sentences[index]; bestScore = score; }
     }
     if (!best || bestScore <= 0) best = text.slice(0, 240);
     let snippet = best;
     if (snippet.length > 260) {
-      const cut = snippet.slice(0, 255);
-      const space = cut.lastIndexOf(' ');
-      snippet = cut.slice(0, space > 120 ? space : 255).replace(/[ ,;:]+$/, '') + '…';
+      const lower = snippet.toLowerCase();
+      let anchor = -1;
+      for (const match of lower.matchAll(/[a-z0-9]+(?:\+\+|#)?/g)) {
+        if (terms.has(porterStem(match[0]))) { anchor = match.index; break; }
+      }
+      if (anchor > 140) {
+        let start = lower.lastIndexOf(' ', Math.max(0, anchor - 110));
+        start = start >= 0 ? start + 1 : Math.max(0, anchor - 110);
+        const cut = snippet.slice(start, start + 255);
+        const space = cut.lastIndexOf(' ');
+        snippet = (start > 0 ? '…' : '') + cut.slice(0, space > 120 ? space : cut.length).replace(/[ ,;:]+$/, '') + '…';
+      } else {
+        const cut = snippet.slice(0, 255);
+        const space = cut.lastIndexOf(' ');
+        snippet = cut.slice(0, space > 120 ? space : 255).replace(/[ ,;:]+$/, '') + '…';
+      }
     }
     return snippet;
   }
@@ -418,6 +435,19 @@
       docs.forEach((doc, id) => {
         const domain = String(doc.domain || '').toLowerCase().replace(/^www\./, '');
         if (parsed.sites.some(site => domain === site || domain.endsWith('.' + site))) siteIds.add(id);
+      });
+    }
+    let dateIds = null;
+    if ((parsed.after || []).length || (parsed.before || []).length) {
+      dateIds = new Set();
+      const afterMin = (parsed.after || []).length ? [...parsed.after].sort().pop() : '';
+      const beforeMax = (parsed.before || []).length ? [...parsed.before].sort()[0] : '';
+      docs.forEach((doc, id) => {
+        const when = String(doc.published || doc.fetched_at || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(when)) return;
+        if (afterMin && when < afterMin) return;
+        if (beforeMax && when > beforeMax) return;
+        dateIds.add(id);
       });
     }
     const excluded = new Set();
@@ -459,6 +489,7 @@
     const passesFilters = docId => {
       if (excluded.has(docId)) return false;
       if (siteIds && !siteIds.has(docId)) return false;
+      if (dateIds && !dateIds.has(docId)) return false;
       if (phraseLower.length) {
         const text = haystack(docId);
         if (!phraseLower.every(phrase => text.includes(phrase))) return false;
@@ -487,14 +518,20 @@
           if (titleLower.includes(phrase)) score += 3.0;
           else if (haystack(docId).includes(phrase)) score += 1.0;
         }
+        const titleStems = prismWords(titleLower).map(porterStem);
+        const titleStemSet = new Set(titleStems);
+        const stemmedTitle = titleStems.join(' ');
+        const headingStemSet = doc.headings ? prismStemSet(doc.headings) : new Set();
         for (const term of parsed.terms) {
-          if (titleLower.includes(term)) {
+          if (titleStemSet.has(term)) {
             score += 1.5;
-            if (titleLower.startsWith(term + ' (') || titleLower === term) score += 1.0;
+            if (stemmedTitle === term || stemmedTitle.startsWith(term + ' ')) score += 1.0;
           }
+          if (headingStemSet.has(term)) score += 0.8;
         }
         const descriptionLower = String(doc.description || '').toLowerCase();
-        for (const term of parsed.terms) {
+        const rawTerms = (parsed.pairs && parsed.pairs.length ? parsed.pairs.map(pair => String(pair[0]).toLowerCase()) : parsed.terms);
+        for (const term of rawTerms) {
           if (new RegExp('^(?:the )?' + escapeRegExp(term) + ' (?:is|are|was|were|refers to)\\b').test(descriptionLower)) {
             score += 1.2;
             break;
@@ -533,6 +570,9 @@
       if (word) wordsOut.push(word);
     }
     if (parsed.phrases.length) wordsOut.push(parsed.phrases.map(phrase => '"' + phrase + '"').join(' '));
+    for (const site of parsed.sites || []) wordsOut.push('site:' + site);
+    for (const value of parsed.after || []) wordsOut.push('after:' + value);
+    for (const value of parsed.before || []) wordsOut.push('before:' + value);
     const suggestion = wordsOut.join(' ').trim();
     if (!suggestion || suggestion.toLowerCase() === parsed.query.toLowerCase()) return null;
     return suggestion;
@@ -540,7 +580,9 @@
 
   async function prismFallback(query, limit) {
     const index = await loadPrismIndex();
+    const started = (typeof performance !== 'undefined' ? performance.now() : Date.now());
     const docs = searchPrismIndex(index, query, limit);
+    const tookMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started) * 10) / 10;
     let answer = null;
     if (docs.length) {
       const base = extractiveAnswer(docs.slice(0, 5), query);
@@ -553,7 +595,7 @@
         };
       }
     }
-    return {docs, answer, suggestion: prismSuggest(index, query), called: true};
+    return {docs, answer, suggestion: prismSuggest(index, query), called: true, took_ms: tookMs};
   }
 
   async function weatherFallback(query) {
@@ -598,22 +640,28 @@
 
   function extractiveAnswer(docs, query) {
     if (!docs.length) return null;
-    const terms = queryTerms(query);
+    const terms = prismTokenize(query);
+    const termSet = new Set(terms);
     const picks = [];
     for (const doc of docs.slice(0, 5)) {
-      const description = doc.description || '';
-      if (description.length < 35) continue;
-      const sentences = description.split(/(?<=[.!?])\s+/).map(item => item.trim()).filter(item => item.length >= 30);
       let best = null;
       let bestScore = 0;
-      for (const sentence of sentences) {
-        const lower = sentence.toLowerCase();
-        const overlap = terms.length ? terms.filter(term => lower.includes(term)).length : 0;
-        if (terms.length && !overlap) continue;
-        let score = (overlap / Math.max(terms.length, 1)) + (terms.length && lower.includes(terms.join(' ')) ? 0.35 : 0);
-        if (/\b(is|are|was|were|refers to|means|defined as|offers|allows|describes|process by which|consists of)\b/.test(lower)) score += 0.45;
-        if (/^(learn|in this article|read more|discover|explore|find)\b/.test(lower)) score -= 0.45;
-        if (score > bestScore) { best = sentence; bestScore = score; }
+      // Description sentences first; body sentences are a fallback (penalised).
+      for (const [sourceText, penalty] of [[doc.description || '', 0], [doc.text || '', 0.1]]) {
+        if (sourceText.length < 35) continue;
+        const sentences = sourceText.split(/(?<=[.!?])\s+/).map(item => item.trim()).filter(item => item.length >= 30);
+        for (const sentence of sentences) {
+          const lower = sentence.toLowerCase();
+          const stems = prismWords(sentence).map(porterStem);
+          const overlap = terms.length ? stems.filter(stem => termSet.has(stem)).length : 0;
+          const distinct = terms.length ? new Set(stems.filter(stem => termSet.has(stem))).size : 0;
+          if (terms.length && !distinct) continue;
+          let score = (distinct / Math.max(terms.length, 1)) + (terms.length && lower.includes(terms.join(' ')) ? 0.35 : 0) - penalty;
+          if (stems.length && (termSet.has(stems[0]) || (stems[0] === 'the' && stems.length > 1 && termSet.has(stems[1])))) score += 0.3;
+          if (/\b(is|are|was|were|refers to|means|defined as|offers|allows|describes|process by which|consists of)\b/.test(lower)) score += 0.45;
+          if (/^(learn|in this article|read more|discover|explore|find)\b/.test(lower)) score -= 0.45;
+          if (score > bestScore) { best = sentence; bestScore = score; }
+        }
       }
       if (best && bestScore > 0) picks.push({score: bestScore, sentence: best, doc});
     }
@@ -1349,7 +1397,7 @@
 
   async function prismStaticSearch(rawQuery, rawLimit = 20) {
     const query = String(rawQuery || '').trim();
-    const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 20, 30));
+    const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 20, 100));
     if (!query) {
       return {query, total: 0, results: [], answer: null, answer_source: null, providers: [], errors: []};
     }
@@ -1413,7 +1461,7 @@
     return {
       query, total: results.length, results, answer, answer_source: answerSource,
       suggestion: weather.answer ? null : (prism.suggestion || null),
-      providers: [], errors
+      providers: [], errors, took_ms: weather.answer ? 0 : (prism.took_ms || 0)
     };
   }
 

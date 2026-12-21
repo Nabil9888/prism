@@ -21,9 +21,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import gzip
+import functools
 import hashlib
 import heapq
+import ipaddress
 import json
 import re
 import socket
@@ -37,16 +38,21 @@ import xml.etree.ElementTree as ET
 import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import page_parser
 
 ROOT = Path(__file__).resolve().parent
-USER_AGENT = "PrismCrawler/2.0 (+https://github.com/Nabil9888/search-engine)"
+USER_AGENT = "PrismCrawler/2.1 (+https://github.com/Nabil9888/search-engine)"
 UA_TOKEN = "PrismCrawler"
 TIMEOUT = 15.0
 MAX_BYTES = 1_500_000
 MAX_SITEMAPS = 10
+MAX_RETRY_AFTER = 60.0
+ROBOTS_TTL_SECONDS = 3600.0
+# Host names that must never be contacted, whatever DNS says.
+METADATA_HOSTS = {"metadata.google.internal", "metadata", "instance-data"}
 HTML_TYPES = {"text/html", "application/xhtml+xml"}
 UTILITY_PATH = re.compile(r"/(?:bugs|copyright|changelog|contents|genindex|glossary|search|sitemap)(?:\.html?)?/?$", re.I)
 META_CHARSET = re.compile(rb"""<meta[^>]+charset=["']?\s*([a-zA-Z0-9_-]+)""", re.I)
@@ -59,10 +65,98 @@ SIMHASH_BANDS = SIMHASH_BITS // SIMHASH_BAND_BITS
 class FetchError(Exception):
     """A failed fetch with a short reason and optional HTTP status."""
 
-    def __init__(self, reason: str, status: int | None = None) -> None:
+    def __init__(self, reason: str, status: int | None = None, retry_after: float = 0.0) -> None:
         super().__init__(reason)
         self.reason = reason
         self.status = status
+        self.retry_after = max(0.0, retry_after)
+
+
+def parse_retry_after(value: str | None) -> float:
+    """Parse a Retry-After header (delta-seconds or HTTP date), capped."""
+    if not value:
+        return 0.0
+    text = value.strip()
+    if text.isdigit():
+        return min(float(text), MAX_RETRY_AFTER)
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return 0.0
+    if when is None:
+        return 0.0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return min(max(0.0, seconds), MAX_RETRY_AFTER)
+
+
+def _ip_is_blocked(ip_text: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_text)
+    except ValueError:
+        return False
+    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+            or ip.is_multicast or ip.is_unspecified)
+
+
+@functools.lru_cache(maxsize=4096)
+def _host_resolves_private(hostname: str, port: int) -> bool:
+    try:
+      infos = socket.getaddrinfo(hostname, port, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError, OSError):
+        return False  # The fetch itself will report the DNS failure.
+    ips = {info[4][0] for info in infos if info[4]}
+    return any(_ip_is_blocked(ip) for ip in ips)
+
+
+def host_is_private(url: str) -> bool:
+    """True for loopback/private/link-local targets and metadata hosts.
+
+    Guards against SSRF through followed links and redirects, and against
+    DNS names that resolve into the local network. Resolution is cached;
+    a determined attacker can still rebind between check and connect, so
+    this is a filter, not a sandbox.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        hostname = (parts.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not hostname or hostname in METADATA_HOSTS:
+        return bool(hostname)
+    try:
+        ipaddress.ip_address(hostname)
+        return _ip_is_blocked(hostname)
+    except ValueError:
+        pass
+    try:
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError:
+        port = 443
+    return _host_resolves_private(hostname, port)
+
+
+class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject redirects off-scheme or into private address space."""
+
+    max_redirections = 10
+
+    def __init__(self, allow_private: bool = False) -> None:
+        super().__init__()
+        self.allow_private = allow_private
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+            raise FetchError(f"refusing redirect to {newurl[:80]!r}", status=code)
+        if not self.allow_private and host_is_private(newurl):
+            raise FetchError("redirect to a private address blocked", status=code)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _opener(allow_private: bool) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_GuardedRedirectHandler(allow_private))
 
 
 @dataclass
@@ -83,15 +177,16 @@ class RobotsCache:
 
     def __init__(self, user_agent: str = UA_TOKEN) -> None:
         self.user_agent = user_agent
-        self._parsers: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        self._parsers: dict[str, tuple[float, urllib.robotparser.RobotFileParser | None]] = {}
         self._lock = threading.Lock()
 
     def _parser(self, url: str):
         parts = urllib.parse.urlsplit(url)
         host = (parts.hostname or "").lower()
         with self._lock:
-            if host in self._parsers:
-                return self._parsers[host]
+            cached = self._parsers.get(host)
+            if cached and time.monotonic() - cached[0] < ROBOTS_TTL_SECONDS:
+                return cached[1]
         robots_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/robots.txt", "", ""))
         parser: urllib.robotparser.RobotFileParser | None
         try:
@@ -111,7 +206,7 @@ class RobotsCache:
         except Exception:
             parser = None
         with self._lock:
-            self._parsers[host] = parser
+            self._parsers[host] = (time.monotonic(), parser)
         return parser
 
     def can_fetch(self, url: str) -> bool:
@@ -268,27 +363,55 @@ class NearDuplicateFilter:
 
 
 def _decode_body(raw: bytes, encoding: str, max_bytes: int) -> bytes:
+    """Decompress with a hard output cap (a gzip bomb must not exhaust memory)."""
     encoding = (encoding or "").lower().strip()
     data = raw
-    if "gzip" in encoding:
+    if "gzip" in encoding or raw[:2] == b"\x1f\x8b":
         try:
-            data = gzip.decompress(raw)
+            data = zlib.decompressobj(wbits=31).decompress(raw, max_bytes)
         except Exception:
             data = raw
     elif "deflate" in encoding:
-        try:
-            data = zlib.decompress(raw)
-        except zlib.error:
+        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
-                data = zlib.decompress(raw, -zlib.MAX_WBITS)
+                data = zlib.decompressobj(wbits=wbits).decompress(raw, max_bytes)
+                break
             except zlib.error:
                 data = raw
     return data[:max_bytes]
 
 
+def _decode_text(raw: bytes, charset: str | None) -> str:
+    """Decode using BOM first, then the declared charset, then UTF-8."""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", "replace")
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw.decode("utf-8-sig", "replace")
+    if charset:
+        try:
+            return raw.decode(charset, "replace")
+        except LookupError:
+            pass
+    return raw.decode("utf-8", "replace")
+
+
 def fetch_html(url: str, etag: str | None = None, last_modified: str | None = None,
-               timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES) -> FetchResult:
-    """Download one HTML page. Raises FetchError with a short reason on failure."""
+               timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES,
+               allow_private: bool = False) -> FetchResult:
+    """Download one HTML page. Raises FetchError with a short reason on failure.
+
+    Private/loopback targets are refused unless allow_private is set;
+    redirects into private space are refused either way through the opener.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        hostname = parts.hostname
+    except ValueError as exc:
+        raise FetchError(f"invalid URL: {str(exc)[:80]}") from exc
+    if parts.scheme.lower() not in {"http", "https"} or not hostname:
+        raise FetchError(f"refusing non-HTTP URL: {url[:80]!r}")
+    if not allow_private and host_is_private(url):
+        raise FetchError("private address blocked")
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
@@ -302,13 +425,16 @@ def fetch_html(url: str, etag: str | None = None, last_modified: str | None = No
     request = urllib.request.Request(url, headers=headers)
     wire_limit = max_bytes * 4 + 4096
     try:
-        response = urllib.request.urlopen(request, timeout=timeout)
+        response = _opener(allow_private).open(request, timeout=timeout)
+    except FetchError:
+        raise
     except urllib.error.HTTPError as exc:
         if exc.code == 304:
             return FetchResult(final_url=url, status=304, not_modified=True,
                                etag=exc.headers.get("ETag") or (etag or ""),
                                last_modified=exc.headers.get("Last-Modified") or (last_modified or ""))
-        raise FetchError(f"HTTP {exc.code} {exc.reason}", status=exc.code) from exc
+        retry_after = parse_retry_after(exc.headers.get("Retry-After")) if exc.code in (429, 503) else 0.0
+        raise FetchError(f"HTTP {exc.code} {exc.reason}", status=exc.code, retry_after=retry_after) from exc
     except (TimeoutError, socket.timeout) as exc:
         raise FetchError("timeout") from exc
     except urllib.error.URLError as exc:
@@ -334,71 +460,92 @@ def fetch_html(url: str, etag: str | None = None, last_modified: str | None = No
         if not charset:
             sniff = META_CHARSET.search(raw[:4096])
             charset = sniff.group(1).decode("ascii", "replace") if sniff else "utf-8"
-        try:
-            text = raw.decode(charset, "replace")
-        except LookupError:
-            text = raw.decode("utf-8", "replace")
+        text = _decode_text(raw, charset)
     return FetchResult(text=text, final_url=final_url, status=getattr(response, "status", 200),
                        content_type=content_type, bytes_read=len(raw), etag=etag_value,
                        last_modified=modified_value, x_robots=x_robots)
 
 
-def parse_sitemap(xml_text: str, limit: int = 500) -> tuple[list[str], list[str]]:
-    """Parse a sitemap or sitemap index. Returns (page URLs, child sitemap URLs)."""
+def parse_sitemap(xml_text, limit: int = 500) -> tuple[list[str], list[str]]:
+    """Parse a sitemap or sitemap index. Returns (page URLs, child sitemap URLs).
+
+    Streams with iterparse (clearing elements as it goes) so large sitemaps
+    do not need a full DOM. Entries completed before a parse error are kept.
+    """
     urls: list[str] = []
     children: list[str] = []
-    text = xml_text.strip()
-    if not text:
-        return urls, children
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError:
+    seen_urls: set[str] = set()
+    seen_children: set[str] = set()
+    data = xml_text if isinstance(xml_text, bytes) else (xml_text or "").strip().encode("utf-8", "replace")
+    if not data:
         return urls, children
 
     def local(tag: str) -> str:
         return tag.rsplit("}", 1)[-1].lower()
 
-    def locs(node) -> list[str]:
-        return [child.text.strip() for child in node if local(child.tag) == "loc" and child.text and child.text.strip()]
-
-    for entry in root:
-        kind = local(entry.tag)
-        if kind == "url":
-            for loc in locs(entry):
-                url = page_parser.canonicalize_url(loc)
-                if url and url not in urls:
-                    urls.append(url)
-                break
-        elif kind == "sitemap":
-            for loc in locs(entry):
-                if loc not in children:
-                    children.append(loc)
-                break
-        if len(urls) >= limit:
-            break
+    import io
+    stack: list[str] = []
+    current_kind = ""
+    current_loc = ""
+    try:
+        for event, elem in ET.iterparse(io.BytesIO(data), events=("start", "end")):
+            name = local(elem.tag)
+            if event == "start":
+                stack.append(name)
+                if name in {"url", "sitemap"} and len(stack) <= 2:
+                    current_kind, current_loc = name, ""
+                continue
+            if name == "loc" and not current_loc and elem.text and elem.text.strip():
+                current_loc = elem.text.strip()
+            elif name in {"url", "sitemap"} and stack and stack[-1] == name:
+                if current_loc and name == current_kind:
+                    if name == "url":
+                        url = page_parser.canonicalize_url(current_loc)
+                        if url and url not in seen_urls:
+                            seen_urls.add(url)
+                            urls.append(url)
+                    elif current_loc not in seen_children and len(children) < 100:
+                        seen_children.add(current_loc)
+                        children.append(current_loc)
+                current_kind = current_loc = ""
+                if len(urls) >= limit:
+                    elem.clear()
+                    break
+            stack.pop()
+            elem.clear()
+    except ET.ParseError:
+        pass
     return urls[:limit], children[:100]
 
 
-def fetch_sitemap(url: str, timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES) -> str:
+def fetch_sitemap(url: str, timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES,
+                  allow_private: bool = False) -> str:
     """Fetch a sitemap, including .gz files, and return its XML text."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        hostname = parts.hostname
+    except ValueError as exc:
+        raise FetchError(f"invalid sitemap URL: {str(exc)[:80]}") from exc
+    if parts.scheme.lower() not in {"http", "https"} or not hostname:
+        raise FetchError(f"refusing non-HTTP sitemap URL: {url[:80]!r}")
+    if not allow_private and host_is_private(url):
+        raise FetchError("private address blocked")
     request = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT,
         "Accept": "application/xml,text/xml,*/*;q=0.5",
         "Accept-Encoding": "gzip, deflate",
     })
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with _opener(allow_private).open(request, timeout=timeout) as response:
         raw = response.read(max_bytes + 1)
         raw = _decode_body(raw, response.headers.get("Content-Encoding", ""), max_bytes + 1)
-    if raw[:2] == b"\x1f\x8b" or url.lower().endswith(".gz"):
-        try:
-            raw = gzip.decompress(raw)
-        except Exception:
-            pass
+    if raw[:2] == b"\x1f\x8b":
+        raw = _decode_body(raw, "gzip", max_bytes)
     return raw[:max_bytes].decode("utf-8", "replace")
 
 
 def discover_sitemaps(robots: RobotsCache, seeds: list[str], explicit: list[str] | None = None,
-                      max_sitemaps: int = MAX_SITEMAPS, max_urls: int = 500, log=print) -> list[str]:
+                      max_sitemaps: int = MAX_SITEMAPS, max_urls: int = 500, log=print,
+                      allow_private: bool = False) -> list[str]:
     """Collect page URLs from sitemap indexes and sitemaps, with limits."""
     queue: list[str] = []
     seen_sitemaps: set[str] = set()
@@ -421,20 +568,25 @@ def discover_sitemaps(robots: RobotsCache, seeds: list[str], explicit: list[str]
                 seen_sitemaps.add(sitemap)
                 queue.append(sitemap)
     urls: list[str] = []
+    seen_urls: set[str] = set()
     fetched = 0
     while queue and fetched < max_sitemaps and len(urls) < max_urls:
         sitemap_url = queue.pop(0)
         if fetched >= max_sitemaps:
             break
+        if not allow_private and host_is_private(sitemap_url):
+            log(f"  sitemap skipped (private address): {sitemap_url}")
+            continue
         fetched += 1
         try:
-            xml_text = fetch_sitemap(sitemap_url)
+            xml_text = fetch_sitemap(sitemap_url, allow_private=allow_private)
         except Exception as exc:
-            log(f"  sitemap failed: {sitemap_url} ({exc.__class__.__name__})")
+            log(f"  sitemap failed: {sitemap_url} ({getattr(exc, 'reason', exc.__class__.__name__)})")
             continue
         page_urls, children = parse_sitemap(xml_text, limit=max_urls - len(urls))
         for url in page_urls:
-            if url not in urls:
+            if url not in seen_urls:
+                seen_urls.add(url)
                 urls.append(url)
         for child in children:
             if child not in seen_sitemaps and len(queue) < max_sitemaps:
@@ -488,7 +640,9 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
           page_timeout: float = 15.0, log=print, previous: list[dict] | None = None,
           recrawl_after_hours: float = 0.0, sitemaps: bool = False,
           max_sitemap_urls: int = 500, time_limit: float = 0.0,
-          deny: re.Pattern | None = None) -> dict:
+          deny: re.Pattern | None = None, allow_private: bool = False) -> dict:
+    """Crawl from seeds. Private/loopback targets are refused unless
+    allow_private is set (needed to crawl a local test server)."""
     frontier = URLFrontier(max_pages=max_pages)
     robots = RobotsCache()
     throttler = HostThrottler(delay)
@@ -504,14 +658,23 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
         "crawled": 0, "failed": 0, "redirects": 0, "queued": 0, "not_modified": 0,
         "reused": 0, "robots_blocked": 0, "duplicates": 0, "noindex": 0, "bytes": 0,
         "sitemap_urls": 0, "sitemap_queued": 0, "status_codes": {}, "hosts": {},
+        "private_blocked": 0, "canonicalized": 0, "retries": 0,
     }
+    seq_lock = threading.Lock()
+    seq_counter = [0]
+
+    def next_seq() -> int:
+        with seq_lock:
+            seq_counter[0] += 1
+            return seq_counter[0]
     stop_flag = {"hit": False}
 
     for seed in seeds:
         frontier.push(seed, 0, 0)
 
     if sitemaps:
-        sitemap_urls = discover_sitemaps(robots, seeds, max_urls=max_sitemap_urls, log=log)
+        sitemap_urls = discover_sitemaps(robots, seeds, max_urls=max_sitemap_urls, log=log,
+                                         allow_private=allow_private)
         added = 0
         for url in sitemap_urls:
             if deny and deny.search(url):
@@ -536,10 +699,10 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
         if level >= depth:
             return
         host_name = (urllib.parse.urlsplit(base_url).hostname or "").lower()
-        chosen = 0
-        for link in doc.get("links") or []:
-            if chosen >= max_links:
-                break
+        # Rank every candidate first, then spend the per-page link budget on
+        # the cleanest, shallowest links instead of the first ones listed.
+        candidates: list[tuple[int, int, str]] = []
+        for position, link in enumerate(doc.get("links") or []):
             if deny and deny.search(link):
                 continue
             parts = urllib.parse.urlsplit(link)
@@ -547,21 +710,37 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
                 continue
             if same_host and (parts.hostname or "").lower() != host_name:
                 continue
-            if frontier.push(link, level + 1, link_priority(link)):
+            if not allow_private and host_is_private(link):
+                continue
+            candidates.append((link_priority(link), position, link))
+        candidates.sort()
+        chosen = 0
+        for _priority, _position, link in candidates:
+            if chosen >= max_links:
+                break
+            if frontier.push(link, level + 1, _priority):
                 chosen += 1
 
     def store_page(doc: dict, url: str, log_progress: bool = True) -> None:
+        doc.setdefault("_seq", next_seq())
         with results_lock:
             pages.append(doc)
             stats["crawled"] = len(pages)
             if log_progress and len(pages) % 25 == 0:
                 log(f"  crawled {len(pages)} pages (queue {frontier.queued})")
 
-    def process(level: int, url: str) -> None:
+    def process(level: int, url: str, seq: int = 0) -> None:
         with results_lock:
             if url in processed:
                 return
         host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        # Before robots.txt: never even contact a private/loopback target.
+        if not allow_private and host_is_private(url):
+            with results_lock:
+                stats["private_blocked"] += 1
+                failures.append({"url": url, "reason": "private address blocked"})
+                processed.add(url)
+            return
         if not robots.can_fetch(url):
             with results_lock:
                 stats["robots_blocked"] += 1
@@ -575,6 +754,7 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
         prior = prev_by_url.get(url)
         if prior and _is_fresh(prior, recrawl_after_hours):
             reused = dict(prior)
+            reused["_seq"] = seq
             store_page(reused, url)
             with results_lock:
                 stats["reused"] += 1
@@ -589,16 +769,22 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
             try:
                 result = fetch_html(url, etag=(prior or {}).get("etag"),
                                     last_modified=(prior or {}).get("last_modified"),
-                                    timeout=page_timeout)
+                                    timeout=page_timeout, allow_private=allow_private)
                 last_error = None
                 break
             except FetchError as exc:
                 last_error = exc
                 if exc.status in (429, 503) and attempt < 2:
-                    throttler.penalize(host, 5.0 * (attempt + 1))
+                    # Honor Retry-After when the server sends one.
+                    wait_s = max(5.0 * (attempt + 1), exc.retry_after)
+                    throttler.penalize(host, wait_s)
+                    with results_lock:
+                        stats["retries"] += 1
                     continue
                 if exc.reason == "timeout" and attempt < 2:
                     throttler.penalize(host, 1.0)
+                    with results_lock:
+                        stats["retries"] += 1
                     continue
                 break
         if last_error is not None or result is None:
@@ -613,6 +799,7 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
         if result.not_modified:
             if prior:
                 doc = dict(prior)
+                doc["_seq"] = seq
                 doc["fetched_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 if result.etag:
                     doc["etag"] = result.etag
@@ -643,6 +830,17 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
                 failures.append({"url": url, "reason": "no readable text"})
             return
 
+        # Trust a same-host <link rel="canonical"> over the fetched URL.
+        canonical = doc.pop("canonical", "") or ""
+        if canonical and canonical != final_url:
+            canon_host = (urllib.parse.urlsplit(canonical).hostname or "").lower()
+            if canon_host == (urllib.parse.urlsplit(final_url).hostname or "").lower():
+                final_url = canonical
+                doc["url"] = canonical
+                doc["domain"] = canon_host.removeprefix("www.")
+                with results_lock:
+                    stats["canonicalized"] += 1
+
         with results_lock:
             stats["bytes"] += result.bytes_read
             host_key = doc.get("domain") or host
@@ -652,15 +850,10 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
         noindex = "noindex" in robots_tags or "none" in robots_tags
         nofollow = "nofollow" in robots_tags or "none" in robots_tags
 
-        content = (doc.get("description") or "") + " " + (doc.get("text") or "")
-        if not deduper.add(content, final_url):
-            with results_lock:
-                processed.add(url)
-                processed.add(final_url)
-                stats["duplicates"] += 1
-                failures.append({"url": url, "reason": "near duplicate"})
-            return
-
+        # Near-duplicate filtering happens after the crawl (below), ordered
+        # by discovery sequence, so the winner never depends on which
+        # worker thread happened to finish first.
+        doc["_seq"] = seq
         doc["etag"] = result.etag
         doc["last_modified"] = result.last_modified
         doc.pop("robots", None)
@@ -687,7 +880,7 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
                 return
             level, url = item
             try:
-                process(level, url)
+                process(level, url, seq=next_seq())
             except Exception as exc:
                 with results_lock:
                     processed.add(url)
@@ -709,8 +902,27 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, workers: int =
         known = {page["url"] for page in pages}
         for old in previous_pages:
             if old["url"] not in processed and old["url"] not in known:
-                pages.append(old)
+                kept = dict(old)
+                kept["_seq"] = next_seq()
+                pages.append(kept)
                 known.add(old["url"])
+
+    # Deterministic near-duplicate filtering: pages are considered in
+    # discovery order, so the same crawl always keeps the same winners
+    # regardless of worker-thread scheduling.
+    pages.sort(key=lambda page: page.get("_seq", 0))
+    deduped: list[dict] = []
+    for page in pages:
+        content = (page.get("description") or "") + " " + (page.get("text") or "")
+        if deduper.add(content, page.get("url", "")):
+            deduped.append(page)
+        else:
+            stats["duplicates"] += 1
+            failures.append({"url": page.get("url", ""), "reason": "near duplicate"})
+    pages = deduped
+    for page in pages:
+        page.pop("_seq", None)
+        page.pop("canonical", None)
     for failure in failures:
         if "status" not in failure:
             failure["status"] = None
@@ -751,6 +963,8 @@ def main() -> int:
     ap.add_argument("--recrawl-after", type=float, default=24.0,
                     help="With --incremental, reuse pages fetched less than this many hours ago.")
     ap.add_argument("--deny", default="", help="Regex of URLs to skip.")
+    ap.add_argument("--allow-private", action="store_true",
+                    help="Allow crawling private/loopback addresses (e.g. a local test server). Default: blocked.")
     args = ap.parse_args()
 
     seeds = read_seeds(Path(args.seeds))
@@ -774,12 +988,13 @@ def main() -> int:
                    page_timeout=args.timeout, previous=previous,
                    recrawl_after_hours=max(0.0, args.recrawl_after), sitemaps=args.sitemaps,
                    max_sitemap_urls=max(0, args.max_sitemap_urls), time_limit=max(0.0, args.time_limit),
-                   deny=deny)
+                   deny=deny, allow_private=args.allow_private)
     out.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     stats = result["stats"]
     print(f"Crawled {stats['crawled']} pages, {stats['failed']} failed, {stats['redirects']} redirects, "
           f"{stats['not_modified']} not modified, {stats['reused']} reused, {stats['duplicates']} near duplicates, "
-          f"{stats['robots_blocked']} blocked → {out} ({out.stat().st_size / 1024:.0f} KB, {stats['elapsed_seconds']}s)")
+          f"{stats['robots_blocked']} robots-blocked, {stats.get('private_blocked', 0)} private-blocked, "
+          f"{stats.get('canonicalized', 0)} canonicalized → {out} ({out.stat().st_size / 1024:.0f} KB, {stats['elapsed_seconds']}s)")
     if stats["status_codes"]:
         print("  status codes: " + ", ".join(f"{code}: {count}" for code, count in sorted(stats["status_codes"].items())))
     for failure in result["failures"][:10]:

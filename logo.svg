@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Prism logo">
+  <title>Prism — white light refracting through a prism into a spectrum</title>
+  <path d="M3 21 L16.4 23" stroke="#18221f" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <g stroke-linecap="round" stroke-width="3" fill="none">
+    <path d="M31.2 23 L45 9.5" stroke="#8b5cf6"/>
+    <path d="M31.2 23 L46 15.5" stroke="#3b82f6"/>
+    <path d="M31.2 23 L46.5 21.5" stroke="#5da244"/>
+    <path d="M31.2 23 L46 27.5" stroke="#e9a13b"/>
+    <path d="M31.2 23 L44 34" stroke="#e5484d"/>
+  </g>
+  <polygon points="10,38 38,38 24,27.7" fill="#18221f" fill-opacity=".07"/>
+  <polygon points="24,7 10,38 24,27.7" fill="#18221f" fill-opacity=".16"/>
+  <polygon points="24,7 24,27.7 38,38" fill="#18221f" fill-opacity=".1"/>
+  <polygon points="24,7 38,38 10,38" fill="none" stroke="#18221f" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M24 7 L24 27.7 M10 38 L24 27.7 M38 38 L24 27.7" stroke="#18221f" stroke-opacity=".3" stroke-width="1.3" fill="none"/>
+  <circle cx="16.6" cy="23" r="2" fill="#fff" stroke="#18221f" stroke-width="1.2"/>
+  <circle cx="31.2" cy="23" r="2" fill="#fff" stroke="#18221f" stroke-width="1.2"/>
+</svg>

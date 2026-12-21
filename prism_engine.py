@@ -113,12 +113,26 @@ def resolve_term(postings: dict, term: str) -> list[str]:
     return best_keys[:2]
 
 
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _doc_date(doc: dict) -> str:
+    """Index date for a doc: publish date, falling back to fetch date."""
+    for value in (doc.get("published") or "", doc.get("fetched_at") or ""):
+        prefix = value[:10]
+        if DATE_RE.match(prefix):
+            return prefix
+    return ""
+
+
 def parse_query(query: str) -> dict:
-    """Parse phrases, site: filters, Boolean operators and negated terms."""
+    """Parse phrases, site:/after:/before: filters, Boolean operators and negated terms."""
     raw = (query or "").strip()
     phrases = [match.group(1).strip().lower() for match in re.finditer(r'"([^"]+)"', raw) if match.group(1).strip()]
     rest = re.sub(r'"[^"]*"', " ", raw)
     sites: list[str] = []
+    after: list[str] = []
+    before: list[str] = []
     tokens: list[str] = []
     pairs: list[tuple[str, str]] = []
     for piece in rest.split():
@@ -127,6 +141,14 @@ def parse_query(query: str) -> dict:
             site = low[5:].strip(".,/").removeprefix("www.")
             if site and site not in sites:
                 sites.append(site)
+            continue
+        if low.startswith(("after:", "before:")):
+            kind, _, value = low.partition(":")
+            value = value.strip(".,/")
+            if DATE_RE.match(value):
+                target = after if kind == "after" else before
+                if value not in target:
+                    target.append(value)
             continue
         cleaned = piece.strip("()[],")
         if not cleaned:
@@ -173,8 +195,8 @@ def parse_query(query: str) -> dict:
             if token not in terms:
                 terms.append(token)
     return {
-        "query": raw, "phrases": phrases, "sites": sites, "groups": groups,
-        "terms": terms, "negated": negated, "pairs": pairs,
+        "query": raw, "phrases": phrases, "sites": sites, "after": after, "before": before,
+        "groups": groups, "terms": terms, "negated": negated, "pairs": pairs,
     }
 
 
@@ -183,9 +205,22 @@ def _site_matches(domain: str, site: str) -> bool:
     return domain == site or domain.endswith("." + site)
 
 
+def _stem_list(text: str) -> list[str]:
+    return [stemmer.stem(word) for word in words(text)]
+
+
+def _stem_set(text: str) -> set[str]:
+    return set(_stem_list(text))
+
+
 def make_snippet(doc: dict, parsed: dict) -> str:
-    """Pick the sentence that best covers the query, trimmed to about 240 chars."""
-    terms = parsed["terms"] + [stemmer.stem(word) for word in re.findall(r"[a-z0-9]+", " ".join(parsed["phrases"]).lower())]
+    """Pick the sentence that best covers the query, trimmed to about 240 chars.
+
+    Matching is token-based (stemmed), so "cat" does not count as covering
+    "category". Long sentences are windowed around the first query term
+    instead of being truncated from the head.
+    """
+    terms = set(parsed["terms"]) | set(tokenize(" ".join(parsed["phrases"])))
     text = (doc.get("description") or "") + " " + (doc.get("text") or "")
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
@@ -193,8 +228,7 @@ def make_snippet(doc: dict, parsed: dict) -> str:
     sentences = [item.strip() for item in SENTENCE_RE.split(text) if len(item.strip()) >= 25]
     best, best_score = "", -1.0
     for index, sentence in enumerate(sentences[:12]):
-        lower = sentence.lower()
-        overlap = sum(1 for term in terms if term in lower)
+        overlap = len(terms & _stem_set(sentence))
         score = overlap - index * 0.05
         if score > best_score:
             best, best_score = sentence, score
@@ -202,9 +236,23 @@ def make_snippet(doc: dict, parsed: dict) -> str:
         best = text[:240]
     snippet = best
     if len(snippet) > 260:
-        cut = snippet[:255]
-        space = cut.rfind(" ")
-        snippet = cut[:space if space > 120 else 255].rstrip(" ,;:") + "…"
+        lower = snippet.lower()
+        anchor = -1
+        for match in re.finditer(r"[a-z0-9]+(?:\+\+|#)?", lower):
+            if stemmer.stem(match.group(0)) in terms:
+                anchor = match.start()
+                break
+        if anchor > 140:
+            start = lower.rfind(" ", 0, max(0, anchor - 110))
+            start = start + 1 if start >= 0 else max(0, anchor - 110)
+            cut = snippet[start:start + 255]
+            space = cut.rfind(" ")
+            window = ("…" if start > 0 else "") + cut[:space if space > 120 else len(cut)].rstrip(" ,;:") + "…"
+            snippet = window
+        else:
+            cut = snippet[:255]
+            space = cut.rfind(" ")
+            snippet = cut[:space if space > 120 else 255].rstrip(" ,;:") + "…"
     return snippet
 
 
@@ -240,6 +288,22 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     if any(_site_matches(doc.get("domain") or "", site) for site in sites)}
     else:
         site_ids = None
+
+    after = parsed.get("after") or []
+    before = parsed.get("before") or []
+    if after or before:
+        date_ids = set()
+        for doc_id, doc in enumerate(docs):
+            when = _doc_date(doc)
+            if not when:
+                continue
+            if after and when < max(after):
+                continue
+            if before and when > min(before):
+                continue
+            date_ids.add(doc_id)
+    else:
+        date_ids = None
 
     excluded: set[int] = set()
     for term in parsed["negated"]:
@@ -284,6 +348,8 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
             return False
         if site_ids is not None and doc_id not in site_ids:
             return False
+        if date_ids is not None and doc_id not in date_ids:
+            return False
         if phrase_lower:
             text = haystack(doc_id)
             if not all(phrase in text for phrase in phrase_lower):
@@ -318,13 +384,22 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     score += 3.0
                 elif phrase in haystack(doc_id):
                     score += 1.0
+            title_stems = [stemmer.stem(word) for word in words(title_l)]
+            title_stem_set = set(title_stems)
+            stemmed_title = " ".join(title_stems)
+            heading_stem_set = _stem_set(doc.get("headings") or "") if doc.get("headings") else set()
             for term in parsed["terms"]:
-                if term in title_l:
+                if term in title_stem_set:
                     score += 1.5
-                    if title_l.startswith(term + " (") or title_l == term:
+                    if stemmed_title == term or stemmed_title.startswith(term + " "):
                         score += 1.0
+                if term in heading_stem_set:
+                    score += 0.8
             description_l = (doc.get("description") or "").lower()
-            for term in parsed["terms"]:
+            # Definition patterns use the raw query words ("programming is"),
+            # not stems ("program is"), which would never match real text.
+            raw_terms = [raw.lower() for raw, _stem in parsed["pairs"]] or list(parsed["terms"])
+            for term in raw_terms:
                 if re.match(r"^(?:the )?" + re.escape(term) + r" (?:is|are|was|were|refers to)\b", description_l):
                     score += 1.2
                     break
@@ -366,6 +441,12 @@ def suggest(query: str, index: dict | None = None) -> str | None:
     words_out = [word for word in words_out if word]
     if parsed["phrases"]:
         words_out.append(" ".join(f'"{phrase}"' for phrase in parsed["phrases"]))
+    for site in parsed.get("sites") or []:
+        words_out.append(f"site:{site}")
+    for value in parsed.get("after") or []:
+        words_out.append(f"after:{value}")
+    for value in parsed.get("before") or []:
+        words_out.append(f"before:{value}")
     suggestion = " ".join(words_out).strip()
     if not suggestion or suggestion.lower() == parsed["query"].lower():
         return None
@@ -373,29 +454,38 @@ def suggest(query: str, index: dict | None = None) -> str | None:
 
 
 def extractive_answer(query: str, docs: list[dict]) -> dict | None:
-    """Pick the best matching sentences from the top indexed pages."""
+    """Pick the best matching sentences from the top indexed pages.
+
+    Description sentences are preferred, but body sentences are considered
+    too (with a small penalty), so a page whose strongest statement is not
+    in its meta description can still answer. Term matching is stemmed and
+    token-based rather than substring-based.
+    """
     if not docs:
         return None
     terms = tokenize(query)
+    term_set = set(terms)
     picks = []
     for rank, doc in enumerate(docs[:3]):
-        description = doc.get("description") or ""
-        if len(description) < 35:
-            continue
-        sentences = [item.strip() for item in SENTENCE_RE.split(description) if len(item.strip()) >= 30]
         best, best_score = None, 0.0
-        for sentence in sentences:
-            lower = sentence.lower()
-            overlap = sum(1 for term in terms if term in lower) if terms else 0
-            score = 1.2 * overlap / max(len(terms), 1) + (0.4 - 0.1 * rank)
-            if terms and any(lower.startswith(term) or lower.startswith("the " + term) for term in terms):
-                score += 1.0
-            if re.search(r"\b(is|are|was|were|refers to|means|defined as|known as|consists of|process by which)\b", lower):
-                score += 0.4
-            if re.match(r"^(it also|this article|this page|learn|in this article|read more|discover|explore|find|the following)\b", lower):
-                score -= 0.8
-            if score > best_score:
-                best, best_score = sentence, score
+        for source_text, penalty in ((doc.get("description") or "", 0.0),
+                                     (doc.get("text") or "", 0.15)):
+            if len(source_text) < 35:
+                continue
+            sentences = [item.strip() for item in SENTENCE_RE.split(source_text) if len(item.strip()) >= 30]
+            for sentence in sentences:
+                lower = sentence.lower()
+                stems = _stem_list(sentence)
+                overlap = len(term_set & set(stems)) if terms else 0
+                score = 1.2 * overlap / max(len(terms), 1) + (0.4 - 0.1 * rank) - penalty
+                if terms and stems and (stems[0] in term_set or (len(stems) > 1 and stems[0] == "the" and stems[1] in term_set)):
+                    score += 1.0
+                if re.search(r"\b(is|are|was|were|refers to|means|defined as|known as|consists of|process by which)\b", lower):
+                    score += 0.4
+                if re.match(r"^(it also|this article|this page|learn|in this article|read more|discover|explore|find|the following)\b", lower):
+                    score -= 0.8
+                if score > best_score:
+                    best, best_score = sentence, score
         if best and best_score >= 0.9:
             picks.append((best_score, best, doc))
     if not picks:
