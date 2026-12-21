@@ -34,8 +34,8 @@ INDEX_PATH = ROOT / "prism-index.json"
 MODEL_PATH = ROOT / "prim-model.json"
 
 MODEL_VERSION = 4
-DIM = 16            # embedding size
-VOCAB_SIZE = 1400   # most frequent words kept in the vocabulary
+DIM = 8             # embedding size
+VOCAB_SIZE = 300    # most frequent words kept in the vocabulary
 EMBED_EPOCHS = 8
 EMBED_LR = 0.12
 MARGIN = 0.25

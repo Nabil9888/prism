@@ -53,9 +53,9 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
 
 5. **prim — `prim.py`, `prim-model.json`**
    - A small trained model built from scratch with the Python standard library only. It answers the `prim` button and `GET /api/ask?q=...`.
-   - Step 1: word embeddings (dimension 16) trained with a contrastive hinge loss on the index. A page title should be close to sentences on that page and far from sentences on other pages.
+   - Step 1: word embeddings (dimension 8) trained with a contrastive hinge loss on the index. A page title should be close to sentences on that page and far from sentences on other pages.
    - Step 2: a logistic regression sentence scorer with 11 features (query overlap, title overlap, starts-with-term, definition pattern, position, embedding cosine, all terms present, boilerplate start, sentence length, creator pattern for `who` questions, bias). The first sentence of each page description is the positive example. Real search positions are used during training.
-   - `python3 prim.py --train` rebuilds `prim-model.json` from `prism-index.json` (about 44 KB, trained in about 8 seconds).
+   - `python3 prim.py --train` rebuilds `prim-model.json` from `prism-index.json` (about 7 KB, trained in about 7 seconds).
    - The browser runs the same model from `prim-model.json`, so the `prim` button works on a static host too.
 
 6. **Server and UI — `server.py`, `index.html`, `app.js`, `styles.css`**
