@@ -23,7 +23,7 @@ import stemmer
 
 ROOT = Path(__file__).resolve().parent
 DAMPING = 0.85
-PAGERANK_ITERATIONS = 20
+PAGERANK_ITERATIONS = 100
 LOW_VALUE_TITLE = re.compile(
     r"^(?:copyright|changelog|contents|index(?:\s+[—–-]\s+.*)?|glossary|search|site ?map|dealing with bugs|"
     r"about this documentation|improve a documentation page|privacy policy|terms of (?:use|service)|"
@@ -32,17 +32,25 @@ LOW_VALUE_TITLE = re.compile(
 )
 
 
-def compute_pagerank(pages: list[dict], url_to_id: dict[str, int], iterations: int = PAGERANK_ITERATIONS) -> list[float]:
-    """Iterative PageRank over the link graph between indexed pages."""
+def compute_pagerank(pages: list[dict], url_to_id: dict[str, int], iterations: int = PAGERANK_ITERATIONS,
+                       tolerance: float = 1e-9) -> list[float]:
+    """Iterative PageRank over the link graph between indexed pages.
+
+    Runs until the ranks stop moving (or the iteration cap), with each
+    page's outgoing targets de-duplicated so repeated links to the same
+    page do not inflate its vote.
+    """
     count = len(pages)
     if count == 0:
         return []
     outgoing: dict[int, list[int]] = {}
     for doc_id, page in enumerate(pages):
         targets = []
+        seen_targets: set[int] = set()
         for link in page.get("links") or []:
             target_id = url_to_id.get(link)
-            if target_id is not None and target_id != doc_id:
+            if target_id is not None and target_id != doc_id and target_id not in seen_targets:
+                seen_targets.add(target_id)
                 targets.append(target_id)
         outgoing[doc_id] = targets
     base = (1.0 - DAMPING) / count
@@ -56,7 +64,13 @@ def compute_pagerank(pages: list[dict], url_to_id: dict[str, int], iterations: i
             share = DAMPING * ranks[doc_id] / len(targets)
             for target_id in targets:
                 new_ranks[target_id] += share
+        delta = sum(abs(new - old) for new, old in zip(new_ranks, ranks))
         ranks = new_ranks
+        if delta < tolerance:
+            break
+    total = sum(ranks)
+    if total > 0:
+        ranks = [rank / total for rank in ranks]
     return ranks
 
 
@@ -71,6 +85,11 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
             continue
         title = (page.get("title") or "").strip()
         if LOW_VALUE_TITLE.match(title):
+            continue
+        # Drop stubs/error pages that slipped through the crawler rather
+        # than spending index terms (and ranking slots) on them.
+        content_len = len(page.get("description") or "") + len(page.get("text") or "")
+        if content_len < 40:
             continue
         title_key = ((page.get("domain") or "").lower(), title.lower())
         if title_key in seen_titles:
@@ -95,7 +114,9 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
             surface.setdefault(stemmer.stem(token), Counter())[token] += 1
         title_counts = Counter(stemmer.stem(token) for token in title_raw)
         body_counts = Counter(stemmer.stem(token) for token in body_raw)
-        lengths.append(len(title_counts) + len(body_counts))
+        # BM25 length is the token count, not the unique-term count: a long
+        # page repeating a term must not look as short as a stub.
+        lengths.append(sum(title_counts.values()) + sum(body_counts.values()))
         for term in set(title_counts) | set(body_counts):
             postings.setdefault(term, []).append([doc_id, title_counts.get(term, 0), body_counts.get(term, 0)])
         authority = round(ranks[doc_id] / max_rank, 6) if max_rank else 0.0
@@ -103,6 +124,7 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
             "url": page["url"],
             "domain": page.get("domain") or "",
             "title": page.get("title") or "",
+            "headings": page.get("headings") or "",
             "description": page.get("description") or "",
             "text": page.get("text") or "",
             "published": page.get("published") or "",
@@ -113,7 +135,7 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
     lexicon = {term: counter.most_common(1)[0][0] for term, counter in surface.items() if counter}
     return {
         "name": "Prism Index",
-        "version": 2,
+        "version": 3,
         "built_at": built_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "doc_count": len(stored),
         "term_count": len(postings),
@@ -134,6 +156,11 @@ def main() -> int:
     ap.add_argument("--max-links", type=int, default=6)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--delay", type=float, default=1.0)
+    ap.add_argument("--sitemaps", action="store_true", help="Also seed from robots.txt sitemaps.")
+    ap.add_argument("--max-sitemap-urls", type=int, default=500)
+    ap.add_argument("--time-limit", type=float, default=0.0)
+    ap.add_argument("--allow-private", action="store_true",
+                    help="Allow crawling private/loopback addresses (local test servers).")
     ap.add_argument("--crawl-out", default=str(ROOT / "crawl-data.json"))
     args = ap.parse_args()
 
@@ -146,7 +173,9 @@ def main() -> int:
         crawl_result = crawler.crawl(
             seeds, depth=max(0, args.depth), max_pages=max(1, args.max_pages),
             workers=max(1, min(args.workers, 16)), delay=max(0.0, args.delay),
-            max_links=max(0, args.max_links),
+            max_links=max(0, args.max_links), sitemaps=args.sitemaps,
+            max_sitemap_urls=max(0, args.max_sitemap_urls),
+            time_limit=max(0.0, args.time_limit), allow_private=args.allow_private,
         )
         Path(args.crawl_out).write_text(json.dumps(crawl_result, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
         pages = crawl_result["pages"]
