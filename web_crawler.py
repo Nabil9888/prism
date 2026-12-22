@@ -144,52 +144,61 @@ async def _crawl_crawl4ai(seeds: list[str], depth: int, max_pages: int, max_link
         started_at = state.get("started_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")
         started_epoch = float(state.get("started_epoch") or time.time())
         started = time.monotonic() - max(0.0, time.time() - started_epoch)
+        level = int(state.get("level") or 0)
         pending = list(state.get("pending") or [])
+        next_level_urls = list(state.get("next_level") or [])
         seen = set(state.get("seen") or [])
         pages = list(state.get("pages") or [])
         failures = list(state.get("failures") or [])
         status_codes = dict(state.get("status_codes") or {})
         robots_blocked = int(state.get("robots_blocked") or 0)
         stopped_by_time_limit = bool(state.get("stopped") or False)
-        start_level = int(state.get("next_level") or 0)
     else:
         started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         started_epoch = time.time()
         started = time.monotonic()
+        level = 0
         pending = _seed_urls(seeds)
+        next_level_urls = []
         seen = set(pending)
         pages = []
         failures = []
         status_codes = {}
         robots_blocked = 0
         stopped_by_time_limit = False
-        start_level = 0
 
-    def save_state(next_level: int, next_pending: list[str]) -> None:
+    def save_state() -> None:
         if not state_path:
             return
         payload = {
             "engine": "crawl4ai", "started_at": started_at, "started_epoch": started_epoch,
-            "next_level": next_level, "pending": next_pending, "seen": sorted(seen),
-            "pages": pages, "failures": failures, "status_codes": status_codes,
-            "robots_blocked": robots_blocked, "stopped": stopped_by_time_limit,
-            "completed": False,
+            "level": level, "pending": pending, "next_level": next_level_urls,
+            "seen": sorted(seen), "pages": pages, "failures": failures,
+            "status_codes": status_codes, "robots_blocked": robots_blocked,
+            "stopped": stopped_by_time_limit, "completed": False,
         }
         Path(state_path).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     async with AsyncWebCrawler(config=browser) as crawler:
-        for level in range(start_level, depth + 1):
-            if not pending or len(pages) >= max_pages:
-                save_state(level, pending)
-                break
+        while level <= depth and len(pages) < max_pages:
             if time_limit and time.monotonic() - started >= time_limit:
                 stopped_by_time_limit = True
-                save_state(level, pending)
+                save_state()
                 break
-            urls = pending[: max(0, max_pages - len(pages))]
-            pending = []
-            results = await crawler.arun_many(urls, config=run, dispatcher=dispatcher)
-            next_level: list[str] = []
+            if not pending:
+                # current level is done; move to the next one
+                pending = next_level_urls
+                next_level_urls = []
+                level += 1
+                save_state()
+                continue
+            if level > depth:
+                break
+            chunk_size = min(20, max(1, max_pages - len(pages)), len(pending))
+            chunk = pending[:chunk_size]
+            pending = pending[chunk_size:]
+            results = await crawler.arun_many(chunk, config=run, dispatcher=dispatcher)
+            fetched = len(chunk)
             for result in results:
                 url = getattr(result, "url", "") or ""
                 code = getattr(result, "status_code", None)
@@ -218,21 +227,20 @@ async def _crawl_crawl4ai(seeds: list[str], depth: int, max_pages: int, max_link
                         if taken >= max_links:
                             break
                         seen.add(link)
-                        next_level.append(link)
+                        next_level_urls.append(link)
                         taken += 1
                 if len(pages) >= max_pages:
                     break
-            log(f"  depth {level}: fetched {len(urls)}, kept {len(pages)} pages, {len(failures)} failed")
-            pending = next_level
-            save_state(level + 1, pending)
+            log(f"  depth {level}: fetched {fetched}, kept {len(pages)} pages, {len(failures)} failed")
+            save_state()
 
     if state_path:
         payload = {
             "engine": "crawl4ai", "started_at": started_at, "started_epoch": started_epoch,
-            "next_level": depth + 1, "pending": pending, "seen": sorted(seen),
-            "pages": pages, "failures": failures, "status_codes": status_codes,
-            "robots_blocked": robots_blocked, "stopped": stopped_by_time_limit,
-            "completed": True,
+            "level": depth + 1, "pending": [], "next_level": [],
+            "seen": sorted(seen), "pages": pages, "failures": failures,
+            "status_codes": status_codes, "robots_blocked": robots_blocked,
+            "stopped": stopped_by_time_limit, "completed": True,
         }
         Path(state_path).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
