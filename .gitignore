@@ -6,3 +6,4 @@ prism.db-wal
 
 # Crawl output from crawler.py (rebuild with indexer.py)
 crawl-data.json
+crawl-data/
