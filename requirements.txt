@@ -1,0 +1,2 @@
+crawl4ai>=0.9.6
+crawlee[playwright]>=1.0

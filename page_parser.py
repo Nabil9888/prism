@@ -10,8 +10,8 @@ import urllib.parse
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 
-MAX_DESCRIPTION = 600
-MAX_TEXT = 2400
+MAX_DESCRIPTION = 500
+MAX_TEXT = 1600
 MAX_LINKS = 200
 
 SKIP_TAGS = {
@@ -112,7 +112,9 @@ class PageExtractor(HTMLParser):
                 self._skip_depth += 1
             return
         marker = (attrs.get("class") or "") + " " + (attrs.get("id") or "")
-        if tag in SKIP_TAGS or SKIP_CLASS.search(marker):
+        # Never skip the document root or its containers because their class
+        # names (e.g. Wikipedia's vector-feature-*-menu-*) mention menus.
+        if tag not in {"html", "head", "body"} and (tag in SKIP_TAGS or SKIP_CLASS.search(marker)):
             self._skip_depth = 1
             return
         if tag in MAIN_TAGS:

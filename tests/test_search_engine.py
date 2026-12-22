@@ -5,12 +5,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import crawler
 import indexer
 import page_parser
 import prism_engine
 import server
 import stemmer
+import web_crawler
 
 
 def make_page(url, title, description, text="", links=None):
@@ -53,20 +53,20 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("https://example.org/x?b=2", doc["links"])
         self.assertNotIn("https://en.wikipedia.org/wiki/Special:Search", doc["links"])
 
-    def test_frontier_and_throttler(self):
-        frontier = crawler.URLFrontier(max_pages=2)
-        self.assertTrue(frontier.push("https://a.example/1", 1, 1))
-        self.assertTrue(frontier.push("https://a.example/2", 0, 0))
-        self.assertFalse(frontier.push("https://a.example/3", 0, 0))
-        self.assertFalse(frontier.push("https://a.example/1", 0, 0))
-        self.assertEqual(frontier.pop(), (0, "https://a.example/2"))
-        frontier.done()
-        self.assertEqual(frontier.pop(), (1, "https://a.example/1"))
-        frontier.done()
-        self.assertIsNone(frontier.pop())
-        throttler = crawler.HostThrottler(delay=0.0)
-        throttler.wait("example.org")
-        throttler.penalize("example.org", 0.01)
+    def test_web_crawler_pages_skip_noindex_and_use_same_host_canonical(self):
+        html = ("<html><head><title>Crawl page</title>"
+                "<link rel='canonical' href='https://docs.example.org/canonical'></head><body><main>"
+                "<p>This crawl page explains how Crawl4AI and Crawlee feed the Prism indexer.</p>"
+                "</main></body></html>")
+        page = web_crawler.page_from_result("https://docs.example.org/landing", html)
+        self.assertEqual(page["url"], "https://docs.example.org/canonical")
+        self.assertEqual(page["domain"], "docs.example.org")
+        self.assertIn("Crawl4AI", page["text"])
+        self.assertNotIn("canonical", page)
+        noindex = html.replace("<head>", "<head><meta name='robots' content='noindex'>")
+        self.assertIsNone(web_crawler.page_from_result("https://docs.example.org/landing", noindex))
+        self.assertEqual(web_crawler.read_seeds(Path("seeds.txt"))[:1],
+                         ["https://en.wikipedia.org/wiki/Python_(programming_language)"])
 
     def test_porter_stemmer_handles_standard_examples(self):
         cases = {
