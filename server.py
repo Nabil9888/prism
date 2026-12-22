@@ -692,7 +692,7 @@ def calculator_live(query: str) -> dict | None:
             message = "This expression cannot be evaluated."
         return _calc_error(message, solver.steps)
     return {"text": f"The result is {shown}.", "steps": solver.steps, "citations": [], "kind": "calculation",
-            "label": "Step-by-step math solver", "note": "Solved on this server in order of operations. Review the steps for the method."}
+            "label": "Step-by-step math solver", "note": "Solved on this server in order of operations."}
 
 
 def search_web(query: str, limit: int = 20) -> dict:

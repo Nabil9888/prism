@@ -1,5 +1,8 @@
 import json
+import shutil
+import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import crawler
@@ -398,6 +401,59 @@ class ParserAndEngineImprovementTests(unittest.TestCase):
             result = server.search_web("photosynthesis", 5)
         self.assertIn("took_ms", result)
         self.assertGreaterEqual(result["took_ms"], 0.0)
+
+
+class SpellingSuggestionTests(unittest.TestCase):
+    def setUp(self):
+        prism_engine._cache["mtime"] = None
+        prism_engine._cache["data"] = None
+
+    def test_typo_suggestions_use_the_common_word(self):
+        index = prism_engine.load_index()
+        result = prism_engine.search("phyton programing language", 5, index=index)
+        self.assertEqual(result["suggestion"], "python programming language")
+        self.assertIsNone(prism_engine.search("python programming language", 5, index=index)["suggestion"])
+        self.assertEqual(prism_engine.search("photoynthesis", 5, index=index)["suggestion"], "photosynthesis")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_browser_fallback_suggests_python_programming_language(self):
+        pages = [
+            make_page("https://en.wikipedia.org/wiki/Python_(programming_language)", "Python (programming language)",
+                      "Python is a programming language. Python is a popular programming language.",
+                      "Python is a programming language used for programming. Python programming language. "
+                      "Python is a programming language."),
+            make_page("https://en.wikipedia.org/wiki/Photon", "Photon", "A particle of light in physics."),
+        ]
+        index = indexer.build_index(pages, built_at="2026-12-19T00:00:00+00:00")
+        script = """
+const fs = require('fs');
+const vm = require('vm');
+const indexJson = fs.readFileSync(0, 'utf8');
+const context = {
+  window: {},
+  fetch: async url => {
+    if (String(url).startsWith('https://wttr.in/')) throw new Error('offline');
+    return {ok: true, json: async () => JSON.parse(indexJson)};
+  }
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('static-search.js', 'utf8'), context);
+(async () => {
+  const typo = await context.window.prismStaticSearch('phyton programing language', 5);
+  const exact = await context.window.prismStaticSearch('python programming language', 5);
+  process.stdout.write(JSON.stringify({suggestion: typo.suggestion, total: typo.total, exact: exact.suggestion}));
+})().catch(error => { console.error(error && error.stack || error); process.exit(1); });
+"""
+        completed = subprocess.run(
+            ["node", "-e", script],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            input=json.dumps(index), capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["suggestion"], "python programming language")
+        self.assertGreater(payload["total"], 0)
+        self.assertIsNone(payload["exact"])
 
 
 if __name__ == "__main__":
