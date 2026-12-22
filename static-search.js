@@ -276,18 +276,28 @@
   }
 
   function prismEditDistance(left, right, limit) {
+    // Only cells within limit steps of the diagonal are checked. Stop when a whole row is above the limit.
     if (Math.abs(left.length - right.length) > limit) return limit + 1;
     if (left === right) return 0;
-    let previous = Array.from({length: right.length + 1}, (_, index) => index);
+    const width = right.length;
+    const big = limit + 1;
+    let previous = Array.from({length: width + 1}, (_, index) => index <= limit ? index : big);
     for (let i = 1; i <= left.length; i++) {
-      const current = [i];
-      for (let j = 1; j <= right.length; j++) {
-        current.push(Math.min(previous[j] + 1, current[j - 1] + 1,
-          previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1)));
+      const current = new Array(width + 1).fill(big);
+      current[0] = i <= limit ? i : big;
+      const start = Math.max(1, i - limit);
+      const end = Math.min(width, i + limit);
+      let rowMin = current[0];
+      for (let j = start; j <= end; j++) {
+        const value = Math.min(big, previous[j] + 1, current[j - 1] + 1,
+          previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1));
+        current[j] = value;
+        if (value < rowMin) rowMin = value;
       }
+      if (rowMin > limit) return big;
       previous = current;
     }
-    return previous[right.length];
+    return previous[width];
   }
 
   function prismResolveTerm(postings, postingKeys, term) {
@@ -553,22 +563,91 @@
     });
   }
 
-  function prismSuggest(index, query) {
-    const postings = index.postings || {};
-    const lexicon = index.lexicon || {};
-    const postingKeys = Object.keys(postings);
-    const parsed = prismParseQuery(query);
-    const substituted = new Map();
-    for (const term of parsed.terms) {
-      const keys = prismResolveTerm(postings, postingKeys, term);
-      if (keys.length && !keys.includes(term)) substituted.set(term, lexicon[keys[0]] || keys[0]);
+  let prismVocabularyCache = null;
+
+  function prismBuildTrie(counts) {
+    const trie = new Map();
+    for (const [word, count] of counts) {
+      if (word.length < 2) continue;
+      let node = trie;
+      for (const ch of word) {
+        let child = node.get(ch);
+        if (!child) {
+          child = new Map();
+          node.set(ch, child);
+        }
+        node = child;
+      }
+      node.set('', [word, count]);
     }
-    if (!substituted.size) return null;
+    return trie;
+  }
+
+  function prismSpellingData(index) {
+    if (prismVocabularyCache && prismVocabularyCache.index === index) return prismVocabularyCache;
+    const counts = new Map();
+    for (const doc of index.docs || []) {
+      const text = ((doc.title || '') + ' ' + (doc.description || '') + ' ' + (doc.text || '')).toLowerCase();
+      for (const word of prismWords(text)) {
+        if (STOP_WORDS.has(word)) continue;
+        counts.set(word, (counts.get(word) || 0) + 1);
+      }
+    }
+    prismVocabularyCache = {index, counts, trie: prismBuildTrie(counts)};
+    return prismVocabularyCache;
+  }
+
+  function prismCorrectWord(word, counts, trie) {
+    if (counts.has(word) || word.length < 4 || /^\d+$/.test(word)) return word;
+    const limit = word.length <= 5 ? 1 : 2;
+    const big = limit + 1;
+    const width = word.length;
+    let best = word;
+    let bestScore = 0;
+    const walk = (node, previous, depth) => {
+      for (const [ch, child] of node) {
+        if (ch === '') {
+          const distance = previous[width];
+          if (distance > 0 && distance <= limit) {
+            const [found, count] = child;
+            // A common word that is one edit farther can beat a rare word (phyton -> python, not photon).
+            const score = count / (distance * distance);
+            if (score > bestScore || (score === bestScore && bestScore > 0 && found < best)) {
+              best = found;
+              bestScore = score;
+            }
+          }
+          continue;
+        }
+        const row = new Array(width + 1).fill(big);
+        row[0] = depth <= limit ? depth : big;
+        const start = Math.max(1, depth - limit);
+        const end = Math.min(width, depth + limit);
+        let rowMin = row[0];
+        for (let col = start; col <= end; col++) {
+          const value = Math.min(big, previous[col] + 1, row[col - 1] + 1,
+            previous[col - 1] + (word[col - 1] === ch ? 0 : 1));
+          row[col] = value;
+          if (value < rowMin) rowMin = value;
+        }
+        if (rowMin <= limit) walk(child, row, depth + 1);
+      }
+    };
+    walk(trie, Array.from({length: width + 1}, (_, index) => index), 1);
+    return best;
+  }
+
+  function prismSuggest(index, query) {
+    const parsed = prismParseQuery(query);
+    const {counts, trie} = prismSpellingData(index);
+    let changed = false;
     const wordsOut = [];
-    for (const [raw, stem] of parsed.pairs) {
-      const word = substituted.has(stem) ? substituted.get(stem) : raw;
+    for (const [raw] of parsed.pairs) {
+      const word = prismCorrectWord(raw, counts, trie);
+      if (word !== raw) changed = true;
       if (word) wordsOut.push(word);
     }
+    if (!changed) return null;
     if (parsed.phrases.length) wordsOut.push(parsed.phrases.map(phrase => '"' + phrase + '"').join(' '));
     for (const site of parsed.sites || []) wordsOut.push('site:' + site);
     for (const value of parsed.after || []) wordsOut.push('after:' + value);
@@ -1384,7 +1463,7 @@
       const value = solver.solve();
       if (Math.abs(value) >= 1e100) return calcError('The result is too large to show.', solver.steps);
       const shown = formatNumber(value);
-      return {text: 'The result is ' + shown + '.', steps: solver.steps, citations: [], kind: 'calculation', label: 'Step-by-step math solver', note: 'Solved in your browser in order of operations. Review the steps for the method.'};
+      return {text: 'The result is ' + shown + '.', steps: solver.steps, citations: [], kind: 'calculation', label: 'Step-by-step math solver', note: 'Solved in your browser in order of operations.'};
     } catch (error) {
       let message = error && error.message ? error.message : '';
       if (message.includes('math domain error')) message = 'This expression has no real value.';
