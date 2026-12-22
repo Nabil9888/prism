@@ -10,8 +10,8 @@ import urllib.parse
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 
-MAX_DESCRIPTION = 600
-MAX_TEXT = 2400
+MAX_DESCRIPTION = 500
+MAX_TEXT = 1600
 MAX_LINKS = 200
 
 SKIP_TAGS = {

@@ -10,6 +10,7 @@ Output: prism-index.json (documents, postings, lengths, authority).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -17,9 +18,9 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-import crawler
 import prism_engine
 import stemmer
+import web_crawler
 
 ROOT = Path(__file__).resolve().parent
 DAMPING = 0.85
@@ -33,7 +34,7 @@ LOW_VALUE_TITLE = re.compile(
 
 
 def compute_pagerank(pages: list[dict], url_to_id: dict[str, int], iterations: int = PAGERANK_ITERATIONS,
-                       tolerance: float = 1e-9) -> list[float]:
+                     tolerance: float = 1e-9) -> list[float]:
     """Iterative PageRank over the link graph between indexed pages.
 
     Runs until the ranks stop moving (or the iteration cap), with each
@@ -79,6 +80,7 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
     docs: list[dict] = []
     seen_urls: set[str] = set()
     seen_titles: set[tuple[str, str]] = set()
+    seen_content: set[str] = set()
     for page in raw_pages:
         url = page.get("url")
         if not url or url in seen_urls:
@@ -94,8 +96,14 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
         title_key = ((page.get("domain") or "").lower(), title.lower())
         if title_key in seen_titles:
             continue
+        content_hash = hashlib.md5(
+            (title.lower() + "\n" + (page.get("description") or "").lower() + "\n" + (page.get("text") or "").lower()).encode("utf-8")
+        ).hexdigest()
+        if content_hash in seen_content:
+            continue
         seen_urls.add(url)
         seen_titles.add(title_key)
+        seen_content.add(content_hash)
         docs.append(page)
     url_to_id = {doc["url"]: index for index, doc in enumerate(docs)}
     ranks = compute_pagerank(docs, url_to_id)
@@ -151,32 +159,47 @@ def main() -> int:
     ap.add_argument("--input", default=str(ROOT / "crawl-data.json"), help="Crawl data JSON.")
     ap.add_argument("--out", default=str(ROOT / "prism-index.json"), help="Index output JSON.")
     ap.add_argument("--seeds", help="Crawl these seeds first instead of reading --input.")
+    ap.add_argument("--engine", choices=("crawl4ai", "crawlee"), default="crawl4ai",
+                    help="Crawl engine used with --seeds.")
     ap.add_argument("--depth", type=int, default=0)
     ap.add_argument("--max-pages", type=int, default=500)
-    ap.add_argument("--max-links", type=int, default=6)
-    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--max-links", type=int, default=20)
+    ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--delay", type=float, default=1.0)
-    ap.add_argument("--sitemaps", action="store_true", help="Also seed from robots.txt sitemaps.")
-    ap.add_argument("--max-sitemap-urls", type=int, default=500)
+    ap.add_argument("--timeout", type=float, default=30.0)
+    ap.add_argument("--any-host", action="store_true", help="Follow links to other hosts too.")
     ap.add_argument("--time-limit", type=float, default=0.0)
-    ap.add_argument("--allow-private", action="store_true",
-                    help="Allow crawling private/loopback addresses (local test servers).")
     ap.add_argument("--crawl-out", default=str(ROOT / "crawl-data.json"))
+    ap.add_argument("--state", default=None, help="Checkpoint file for resumable crawls.")
+    ap.add_argument("--resume", action="store_true", help="Resume from --state.")
+    ap.add_argument("--incremental", action="store_true", help="Merge new pages into an existing crawl-data file.")
+    ap.add_argument("--rebuild-model", action="store_true", help="Rebuild prim-model.json after indexing.")
     args = ap.parse_args()
 
     if args.seeds:
-        seeds = crawler.read_seeds(Path(args.seeds))
+        seeds = web_crawler.read_seeds(Path(args.seeds))
         if not seeds:
             print("No seed URLs found.", file=sys.stderr)
             return 1
-        print(f"Crawling {len(seeds)} seeds | depth {args.depth} | max {args.max_pages} pages | delay {args.delay}s/host")
-        crawl_result = crawler.crawl(
-            seeds, depth=max(0, args.depth), max_pages=max(1, args.max_pages),
-            workers=max(1, min(args.workers, 16)), delay=max(0.0, args.delay),
-            max_links=max(0, args.max_links), sitemaps=args.sitemaps,
-            max_sitemap_urls=max(0, args.max_sitemap_urls),
-            time_limit=max(0.0, args.time_limit), allow_private=args.allow_private,
+        print(f"Crawling {len(seeds)} seeds with {args.engine} | depth {args.depth} | max {args.max_pages} pages")
+        crawl_result = web_crawler.crawl(
+            seeds, depth=args.depth, max_pages=args.max_pages, max_links=args.max_links,
+            workers=args.workers, delay=args.delay, same_host=not args.any_host,
+            time_limit=args.time_limit, timeout=args.timeout, engine=args.engine,
+            state_path=args.state, resume=args.resume,
         )
+        if args.incremental and Path(args.crawl_out).exists():
+            try:
+                old = json.loads(Path(args.crawl_out).read_text(encoding="utf-8"))
+                old_pages = old.get("pages") if isinstance(old, dict) else old
+                if isinstance(old_pages, list):
+                    by_url = {page.get("url"): page for page in old_pages if page.get("url")}
+                    for page in crawl_result.get("pages") or []:
+                        if page.get("url"):
+                            by_url[page["url"]] = page
+                    crawl_result["pages"] = list(by_url.values())
+            except (OSError, ValueError):
+                pass
         Path(args.crawl_out).write_text(json.dumps(crawl_result, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
         pages = crawl_result["pages"]
         print(f"Crawled {len(pages)} pages ({len(crawl_result['failures'])} failed)")
@@ -194,6 +217,9 @@ def main() -> int:
     out = Path(args.out)
     out.write_text(json.dumps(index, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"Indexed {index['doc_count']} pages, {index['term_count']} terms → {out} ({out.stat().st_size / 1024:.0f} KB)")
+    if args.rebuild_model:
+        import prim
+        prim.train(Path(args.out))
     return 0
 
 

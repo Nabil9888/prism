@@ -1,4 +1,4 @@
-# Prism Index seeds. One URL per line. Run: python3 crawler.py --seeds seeds.txt --depth 1 && python3 indexer.py
+# Prism Index seeds. One URL per line. Run: python3 web_crawler.py --seeds seeds.txt --depth 1 && python3 indexer.py
 # ---- Technology ----
 https://en.wikipedia.org/wiki/Python_(programming_language)
 https://en.wikipedia.org/wiki/JavaScript

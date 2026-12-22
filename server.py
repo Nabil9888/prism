@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Prism Search: a small search service built from scratch.
 
-Prism Index (our own crawler, indexer and query engine) answers web queries.
-Weather comes from wttr.in. Arithmetic and equations are solved locally.
-Uses only the Python standard library.
+Prism Index (its own index and query engine, crawl data from Crawl4AI or Crawlee)
+answers web queries. Weather comes from wttr.in. Arithmetic and equations are
+solved locally. The server uses only the Python standard library.
 """
 from __future__ import annotations
 
