@@ -44,6 +44,8 @@ FUZZY_PENALTY = 0.55
 
 _cache_lock = threading.Lock()
 _cache: dict[str, object] = {"mtime": None, "data": None}
+_vocab_lock = threading.Lock()
+_vocab_cache: dict[str, object] = {"index": None, "counts": None, "trie": None}
 
 
 def words(text: str) -> list[str]:
@@ -76,17 +78,32 @@ def load_index(path: str | Path = INDEX_PATH) -> dict | None:
 
 
 def edit_distance(left: str, right: str, limit: int) -> int:
-    """Levenshtein distance, capped at limit + 1."""
+    """Levenshtein distance, capped at limit + 1.
+
+    Only cells within limit steps of the diagonal are checked, and the loop
+    stops as soon as a whole row is above the limit.
+    """
     if abs(len(left) - len(right)) > limit:
         return limit + 1
     if left == right:
         return 0
-    previous = list(range(len(right) + 1))
+    width = len(right)
+    big = limit + 1
+    previous = [j if j <= limit else big for j in range(width + 1)]
     for i, char_left in enumerate(left, 1):
-        current = [i]
-        for j, char_right in enumerate(right, 1):
-            current.append(min(previous[j] + 1, current[j - 1] + 1,
-                               previous[j - 1] + (0 if char_left == char_right else 1)))
+        current = [big] * (width + 1)
+        current[0] = i if i <= limit else big
+        start = max(1, i - limit)
+        end = min(width, i + limit)
+        row_min = current[0]
+        for j in range(start, end + 1):
+            value = min(big, previous[j] + 1, current[j - 1] + 1,
+                        previous[j - 1] + (0 if char_left == right[j - 1] else 1))
+            current[j] = value
+            if value < row_min:
+                row_min = value
+        if row_min > limit:
+            return big
         previous = current
     return previous[-1]
 
@@ -111,6 +128,85 @@ def resolve_term(postings: dict, term: str) -> list[str]:
         return []
     best_keys.sort(key=lambda key: (-len(postings.get(key) or []), key))
     return best_keys[:2]
+
+
+def _build_trie(counts: dict[str, int]) -> dict:
+    """Prefix trie of words of 2+ letters. The "" key holds (word, count) at a word end."""
+    trie: dict = {}
+    for word, count in counts.items():
+        if len(word) < 2:
+            continue
+        node = trie
+        for char in word:
+            node = node.setdefault(char, {})
+        node[""] = (word, count)
+    return trie
+
+
+def word_counts(index: dict) -> dict[str, int]:
+    """Count each lowercase word in the index documents (cached per index)."""
+    return _spelling_data(index)[0]
+
+
+def _spelling_data(index: dict) -> tuple[dict[str, int], dict]:
+    """Word counts and a prefix trie for spelling correction (cached per index)."""
+    with _vocab_lock:
+        if _vocab_cache["index"] is index and _vocab_cache["counts"] is not None:
+            return _vocab_cache["counts"], _vocab_cache["trie"]  # type: ignore[return-value]
+    counts: dict[str, int] = defaultdict(int)
+    for doc in index.get("docs") or []:
+        text = (doc.get("title") or "") + " " + (doc.get("description") or "") + " " + (doc.get("text") or "")
+        for word in words(text):
+            if word not in STOP_WORDS:
+                counts[word] += 1
+    result = dict(counts)
+    trie = _build_trie(result)
+    with _vocab_lock:
+        _vocab_cache["index"] = index
+        _vocab_cache["counts"] = result
+        _vocab_cache["trie"] = trie
+    return result, trie
+
+
+def correct_word(word: str, vocabulary: dict[str, int], trie: dict | None = None) -> str:
+    """Return the closest common word in the index when word is not in it."""
+    if word in vocabulary or len(word) < 4 or word.isdigit():
+        return word
+    if trie is None:
+        trie = _build_trie(vocabulary)
+    limit = 1 if len(word) <= 5 else 2
+    big = limit + 1
+    width = len(word)
+    best_word, best_score = word, 0.0
+
+    def walk(node: dict, previous: list[int], depth: int) -> None:
+        nonlocal best_word, best_score
+        for char, child in node.items():
+            if char == "":
+                distance = previous[width]
+                if 0 < distance <= limit:
+                    found, count = child
+                    # A common word that is one edit farther can beat a rare word (phyton -> python, not photon).
+                    score = count / (distance * distance)
+                    if score > best_score or (score == best_score and best_score > 0 and found < best_word):
+                        best_word, best_score = found, score
+                continue
+            row = [big] * (width + 1)
+            row[0] = depth if depth <= limit else big
+            start = max(1, depth - limit)
+            end = min(width, depth + limit)
+            row_min = row[0]
+            for col in range(start, end + 1):
+                value = min(big, previous[col] + 1, row[col - 1] + 1,
+                            previous[col - 1] + (0 if word[col - 1] == char else 1))
+                row[col] = value
+                if value < row_min:
+                    row_min = value
+            if row_min <= limit:
+                walk(child, row, depth + 1)
+
+    walk(trie, list(range(width + 1)), 1)
+    return best_word
 
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -423,21 +519,20 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
 
 
 def suggest(query: str, index: dict | None = None) -> str | None:
-    """Return a corrected query when a term was matched only by fuzzy spelling."""
+    """Return a corrected query when a query word is misspelled."""
     index = index if index is not None else load_index()
     if not index:
         return None
-    postings = index.get("postings") or {}
-    lexicon = index.get("lexicon") or {}
+    vocabulary, trie = _spelling_data(index)
     parsed = parse_query(query)
-    substituted: dict[str, str] = {}
-    for term in parsed["terms"]:
-        keys = resolve_term(postings, term)
-        if keys and term not in keys:
-            substituted[term] = lexicon.get(keys[0], keys[0])
-    if not substituted:
+    corrected: dict[str, str] = {}
+    for raw, _stem in parsed["pairs"]:
+        fixed = correct_word(raw, vocabulary, trie)
+        if fixed != raw:
+            corrected[raw] = fixed
+    if not corrected:
         return None
-    words_out = [substituted.get(stem, raw) for raw, stem in parsed["pairs"]]
+    words_out = [corrected.get(raw, raw) for raw, _stem in parsed["pairs"]]
     words_out = [word for word in words_out if word]
     if parsed["phrases"]:
         words_out.append(" ".join(f'"{phrase}"' for phrase in parsed["phrases"]))
