@@ -537,7 +537,7 @@
             score += 1.5;
             if (stemmedTitle === term || stemmedTitle.startsWith(term + ' ')) score += 1.0;
           }
-          if (headingStemSet.has(term)) score += 0.8;
+                     if (headingStemSet.has(term)) score += 1.0;
         }
         const descriptionLower = String(doc.description || '').toLowerCase();
         const rawTerms = (parsed.pairs && parsed.pairs.length ? parsed.pairs.map(pair => String(pair[0]).toLowerCase()) : parsed.terms);

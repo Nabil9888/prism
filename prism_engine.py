@@ -490,7 +490,7 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     if stemmed_title == term or stemmed_title.startswith(term + " "):
                         score += 1.0
                 if term in heading_stem_set:
-                    score += 0.8
+                    score += 1.0
             description_l = (doc.get("description") or "").lower()
             # Definition patterns use the raw query words ("programming is"),
             # not stems ("program is"), which would never match real text.

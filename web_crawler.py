@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Prism web crawler: fetches pages with Crawl4AI or Crawlee.
+
+Two crawl engines are supported, each with a headless browser, so pages that
+need JavaScript are indexed too:
+
+- crawl4ai (default): https://github.com/unclecode/crawl4ai
+- crawlee: https://github.com/apify/crawlee (Python package crawlee, from
+  https://github.com/apify/crawlee-python)
+
+This module adds the Prism crawl rules on top: same-host breadth-first
+discovery up to a depth, seed files, robots.txt checks, a page cap and a time
+limit. Output is crawl-data.json for indexer.py.
+
+Usage:
+    python3 web_crawler.py --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
+    python3 web_crawler.py --engine crawlee --seeds seeds.txt --depth 1 --max-pages 200
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from pathlib import Path
+
+import page_parser
+
+ROOT = Path(__file__).resolve().parent
+USER_AGENT = "PrismCrawler/3.0 (+https://github.com/Nabil9888/search-engine)"
+
+
+def browser_channel() -> str | None:
+    """Browser channel to use, or None for Playwright's bundled Chromium.
+
+    PRISM_BROWSER_CHANNEL (e.g. chromium, msedge, chrome) picks one. On Windows,
+    an installed Edge or Chrome is used when the variable is not set, so a
+    browser download is not needed.
+    """
+    chosen = os.environ.get("PRISM_BROWSER_CHANNEL", "").strip()
+    if chosen:
+        return chosen
+    if os.name == "nt":
+        for channel, paths in (
+            ("msedge", (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe")),
+            ("chrome", (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe")),
+        ):
+            if any(Path(path).exists() for path in paths):
+                return channel
+    return None
+
+
+def read_seeds(path: Path) -> list[str]:
+    seeds: list[str] = []
+    for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            seeds.append(line)
+    return seeds
+
+
+def _host(url: str) -> str:
+    return (urllib.parse.urlsplit(url).hostname or "").lower().removeprefix("www.")
+
+
+def _seed_urls(seeds: list[str]) -> list[str]:
+    urls: list[str] = []
+    seen: set[str] = set()
+    for seed in seeds:
+        url = page_parser.canonicalize_url(seed)
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def page_from_result(url: str, html: str) -> dict | None:
+    """Turn one crawled HTML page into an indexable page record."""
+    doc = page_parser.extract_doc(html or "", url)
+    if doc is None:
+        return None
+    if "noindex" in (doc.get("robots") or "").lower():
+        return None
+    canonical = doc.get("canonical") or ""
+    if canonical and _host(canonical) == _host(url):
+        doc["url"] = canonical
+        doc["domain"] = _host(canonical)
+    doc.pop("robots", None)
+    doc.pop("canonical", None)
+    return doc
+
+
+def _crawl_data(started_at: str, started: float, pages: list[dict], failures: list[dict],
+                status_codes: dict[str, int], robots_blocked: int, stopped: bool,
+                engine: str) -> dict:
+    return {
+        "started_at": started_at,
+        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "user_agent": USER_AGENT,
+        "crawler": engine,
+        "pages": pages,
+        "failures": failures,
+        "stats": {
+            "crawled": len(pages),
+            "failed": len(failures),
+            "robots_blocked": robots_blocked,
+            "status_codes": status_codes,
+            "elapsed_seconds": round(time.monotonic() - started, 2),
+            "stopped_by_time_limit": stopped,
+        },
+    }
+
+
+async def _crawl_crawl4ai(seeds: list[str], depth: int, max_pages: int, max_links: int,
+                          workers: int, delay: float, same_host: bool, time_limit: float,
+                          timeout: float, log, state_path=None, resume: bool = False) -> dict:
+    from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig, RateLimiter
+    from crawl4ai.async_dispatcher import MemoryAdaptiveDispatcher
+
+    channel = browser_channel()
+    browser = BrowserConfig(headless=True, user_agent=USER_AGENT, verbose=False,
+                            **({"channel": channel, "chrome_channel": channel} if channel else {}))
+    dispatcher = MemoryAdaptiveDispatcher(
+        max_session_permit=max(1, workers),
+        rate_limiter=RateLimiter(base_delay=(max(0.0, delay), max(0.0, delay)),
+                                 max_delay=max(1.0, delay * 5), max_retries=2),
+    )
+    run = CrawlerRunConfig(
+        cache_mode=CacheMode.BYPASS,
+        check_robots_txt=True,
+        user_agent=USER_AGENT,
+        page_timeout=int(timeout * 1000),
+        stream=False,
+        verbose=False,
+    )
+
+    if resume and state_path and Path(state_path).exists():
+        state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+        started_at = state.get("started_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")
+        started_epoch = float(state.get("started_epoch") or time.time())
+        started = time.monotonic() - max(0.0, time.time() - started_epoch)
+        pending = list(state.get("pending") or [])
+        seen = set(state.get("seen") or [])
+        pages = list(state.get("pages") or [])
+        failures = list(state.get("failures") or [])
+        status_codes = dict(state.get("status_codes") or {})
+        robots_blocked = int(state.get("robots_blocked") or 0)
+        stopped_by_time_limit = bool(state.get("stopped") or False)
+        start_level = int(state.get("next_level") or 0)
+    else:
+        started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        started_epoch = time.time()
+        started = time.monotonic()
+        pending = _seed_urls(seeds)
+        seen = set(pending)
+        pages = []
+        failures = []
+        status_codes = {}
+        robots_blocked = 0
+        stopped_by_time_limit = False
+        start_level = 0
+
+    def save_state(next_level: int, next_pending: list[str]) -> None:
+        if not state_path:
+            return
+        payload = {
+            "engine": "crawl4ai", "started_at": started_at, "started_epoch": started_epoch,
+            "next_level": next_level, "pending": next_pending, "seen": sorted(seen),
+            "pages": pages, "failures": failures, "status_codes": status_codes,
+            "robots_blocked": robots_blocked, "stopped": stopped_by_time_limit,
+            "completed": False,
+        }
+        Path(state_path).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    async with AsyncWebCrawler(config=browser) as crawler:
+        for level in range(start_level, depth + 1):
+            if not pending or len(pages) >= max_pages:
+                save_state(level, pending)
+                break
+            if time_limit and time.monotonic() - started >= time_limit:
+                stopped_by_time_limit = True
+                save_state(level, pending)
+                break
+            urls = pending[: max(0, max_pages - len(pages))]
+            pending = []
+            results = await crawler.arun_many(urls, config=run, dispatcher=dispatcher)
+            next_level: list[str] = []
+            for result in results:
+                url = getattr(result, "url", "") or ""
+                code = getattr(result, "status_code", None)
+                if code is not None:
+                    key = str(code)
+                    status_codes[key] = status_codes.get(key, 0) + 1
+                if not getattr(result, "success", False):
+                    reason = str(getattr(result, "error_message", "") or "fetch failed")[:160]
+                    if "robots" in reason.lower():
+                        robots_blocked += 1
+                    failures.append({"url": url, "reason": reason, "status": code})
+                    continue
+                page = page_from_result(url, getattr(result, "html", "") or "")
+                if page is None:
+                    failures.append({"url": url, "reason": "no usable text", "status": code})
+                    continue
+                pages.append(page)
+                if level < depth:
+                    host = _host(page["url"])
+                    taken = 0
+                    for link in page.get("links") or []:
+                        if same_host and _host(link) != host:
+                            continue
+                        if link in seen:
+                            continue
+                        if taken >= max_links:
+                            break
+                        seen.add(link)
+                        next_level.append(link)
+                        taken += 1
+                if len(pages) >= max_pages:
+                    break
+            log(f"  depth {level}: fetched {len(urls)}, kept {len(pages)} pages, {len(failures)} failed")
+            pending = next_level
+            save_state(level + 1, pending)
+
+    if state_path:
+        payload = {
+            "engine": "crawl4ai", "started_at": started_at, "started_epoch": started_epoch,
+            "next_level": depth + 1, "pending": pending, "seen": sorted(seen),
+            "pages": pages, "failures": failures, "status_codes": status_codes,
+            "robots_blocked": robots_blocked, "stopped": stopped_by_time_limit,
+            "completed": True,
+        }
+        Path(state_path).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    return _crawl_data(started_at, started, pages, failures, status_codes, robots_blocked,
+                       stopped_by_time_limit, "crawl4ai")
+
+
+async def _crawl_crawlee(seeds: list[str], depth: int, max_pages: int, max_links: int,
+                         workers: int, delay: float, same_host: bool, time_limit: float,
+                         timeout: float, log, state_path=None, resume: bool = False) -> dict:
+    import tempfile
+    from datetime import timedelta
+
+    from crawlee import ConcurrencySettings
+    from crawlee.configuration import Configuration
+    from crawlee.crawlers import PlaywrightCrawler, PlaywrightCrawlingContext
+
+    if resume and state_path and Path(state_path).exists():
+        state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+        started_at = state.get("started_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")
+        started = time.monotonic() - max(0.0, time.time() - float(state.get("started_epoch") or time.time()))
+        pages = list(state.get("pages") or [])
+        failures = list(state.get("failures") or [])
+        seen_pages = set(state.get("seen_pages") or [])
+        started_epoch = float(state.get("started_epoch") or time.time())
+    else:
+        started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        started_epoch = time.time()
+        started = time.monotonic()
+        pages = []
+        failures = []
+        seen_pages = set()
+
+    def save_state() -> None:
+        if not state_path:
+            return
+        Path(state_path).write_text(json.dumps({
+            "engine": "crawlee", "started_at": started_at, "started_epoch": started_epoch,
+            "pages": pages, "failures": failures, "seen_pages": sorted(seen_pages),
+            "completed": False,
+        }, ensure_ascii=False), encoding="utf-8")
+
+    with tempfile.TemporaryDirectory(prefix="prism-crawlee-") as storage:
+        channel = browser_channel()
+        crawler = PlaywrightCrawler(
+            configuration=Configuration(storage_dir=storage, purge_on_start=True),
+            headless=True,
+            browser_launch_options={"channel": channel} if channel else None,
+            max_crawl_depth=depth,
+            max_requests_per_crawl=max_pages,
+            respect_robots_txt_file=True,
+            navigation_timeout=timedelta(seconds=timeout),
+            request_handler_timeout=timedelta(seconds=max(5.0, timeout)),
+            max_request_retries=2,
+            concurrency_settings=ConcurrencySettings(max_concurrency=max(1, workers)),
+            configure_logging=False,
+        )
+
+        @crawler.router.default_handler
+        async def handle(context: PlaywrightCrawlingContext) -> None:
+            url = context.request.loaded_url or context.request.url
+            if url in seen_pages:
+                return
+            seen_pages.add(url)
+            html = await context.page.content()
+            page = page_from_result(url, html)
+            if page is None:
+                failures.append({"url": url, "reason": "no usable text", "status": None})
+                save_state()
+                return
+            pages.append(page)
+            await context.enqueue_links(
+                strategy="same-hostname" if same_host else "all",
+                limit=max_links,
+            )
+            save_state()
+
+        urls = _seed_urls(seeds)
+        if time_limit:
+            run_task = asyncio.create_task(crawler.run(urls))
+            done, _ = await asyncio.wait({run_task}, timeout=time_limit)
+            if run_task not in done:
+                await crawler.stop("time limit reached")
+                await run_task
+        else:
+            await crawler.run(urls)
+
+    if state_path:
+        Path(state_path).write_text(json.dumps({
+            "engine": "crawlee", "started_at": started_at, "started_epoch": started_epoch,
+            "pages": pages, "failures": failures, "seen_pages": sorted(seen_pages),
+            "completed": True,
+        }, ensure_ascii=False), encoding="utf-8")
+    log(f"  crawlee: kept {len(pages)} pages, {len(failures)} failed")
+    return _crawl_data(started_at, started, pages, failures, {}, 0, False, "crawlee")
+
+
+def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, max_links: int = 20,
+          workers: int = 5, delay: float = 1.0, same_host: bool = True,
+          time_limit: float = 0.0, timeout: float = 30.0, engine: str = "crawl4ai",
+          log=print, state_path=None, resume: bool = False) -> dict:
+    """Crawl seeds with Crawl4AI or Crawlee and return crawl-data shaped pages and stats."""
+    args = (seeds, max(0, depth), max(1, max_pages), max(0, max_links), max(1, workers),
+            max(0.0, delay), same_host, max(0.0, time_limit), max(1.0, timeout), log,
+            state_path, resume)
+    if engine == "crawlee":
+        try:
+            import crawlee  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError("Crawlee is not installed. Run: pip install -r requirements.txt") from exc
+        return asyncio.run(_crawl_crawlee(*args))
+    if engine == "crawl4ai":
+        try:
+            import crawl4ai  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError("Crawl4AI is not installed. Run: pip install -r requirements.txt") from exc
+        return asyncio.run(_crawl_crawl4ai(*args))
+    raise ValueError(f"Unknown engine: {engine}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Crawl pages with Crawl4AI or Crawlee (headless browser).")
+    ap.add_argument("--engine", choices=("crawl4ai", "crawlee"), default="crawl4ai")
+    ap.add_argument("--seeds", default=str(ROOT / "seeds.txt"))
+    ap.add_argument("--out", default=str(ROOT / "crawl-data.json"))
+    ap.add_argument("--depth", type=int, default=0, help="Link levels to follow after each seed.")
+    ap.add_argument("--max-pages", type=int, default=200)
+    ap.add_argument("--max-links", type=int, default=20, help="Links to follow per page.")
+    ap.add_argument("--workers", type=int, default=5, help="Pages crawled at the same time.")
+    ap.add_argument("--delay", type=float, default=1.0, help="Minimum seconds between requests to one host (crawl4ai).")
+    ap.add_argument("--timeout", type=float, default=30.0, help="Page timeout in seconds.")
+    ap.add_argument("--any-host", action="store_true", help="Follow links to other hosts too.")
+    ap.add_argument("--time-limit", type=float, default=0.0, help="Stop after this many seconds (0 = no limit).")
+    ap.add_argument("--state", default=None, help="Checkpoint file for resumable crawls.")
+    ap.add_argument("--resume", action="store_true", help="Resume from --state.")
+    args = ap.parse_args()
+
+    seeds = read_seeds(Path(args.seeds))
+    if not seeds:
+        print("No seed URLs found.")
+        return 1
+    print(f"Crawling {len(seeds)} seeds with {args.engine} | depth {args.depth} | max {args.max_pages} pages")
+    result = crawl(seeds, depth=args.depth, max_pages=args.max_pages, max_links=args.max_links,
+                   workers=args.workers, delay=args.delay, same_host=not args.any_host,
+                   time_limit=args.time_limit, timeout=args.timeout, engine=args.engine,
+                   state_path=args.state, resume=args.resume)
+    out = Path(args.out)
+    out.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    stats = result["stats"]
+    print(f"Crawled {stats['crawled']} pages, {stats['failed']} failed, "
+          f"{stats['robots_blocked']} robots-blocked → {out} "
+          f"({out.stat().st_size / 1024:.0f} KB, {stats['elapsed_seconds']}s)")
+    for failure in result["failures"][:10]:
+        print(f"  - {failure['url']}: {failure['reason']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

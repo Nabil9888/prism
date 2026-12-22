@@ -4,6 +4,7 @@ prism.db
 prism.db-shm
 prism.db-wal
 
-# Crawl output from crawler.py (rebuild with indexer.py)
+# Crawl output from web_crawler.py (rebuild with indexer.py)
+crawlee-storage/
 crawl-data.json
 crawl-data/
