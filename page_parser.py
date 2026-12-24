@@ -50,6 +50,9 @@ class PageExtractor(HTMLParser):
         self.published = ""
         self.robots = ""
         self.canonical = ""
+        self.language = ""
+        self.site_name = ""
+        self.favicon = ""
         self.headings: list[str] = []
         self.ldjson_blocks: list[str] = []
         self.parts: list[str] = []
@@ -79,6 +82,8 @@ class PageExtractor(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs) -> None:
         attrs = dict(attrs)
+        if tag == "html" and not self.language:
+            self.language = (attrs.get("lang") or "").strip()
         if tag == "meta":
             name = (attrs.get("name") or attrs.get("property") or attrs.get("itemprop") or "").lower()
             content = (attrs.get("content") or attrs.get("datetime") or "").strip()
@@ -92,10 +97,17 @@ class PageExtractor(HTMLParser):
                 self._set_published(content)
             elif name == "robots" and content:
                 self.robots = content
-        if tag == "link" and not self.canonical:
+            if name in {"og:site_name", "application-name"} and content and not self.site_name:
+                self.site_name = content
+            if name in {"content-language", "og:locale"} and content and not self.language:
+                self.language = content
+        if tag == "link":
             rel = (attrs.get("rel") or "").lower().split()
-            if "canonical" in rel and attrs.get("href"):
+            if "canonical" in rel and attrs.get("href") and not self.canonical:
                 self.canonical = (attrs.get("href") or "").strip()
+            if any(token in rel for token in ("icon", "apple-touch-icon", "apple-touch-icon-precomposed")) \
+                    and attrs.get("href") and not self.favicon:
+                self.favicon = (attrs.get("href") or "").strip()
         if tag == "script" and "ld+json" in (attrs.get("type") or "").lower():
             self._in_ldjson = True
             self._ldjson_buf = []
@@ -311,6 +323,22 @@ def extract_doc(html_text: str, url: str, base_url: str | None = None) -> dict |
         if len(links) >= MAX_LINKS:
             break
     canonical = canonicalize_url(parser.canonical, url) if parser.canonical else ""
+    language = ""
+    language_match = re.match(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*", parser.language.strip())
+    if language_match:
+        language = language_match.group(0).replace("_", "-").lower()
+    site_name = clean_text(parser.site_name)[:100]
+    favicon = ""
+    if parser.favicon:
+        try:
+            favicon_url = urllib.parse.urljoin(url, parser.favicon.strip())
+            favicon_parts = urllib.parse.urlsplit(favicon_url)
+            if favicon_parts.scheme in {"http", "https"} and favicon_parts.hostname:
+                favicon = urllib.parse.urlunsplit(
+                    (favicon_parts.scheme, favicon_parts.netloc, favicon_parts.path, favicon_parts.query, "")
+                )[:500]
+        except ValueError:
+            favicon = ""
     return {
         "url": url,
         "domain": host,
@@ -324,4 +352,7 @@ def extract_doc(html_text: str, url: str, base_url: str | None = None) -> dict |
         "robots": parser.robots,
         "canonical": canonical or "",
         "links": links,
+        "language": language,
+        "site_name": site_name,
+        "favicon": favicon,
     }

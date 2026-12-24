@@ -42,16 +42,16 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
    The module adds the Prism crawl rules on top:
    - Same-host breadth-first link discovery up to `--depth` (with `--any-host` for all hosts), at most `--max-links` new links per page, a global page cap (`--max-pages`) and an optional time limit (`--time-limit`).
    - Seed URLs live in `seeds.txt` (one URL per line, `#` starts a comment).
-   - Each fetched page is parsed by `page_parser.py`: title, description, readable text, headings, publish date, canonical URL and links. Pages with a `noindex` robots meta tag are skipped, and a same-host `<link rel="canonical">` wins over the fetched URL.
-   - Output: `crawl-data.json` with pages (text, headings, published, fetched_at, links) and stats (crawled, failed, robots-blocked, status codes, elapsed time).
+   - Each fetched page is parsed by `page_parser.py`: title, description, readable text, headings, publish date, canonical URL, links, language, site name and favicon. Pages with a `noindex` robots meta tag are skipped, and a same-host `<link rel="canonical">` wins over the fetched URL.
+   - Output: `crawl-data.json` with pages (text, headings, published, fetched_at, links, language, site_name, favicon) and stats (crawled, failed, robots-blocked, status codes, elapsed time).
 
 2. **Parser — `page_parser.py`**
    - Reads HTML with `html.parser`, removes boilerplate (menus, headers, footers, tables, scripts, infoboxes) and prefers `<main>` / `<article>` text when present. Loose prose in `<div>`/`<section>` (where modern pages keep their text) is kept, not just `<p>` blocks.
-   - Extracts title, description, readable text (about 600 and 2400 characters), headings, publish date (meta tags, `<time datetime>`, or JSON-LD), canonical URL, schema.org JSON-LD fallbacks for title/description/date, and links.
+   - Extracts title, description, readable text (about 600 and 2400 characters), headings, publish date (meta tags, `<time datetime>`, or JSON-LD), canonical URL, schema.org JSON-LD fallbacks for title/description/date, links, page language (`<html lang>`, meta or locale), site name (`og:site_name`) and favicon link.
 
 3. **Indexer — `indexer.py`, `stemmer.py`**
    - Tokenization, English stop words and a full Porter stemmer (shared with the browser copy).
-   - An inverted index: `term → [[page id, title count, body count], …]` plus true token-count document lengths for BM25. Stub pages (under 40 characters of content) are dropped. Index format version 3 also stores page headings.
+   - An inverted index: `term → [[page id, title count, body count], …]` plus true token-count document lengths for BM25. Stub pages (under 40 characters of content) are dropped. Index format version 4 stores page headings, language, site name and favicon.
    - **PageRank** over the link graph between indexed pages (damping 0.85, iterated to convergence), stored as a normalized `authority` score.
    - A small lexicon (stem → most common word) for spelling suggestions.
    - Output: `prism-index.json` (about 960 pages and 9,200 terms in this snapshot).
@@ -62,6 +62,7 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
    - **Fuzzy matching:** unknown words are matched to near spellings with capped Levenshtein distance (1 edit for short words, 2 for longer words; numbers are never changed) and a "Did you mean …?" suggestion is shown (filters are preserved in the suggestion).
    - **Snippets:** the sentence that best covers the query (stemmed token matching, so `cat` does not match `category`) is chosen; long sentences are windowed around the query term instead of being cut from the head.
    - **Quick answers:** the best matching sentences — from descriptions first, then body text — are copied from the top results with numbered citations. They are not generated text.
+   - **Autocomplete:** the last word of the query is completed from the index vocabulary, ranked by word frequency.
 
 5. **prim — `prim.py`, `prim-model.json`**
    - A small trained model built from scratch with the Python standard library only. It answers the `prim` button and `GET /api/ask?q=...`.
@@ -72,12 +73,15 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
 
 6. **Server and UI — `server.py`, `index.html`, `app.js`, `styles.css`**
    - `GET /api/search?q=...&limit=20` (up to 100) returns results, snippets, a quick answer, a spelling suggestion and search timing (`took_ms`).
+   - `GET /api/autocomplete?q=...` returns up to 8 query suggestions from the index vocabulary.
+   - `GET /api/favicon?domain=...` fetches and caches a site's `/favicon.ico` so result cards can show the site icon.
    - `GET /api/ask?q=...` returns a prim answer with a citation.
    - `GET /api/status` lists the engine, providers and index stats (pages, terms, build time).
    - Static assets (including the ≈2 MB index JSON) are served gzipped when the client accepts it, and responses carry a restrictive Content-Security-Policy.
-   - The UI keeps the query in `?q=` (shareable, back/forward friendly), aborts superseded searches, paginates with "Show more results", and offers example searches, local recent searches, copy-link, `/` or `Ctrl+K` to focus, a live index-status pill, skeleton loading, dark mode (`prefers-color-scheme`) and reduced-motion support. Recent searches stay in your browser's local storage.
-   - Math and equations are solved locally before any search runs. Live weather comes from wttr.in.
-   - Search snippets highlight the query words. Answers (copied or condensed from the linked pages) are not independently verified.
+   - The UI has a Vyntr-style look: a large serif wordmark and pill search box on the home page; result cards with favicon, site name, URL, date, snippet and a copy-link button; connected autocomplete suggestions; skeleton loading cards; and a light cream theme with a dark theme (`prefers-color-scheme` or the theme button, saved in local storage).
+   - The UI keeps the query in `?q=` (shareable and reload friendly), aborts superseded searches, and highlights query words in snippets.
+   - Instant answer panels show math and equations (with steps), unit conversions (`5 km to miles`), dates and times (`what is the date`), timers (`timer 5 minutes`), quick answers from the index, and live weather from wttr.in. Unit, date and timer answers run in the browser; math and equations are solved locally before any search runs.
+   - Answers (copied or condensed from the linked pages) are not independently verified.
 
 ## Build the index
 
@@ -110,6 +114,9 @@ The bundled snapshot was built from `seeds.txt` with a page cap of about 1,000 a
 | `photoynthesis` | Fuzzy match with "Did you mean photosynthesis?" |
 | `c++ tutorial` | Partial match when no page has both terms |
 | `2x + 3 = 7` | Step-by-step equation solution (no web search) |
+| `5 km to miles` | Unit conversion panel |
+| `timer 5 minutes` | Countdown timer panel |
+| `what is the date` | Today's date panel |
 | `weather in Paris` | Live weather (no web search) |
 
 ## Privacy
@@ -118,7 +125,7 @@ Searches in Prism Index stay local: the server and the browser read `prism-index
 
 ## Limits
 
-- **Small index.** Prism Index covers only pages crawled from `seeds.txt`, about 960 pages in the bundled snapshot (index format v2; rebuild for v3 lengths/headings). It is not a full web index, and pages become stale until you rebuild.
+- **Small index.** Prism Index covers only pages crawled from `seeds.txt`, about 960 pages in the bundled snapshot. The snapshot was built before index format v4; run a new crawl to fill the language, site name and favicon fields (the page falls back to the domain name and a globe icon until then). It is not a full web index, and pages become stale until you rebuild.
 - **Crawler scope.** Crawling needs the packages in `requirements.txt` and a browser (Playwright's Chromium, Edge or Chrome). Crawl4AI and Crawlee download pages with a headless browser, run JavaScript and honor `robots.txt`. The indexer, engine and server still use only the Python standard library. The crawler reads HTML pages only and follows links up to the depth and page cap you set. Always respect `robots.txt` and site terms.
 - **PageRank is small-scale.** Authority is computed on the link graph of the indexed pages only.
 - **Answers are extractive.** Snippets and quick answers are copied from the indexed pages. They can be incomplete, outdated or wrong. `prim` is a small model trained on the Prism Index; it selects an answer sentence from the indexed pages. Prism does not call a remote language model and does not fact-check claims.
