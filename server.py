@@ -33,6 +33,11 @@ LIVE_MAX_BYTES = 1_000_000
 LIVE_CACHE_TTL = 300
 LIVE_CACHE: dict[str, tuple[float, object]] = {}
 LIVE_CACHE_LOCK = threading.Lock()
+FAVICON_CACHE: dict[str, tuple[float, object]] = {}
+FAVICON_CACHE_LOCK = threading.Lock()
+FAVICON_CACHE_TTL = 86400
+FAVICON_MAX_BYTES = 128_000
+DOMAIN_RE = re.compile(r"^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 LIVE_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
 
 ANSWER_PREFIXES = re.compile(r"^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|calculate|compute|solve)\b[\s:]*", re.I)
@@ -78,6 +83,34 @@ def live_get(url: str, accept: str = "text/html,application/json;q=0.9,*/*;q=0.5
             raise ValueError("Live source response is too large.")
         charset = response.headers.get_content_charset() or "utf-8"
         return raw.decode(charset, "replace")
+
+
+def fetch_favicon(domain: str):
+    """Fetch and cache a site's /favicon.ico. Returns (content_type, bytes) or None."""
+    now = time.time()
+    with FAVICON_CACHE_LOCK:
+        hit = FAVICON_CACHE.get(domain)
+        if hit and now - hit[0] < FAVICON_CACHE_TTL:
+            return hit[1]
+    icon = None
+    try:
+        request = urllib.request.Request("https://" + domain + "/favicon.ico", headers={
+            "User-Agent": LIVE_USER_AGENT,
+            "Accept": "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.5",
+        })
+        with urllib.request.urlopen(request, timeout=4) as response:
+            content_type = (response.headers.get_content_type() or "").lower()
+            raw = response.read(FAVICON_MAX_BYTES + 1)
+            if raw and len(raw) <= FAVICON_MAX_BYTES and content_type.startswith("image/"):
+                icon = (content_type, raw)
+    except Exception:
+        icon = None
+    with FAVICON_CACHE_LOCK:
+        if len(FAVICON_CACHE) > 512:
+            for old_key in sorted(FAVICON_CACHE, key=lambda item: FAVICON_CACHE[item][0])[:64]:
+                FAVICON_CACHE.pop(old_key, None)
+        FAVICON_CACHE[domain] = (now, icon)
+    return icon
 
 
 def live_date(raw: str) -> str:
@@ -766,7 +799,7 @@ class Handler(SimpleHTTPRequestHandler):
                 args = (" ".join(request_parts), *args[1:])
         super().log_message(fmt, *args)
 
-    def _send_json(self, payload: dict, status: int = 200):
+    def _send_json(self, payload, status: int = 200):
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -800,6 +833,31 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"error": f"Invalid search options: {exc}"}, 400)
             except Exception as exc:
                 return self._send_json({"error": f"Search failed: {exc}"}, 500)
+        if parsed.path == "/api/autocomplete":
+            params = urllib.parse.parse_qs(parsed.query)
+            query = params.get("q", [""])[0][:80]
+            try:
+                return self._send_json(prism_engine.complete(query, 8))
+            except Exception:
+                return self._send_json([])
+        if parsed.path == "/api/favicon":
+            params = urllib.parse.parse_qs(parsed.query)
+            domain = (params.get("domain", [""])[0] or "").strip().lower().removeprefix("www.")
+            icon = fetch_favicon(domain) if DOMAIN_RE.match(domain) else None
+            if not icon:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                return None
+            content_type, raw = icon
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(raw)
+            return None
         if parsed.path == "/api/ask":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]

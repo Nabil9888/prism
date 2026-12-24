@@ -548,6 +548,55 @@ def suggest(query: str, index: dict | None = None) -> str | None:
     return suggestion
 
 
+def complete(query: str, limit: int = 8, index: dict | None = None) -> list[str]:
+    """Return query suggestions that complete the last word from the index vocabulary."""
+    raw = (query or "").strip().lower()
+    match = re.search(r"([a-z0-9]*)$", raw)
+    if not raw or match is None:
+        return []
+    prefix = match.group(1)
+    base = raw[:match.start(1)].strip()
+    if len(prefix) < 2:
+        return []
+    index = index if index is not None else load_index()
+    if not index:
+        return []
+    counts, trie = _spelling_data(index)
+    node: dict | None = trie
+    for char in prefix:
+        node = node.get(char) if node is not None else None
+        if node is None:
+            break
+    found: list[tuple[int, str]] = []
+    if node is not None:
+        stack = [node]
+        visited = 0
+        while stack and visited < 5000:
+            current = stack.pop()
+            visited += 1
+            end = current.get("")
+            if end:
+                found.append((end[1], end[0]))
+            for key, child in current.items():
+                if key != "":
+                    stack.append(child)
+    if not found:
+        if not base and len(prefix) >= 3:
+            fixed = correct_word(prefix, counts, trie)
+            if fixed != prefix:
+                return [fixed]
+        return []
+    found.sort(key=lambda item: (-item[0], item[1]))
+    suggestions: list[str] = []
+    for _, word in found:
+        suggestion = f"{base} {word}".strip()
+        if suggestion not in suggestions:
+            suggestions.append(suggestion)
+        if len(suggestions) >= max(1, limit):
+            break
+    return suggestions
+
+
 def extractive_answer(query: str, docs: list[dict]) -> dict | None:
     """Pick the best matching sentences from the top indexed pages.
 
