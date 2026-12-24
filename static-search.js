@@ -262,7 +262,7 @@
 
   function loadPrismIndex() {
     if (!prismIndexPromise) {
-      prismIndexPromise = fetch('prism-index.json?v=3', {cache: 'no-cache', headers: {'Accept': 'application/json'}})
+      prismIndexPromise = fetch('prism-index.json?v=4', {cache: 'no-cache', headers: {'Accept': 'application/json'}})
         .then(response => {
           if (!response.ok) throw new Error('Prism Index file not found.');
           return response.json();
@@ -1544,5 +1544,38 @@
     };
   }
 
+  async function prismStaticSuggest(rawQuery, rawLimit = 8) {
+    const query = String(rawQuery || '').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 8, 20));
+    if (query.length < 2) return [];
+    const match = /([a-z0-9]*)$/.exec(query);
+    if (!match) return [];
+    const prefix = match[1];
+    const base = query.slice(0, match.index).trim();
+    if (prefix.length < 2) return [];
+    const index = await loadPrismIndex();
+    const data = prismSpellingData(index);
+    const found = [];
+    for (const [word, count] of data.counts) {
+      if (word.startsWith(prefix)) found.push([count, word]);
+    }
+    if (!found.length) {
+      if (!base && prefix.length >= 3) {
+        const fixed = prismCorrectWord(prefix, data.counts, data.trie);
+        if (fixed !== prefix) return [fixed];
+      }
+      return [];
+    }
+    found.sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? -1 : 1));
+    const suggestions = [];
+    for (const [, word] of found) {
+      const suggestion = (base ? base + ' ' : '') + word;
+      if (!suggestions.includes(suggestion)) suggestions.push(suggestion);
+      if (suggestions.length >= limit) break;
+    }
+    return suggestions;
+  }
+
   window.prismStaticSearch = prismStaticSearch;
+  window.prismStaticSuggest = prismStaticSuggest;
 })();
