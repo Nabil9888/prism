@@ -205,6 +205,25 @@ async function runSearch(raw) {
 
 const autocompleteList = document.getElementById('autocomplete-list');
 let autocompleteTimer;
+let autocompleteActive = -1;
+
+function setAutocompleteActive(index) {
+  const items = Array.from(autocompleteList.querySelectorAll('li'));
+  items.forEach((item, i) => {
+    if (i === index) {
+      item.classList.add('active');
+      item.setAttribute('aria-selected', 'true');
+      item.id = 'autocomplete-option-' + i;
+      input.setAttribute('aria-activedescendant', item.id);
+    } else {
+      item.classList.remove('active');
+      item.setAttribute('aria-selected', 'false');
+      item.removeAttribute('id');
+    }
+  });
+  autocompleteActive = index;
+  if (index < 0) input.removeAttribute('aria-activedescendant');
+}
 async function updateAutocomplete() {
   const query = input.value.trim();
   if (query.length < 2) {
@@ -222,16 +241,20 @@ async function updateAutocomplete() {
       input.setAttribute('aria-expanded', 'false');
       return;
     }
-    autocompleteList.innerHTML = items.map(item => `<li role="option" tabindex="-1">${escapeHTML(item)}</li>`).join('');
+    autocompleteList.innerHTML = items.map(item => `<li role="option" tabindex="-1" aria-selected="false">${escapeHTML(item)}</li>`).join('');
     autocompleteList.hidden = false;
     input.setAttribute('aria-expanded', 'true');
-    autocompleteList.querySelectorAll('li').forEach(li => {
+    setAutocompleteActive(-1);
+    autocompleteList.querySelectorAll('li').forEach((li, index) => {
       li.addEventListener('mousedown', event => {
         event.preventDefault();
         input.value = li.textContent;
         autocompleteList.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
         runSearch(input.value);
       });
+      li.addEventListener('mouseenter', () => setAutocompleteActive(index));
     });
   } catch {
     autocompleteList.hidden = true;
@@ -243,6 +266,32 @@ input.addEventListener('input', () => {
 });
 input.addEventListener('blur', () => {
   setTimeout(() => { autocompleteList.hidden = true; input.setAttribute('aria-expanded', 'false'); }, 120);
+});
+
+input.addEventListener('keydown', event => {
+  const items = Array.from(autocompleteList.querySelectorAll('li'));
+  if (autocompleteList.hidden || !items.length) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    const next = autocompleteActive < items.length - 1 ? autocompleteActive + 1 : 0;
+    setAutocompleteActive(next);
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    const prev = autocompleteActive > 0 ? autocompleteActive - 1 : items.length - 1;
+    setAutocompleteActive(prev);
+  } else if (event.key === 'Enter' && autocompleteActive >= 0) {
+    event.preventDefault();
+    input.value = items[autocompleteActive].textContent;
+    autocompleteList.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    runSearch(input.value);
+  } else if (event.key === 'Escape') {
+    autocompleteList.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    setAutocompleteActive(-1);
+  }
 });
 
 document.getElementById('search-form').addEventListener('submit', event => {
