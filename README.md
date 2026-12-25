@@ -40,7 +40,7 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
    - **Crawlee** — the `crawlee` Python package (`--engine crawlee`). Fetches pages with `PlaywrightCrawler`, checks `robots.txt` (`respect_robots_txt_file`) and follows links with `enqueue_links`.
 
    The module adds the Prism crawl rules on top:
-   - Same-host breadth-first link discovery up to `--depth` (with `--any-host` for all hosts), at most `--max-links` new links per page, a global page cap (`--max-pages`) and an optional time limit (`--time-limit`).
+   - Same-host breadth-first link discovery up to `--depth` (with `--any-host` for all hosts), at most `--max-links` new links per page, an optional page cap (`--max-pages`, 0 = no limit and the default) and an optional time limit (`--time-limit`).
    - Seed URLs live in `seeds.txt` (one URL per line, `#` starts a comment).
    - Each fetched page is parsed by `page_parser.py`: title, description, readable text, headings, publish date, canonical URL, links, language, site name and favicon. Pages with a `noindex` robots meta tag are skipped, and a same-host `<link rel="canonical">` wins over the fetched URL.
    - Output: `crawl-data.json` with pages (text, headings, published, fetched_at, links, language, site_name, favicon) and stats (crawled, failed, robots-blocked, status codes, elapsed time).
@@ -87,18 +87,18 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
 
 ```sh
 # Full crawl with Crawl4AI, then index
-python3 web_crawler.py --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
+python3 web_crawler.py --seeds seeds.txt --depth 1 --delay 1.0
 python3 indexer.py --input crawl-data.json --out prism-index.json
 
 # Same crawl with Crawlee instead
-python3 web_crawler.py --engine crawlee --seeds seeds.txt --depth 1 --max-pages 200
+python3 web_crawler.py --engine crawlee --seeds seeds.txt --depth 1
 python3 indexer.py --input crawl-data.json --out prism-index.json
 
 # Crawl and index in one step
-python3 indexer.py --seeds seeds.txt --depth 1 --max-pages 800 --delay 1.0
+python3 indexer.py --seeds seeds.txt --depth 1 --delay 1.0
 ```
 
-Crawler options: `--engine crawl4ai|crawlee`, `--depth` (link levels to follow), `--max-pages`, `--max-links` (links followed per page), `--workers` (pages fetched at the same time), `--delay` (minimum seconds between requests to one host, Crawl4AI only, default 1.0), `--timeout` (page timeout in seconds), `--any-host` (follow links to other hosts too), `--time-limit` (seconds, 0 = no limit). Edit `seeds.txt` to add or remove pages. The server reloads `prism-index.json` when its timestamp changes; the browser loads it on page load. `indexer.py --seeds` accepts the same crawl flags plus `--engine`.
+Crawler options: `--engine crawl4ai|crawlee`, `--depth` (link levels to follow), `--max-pages` (0 = no limit, default 0), `--max-links` (links followed per page), `--workers` (pages fetched at the same time), `--delay` (minimum seconds between requests to one host, Crawl4AI only, default 1.0), `--timeout` (page timeout in seconds), `--any-host` (follow links to other hosts too), `--time-limit` (seconds, 0 = no limit). Edit `seeds.txt` to add or remove pages. The server reloads `prism-index.json` when its timestamp changes; the browser loads it on page load. `indexer.py --seeds` accepts the same crawl flags plus `--engine`.
 
 The bundled snapshot was built from `seeds.txt` with a page cap of about 1,000 and a short per-host delay so it finishes quickly. Use the default `--delay 1.0` for a slower, more polite crawl.
 

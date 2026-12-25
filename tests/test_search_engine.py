@@ -571,13 +571,27 @@ class IdiomAndWeatherTests(unittest.TestCase):
         self.assertEqual(result["answer"]["kind"], "dictionary")
         self.assertEqual(result["answer"]["word"], "raining cats and dogs")
 
-    def test_idiom_search_web_skips_web_results(self):
+    def test_idiom_search_web_keeps_prism_results_under_answer(self):
+        doc = {"url": "https://example.org/rain", "title": "Rain", "domain": "example.org"}
         with patch.object(server, "weather_live", side_effect=AssertionError("weather should not run")), \
-             patch.object(server, "prism_live", side_effect=AssertionError("prism should not run")):
+             patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}) as prism_live:
             result = server.search_web("raining cats and dogs")
+        prism_live.assert_called_once_with("raining cats and dogs", 20)
         self.assertEqual(result["answer_source"], "Dictionary")
-        self.assertEqual(result["total"], 0)
-        self.assertEqual(result["results"], [])
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["results"][0]["url"], doc["url"])
+
+    def test_dictionary_search_uses_the_word_for_prism_results(self):
+        payload = [{"word": "hello", "meanings": [{"partOfSpeech": "interjection", "definitions": [{"definition": "A greeting."}]}]}]
+        doc = {"url": "https://example.org/hello", "title": "Hello", "domain": "example.org"}
+        with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": server.build_dictionary_answer("hello", payload), "called": True}), \
+             patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}) as prism_live:
+            result = server.search_web("define hello", 20)
+        prism_live.assert_called_once_with("hello", 20)
+        self.assertEqual(result["answer_source"], "Dictionary")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["results"][0]["url"], doc["url"])
 
     def test_weather_false_positive_guard_for_lowercase_phrase(self):
         result = server.weather_live("raining cats and dogs")

@@ -165,7 +165,7 @@ def main() -> int:
     ap.add_argument("--engine", choices=("crawl4ai", "crawlee"), default="crawl4ai",
                     help="Crawl engine used with --seeds.")
     ap.add_argument("--depth", type=int, default=0)
-    ap.add_argument("--max-pages", type=int, default=500)
+    ap.add_argument("--max-pages", type=int, default=0, help="Page limit (0 = no limit).")
     ap.add_argument("--max-links", type=int, default=20)
     ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--delay", type=float, default=1.0)
@@ -184,7 +184,8 @@ def main() -> int:
         if not seeds:
             print("No seed URLs found.", file=sys.stderr)
             return 1
-        print(f"Crawling {len(seeds)} seeds with {args.engine} | depth {args.depth} | max {args.max_pages} pages")
+        limit_text = f"max {args.max_pages} pages" if args.max_pages else "no page limit"
+        print(f"Crawling {len(seeds)} seeds with {args.engine} | depth {args.depth} | {limit_text}")
         crawl_result = web_crawler.crawl(
             seeds, depth=args.depth, max_pages=args.max_pages, max_links=args.max_links,
             workers=args.workers, delay=args.delay, same_host=not args.any_host,

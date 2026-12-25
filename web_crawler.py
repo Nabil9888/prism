@@ -231,7 +231,7 @@ async def _crawl_crawl4ai(seeds: list[str], depth: int, max_pages: int, max_link
         Path(state_path).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     async with AsyncWebCrawler(config=browser) as crawler:
-        while level <= depth and len(pages) < max_pages:
+        while level <= depth and (not max_pages or len(pages) < max_pages):
             if time_limit and time.monotonic() - started >= time_limit:
                 stopped_by_time_limit = True
                 save_state()
@@ -245,7 +245,8 @@ async def _crawl_crawl4ai(seeds: list[str], depth: int, max_pages: int, max_link
                 continue
             if level > depth:
                 break
-            chunk_size = min(20, max(1, max_pages - len(pages)), len(pending))
+            left = max_pages - len(pages) if max_pages else 20
+            chunk_size = min(20, max(1, left), len(pending))
             chunk = pending[:chunk_size]
             pending = pending[chunk_size:]
             results = await crawler.arun_many(chunk, config=run, dispatcher=dispatcher)
@@ -280,7 +281,7 @@ async def _crawl_crawl4ai(seeds: list[str], depth: int, max_pages: int, max_link
                         seen.add(link)
                         next_level_urls.append(link)
                         taken += 1
-                if len(pages) >= max_pages:
+                if max_pages and len(pages) >= max_pages:
                     break
             log(f"  depth {level}: fetched {fetched}, kept {len(pages)} pages, {len(failures)} failed")
             save_state()
@@ -341,7 +342,7 @@ async def _crawl_crawlee(seeds: list[str], depth: int, max_pages: int, max_links
             headless=True,
             browser_launch_options={"channel": channel} if channel else None,
             max_crawl_depth=depth,
-            max_requests_per_crawl=max_pages,
+            max_requests_per_crawl=max_pages or None,
             respect_robots_txt_file=True,
             navigation_timeout=timedelta(seconds=timeout),
             request_handler_timeout=timedelta(seconds=max(5.0, timeout)),
@@ -389,13 +390,13 @@ async def _crawl_crawlee(seeds: list[str], depth: int, max_pages: int, max_links
     return _crawl_data(started_at, started, pages, failures, {}, 0, False, "crawlee")
 
 
-def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, max_links: int = 20,
+def crawl(seeds: list[str], depth: int = 0, max_pages: int = 0, max_links: int = 20,
           workers: int = 5, delay: float = 1.0, same_host: bool = True,
           time_limit: float = 0.0, timeout: float = 30.0, engine: str = "crawl4ai",
           log=print, state_path=None, resume: bool = False) -> dict:
     """Crawl seeds with Crawl4AI or Crawlee and return crawl-data shaped pages and stats."""
     seeds = expand_sitemaps(seeds)
-    args = (seeds, max(0, depth), max(1, max_pages), max(0, max_links), max(1, workers),
+    args = (seeds, max(0, depth), max(0, max_pages), max(0, max_links), max(1, workers),
             max(0.0, delay), same_host, max(0.0, time_limit), max(1.0, timeout), log,
             state_path, resume)
     if engine == "crawlee":
@@ -419,7 +420,7 @@ def main() -> int:
     ap.add_argument("--seeds", default=str(ROOT / "seeds.txt"))
     ap.add_argument("--out", default=str(ROOT / "crawl-data.json"))
     ap.add_argument("--depth", type=int, default=0, help="Link levels to follow after each seed.")
-    ap.add_argument("--max-pages", type=int, default=200)
+    ap.add_argument("--max-pages", type=int, default=0, help="Page limit (0 = no limit).")
     ap.add_argument("--max-links", type=int, default=20, help="Links to follow per page.")
     ap.add_argument("--workers", type=int, default=5, help="Pages crawled at the same time.")
     ap.add_argument("--delay", type=float, default=1.0, help="Minimum seconds between requests to one host (crawl4ai).")
@@ -434,7 +435,8 @@ def main() -> int:
     if not seeds:
         print("No seed URLs found.")
         return 1
-    print(f"Crawling {len(seeds)} seeds with {args.engine} | depth {args.depth} | max {args.max_pages} pages")
+    limit_text = f"max {args.max_pages} pages" if args.max_pages else "no page limit"
+    print(f"Crawling {len(seeds)} seeds with {args.engine} | depth {args.depth} | {limit_text}")
     result = crawl(seeds, depth=args.depth, max_pages=args.max_pages, max_links=args.max_links,
                    workers=args.workers, delay=args.delay, same_host=not args.any_host,
                    time_limit=args.time_limit, timeout=args.timeout, engine=args.engine,

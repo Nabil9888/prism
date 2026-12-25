@@ -143,10 +143,6 @@ function renderResults(data) {
     list.innerHTML = docs.map(doc => renderSource(doc, data.query)).join('');
     return;
   }
-  if (data.answer && data.answer.kind === 'dictionary') {
-    list.innerHTML = '';
-    return;
-  }
   if (data.answer && data.answer.kind === 'calculation') {
     list.innerHTML = '';
     return;

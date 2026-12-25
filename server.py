@@ -1399,8 +1399,9 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     prism: dict = {}
     weather: dict = {}
     dictionary: dict = {}
+    prism_query = dictionary_word(query) or query
     with ThreadPoolExecutor(max_workers=3) as pool:
-        prism_future = pool.submit(prism_live, query, limit)
+        prism_future = pool.submit(prism_live, prism_query, limit)
         weather_future = pool.submit(weather_live, query)
         dictionary_future = pool.submit(dictionary_live, query, lang)
         try:
@@ -1441,7 +1442,7 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         results = list(weather.get("docs") or [])[:limit]
         answer, answer_source = weather["answer"], "Live weather"
     elif dictionary.get("answer"):
-        results = []
+        results = list(prism.get("docs") or [])[:limit]
         answer, answer_source = dictionary["answer"], "Dictionary"
     else:
         results = list(prism.get("docs") or [])[:limit]

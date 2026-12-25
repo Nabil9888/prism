@@ -474,5 +474,9 @@ https://www.cdc.gov/
 https://dictionary.cambridge.org/
 https://www.dictionary.com/
 
+# ---- Banglapedia ----
+https://banglapedia.org/
+https://en.banglapedia.org/index.php?title=Bangladesh
+
 # ---- Personal site ----
 https://nabilarefin.vercel.app/

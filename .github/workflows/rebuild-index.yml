@@ -36,7 +36,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Rebuild index
-        run: python indexer.py --seeds seeds.txt --depth 1 --max-pages 500 --delay 1.0 --rebuild-model
+        run: python indexer.py --seeds seeds.txt --depth 1 --delay 1.0 --rebuild-model
 
       - name: Commit and push index
         run: |

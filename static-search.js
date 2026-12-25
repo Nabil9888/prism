@@ -2042,18 +2042,17 @@
 
     let prism = {docs: [], answer: null, called: false, took_ms: 0, suggestion: null};
     let weather = {docs: [], answer: null, called: false};
-    if (!dictionary.answer) {
-      const settled = await Promise.all([
-        prismFallback(query, limit).then(value => ['prism', value]).catch(error => ['prism', {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}]),
-        weatherFallback(query).then(value => ['weather', value]).catch(error => ['weather', {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}])
-      ]);
-      const sources = {};
-      for (const [name, value] of settled) sources[name] = value;
-      prism = sources.prism || prism;
-      weather = sources.weather || weather;
-      if (prism.error) errors.push({provider: 'Prism Index', message: prism.error});
-      if (weather.error) errors.push({provider: 'wttr.in', message: weather.error});
-    }
+    const prismQuery = (dictionary.answer && dictionary.answer.word) || query;
+    const settled = await Promise.all([
+      prismFallback(prismQuery, limit).then(value => ['prism', value]).catch(error => ['prism', {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}]),
+      weatherFallback(query).then(value => ['weather', value]).catch(error => ['weather', {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}])
+    ]);
+    const sources = {};
+    for (const [name, value] of settled) sources[name] = value;
+    prism = sources.prism || prism;
+    weather = sources.weather || weather;
+    if (prism.error) errors.push({provider: 'Prism Index', message: prism.error});
+    if (weather.error) errors.push({provider: 'wttr.in', message: weather.error});
 
     let answer = null;
     let answerSource = null;
@@ -2075,7 +2074,6 @@
     const seen = new Set();
     let lists = [];
     if (weather.answer) lists = [weather.docs || []];
-    else if (dictionary.answer) lists = [];
     else lists = [prism.docs || [], weather.docs || []];
     for (const list of lists) {
       for (const doc of list) {
