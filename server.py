@@ -531,6 +531,25 @@ def _pick_audio(items) -> str:
     return ""
 
 
+def apiverve_pronunciation(word: str) -> str:
+    key = os.environ.get("APIVERVE_API_KEY", "").strip()
+    if not key or not word:
+        return ""
+    url = "https://api.apiverve.com/v1/wordpronunciation?word=" + urllib.parse.quote(word)
+    request = urllib.request.Request(url, headers={"x-api-key": key})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+    except (urllib.error.URLError, json.JSONDecodeError, TimeoutError):
+        return ""
+    if not isinstance(payload, dict) or payload.get("status") != "ok":
+        return ""
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return ""
+    return clean_live_text(str(data.get("pronounciation") or data.get("pronunciation") or ""), 80)
+
+
 def build_idiom_answer(word: str) -> dict | None:
     item = IDIOM_DEFINITIONS.get((word or "").lower())
     if not item:
@@ -620,6 +639,7 @@ def build_dictionary_answer(word: str, payload, language: str = "en") -> dict | 
         "kind": "dictionary", "label": "Dictionary", "word": display, "phonetic": phonetic,
         "audio": audio, "language": dictionary_language_info(language), "meanings": meanings,
         "synonyms": synonyms, "antonyms": antonyms, "text": text,
+        "pronunciation": apiverve_pronunciation(display) if language == "en" else "",
         "citations": [{"title": "Wiktionary: " + display, "url": url, "domain": "en.wiktionary.org"}],
         "note": "Definitions from Wiktionary, through the Free Dictionary API. Check the source for more senses.",
     }
