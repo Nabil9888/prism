@@ -280,6 +280,13 @@ IDIOM_DEFINITIONS = {
         "meanings": [{"part_of_speech": "idiom", "definitions": [{"definition": "Starting early brings success."}], "synonyms": [], "antonyms": []}],
         "synonyms": [], "antonyms": [], "language_code": "en", "note": "Idiom.",
     },
+    "once in a blue moon": {
+        "word": "once in a blue moon",
+        "phonetic": "",
+        "text": "once in a blue moon (idiom): very rarely.",
+        "meanings": [{"part_of_speech": "idiom", "definitions": [{"definition": "Very rarely."}], "synonyms": [], "antonyms": []}],
+        "synonyms": [], "antonyms": [], "language_code": "en", "note": "Idiom. Bengali: খুব কমই.",
+    },
     "when pigs fly": {
         "word": "when pigs fly",
         "phonetic": "",

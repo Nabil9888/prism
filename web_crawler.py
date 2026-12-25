@@ -55,6 +55,33 @@ def browser_channel() -> str | None:
     return None
 
 
+def _sitemap_urls(url: str, seen: set[str] | None = None) -> list[str]:
+    """Return URLs listed in a sitemap (or sitemap index)."""
+    if seen is None:
+        seen = set()
+    if url in seen:
+        return []
+    seen.add(url)
+    try:
+        import urllib.request
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=20) as response:
+            text = response.read().decode("utf-8", errors="replace")
+    except Exception:
+        return []
+    import re
+    urls: list[str] = []
+    for loc in re.findall(r"<loc>\s*(.*?)\s*</loc>", text, re.I):
+        loc = loc.strip()
+        if not loc:
+            continue
+        if loc.lower().endswith(".xml"):
+            urls.extend(_sitemap_urls(loc, seen))
+        else:
+            urls.append(loc)
+    return urls
+
+
 def read_seeds(path: Path) -> list[str]:
     seeds: list[str] = []
     for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
@@ -62,6 +89,30 @@ def read_seeds(path: Path) -> list[str]:
         if line and not line.startswith("#"):
             seeds.append(line)
     return seeds
+
+
+def expand_sitemaps(seeds: list[str]) -> list[str]:
+    """Expand sitemap URLs and auto-discover /sitemap.xml for each host."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for seed in seeds:
+        if seed.lower().endswith(".xml"):
+            for url in _sitemap_urls(seed):
+                if url not in seen:
+                    seen.add(url)
+                    expanded.append(url)
+            continue
+        expanded.append(seed)
+        seen.add(seed)
+        import urllib.parse
+        parsed = urllib.parse.urlsplit(seed)
+        if parsed.scheme and parsed.netloc:
+            sitemap_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/sitemap.xml", "", ""))
+            for url in _sitemap_urls(sitemap_url):
+                if url not in seen:
+                    seen.add(url)
+                    expanded.append(url)
+    return expanded
 
 
 def _host(url: str) -> str:
@@ -343,6 +394,7 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 200, max_links: int
           time_limit: float = 0.0, timeout: float = 30.0, engine: str = "crawl4ai",
           log=print, state_path=None, resume: bool = False) -> dict:
     """Crawl seeds with Crawl4AI or Crawlee and return crawl-data shaped pages and stats."""
+    seeds = expand_sitemaps(seeds)
     args = (seeds, max(0, depth), max(1, max_pages), max(0, max_links), max(1, workers),
             max(0.0, delay), same_host, max(0.0, time_limit), max(1.0, timeout), log,
             state_path, resume)
