@@ -146,6 +146,8 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .dict-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
 .dict-phonetic { font-family: var(--mono); font-size: 12px; color: #51683c; }
 .dict-audio { height: 28px; }
+.dict-pronounce { height: 28px; padding: 0 10px; border: 1px solid #b9c2b2; border-radius: 8px; background: #f4f5f2; color: #29372f; font-size: 12px; cursor: pointer; }
+.dict-pronounce:hover { background: #e9ece5; }
 .dict-meanings { display: flex; flex-direction: column; gap: 10px; }
 .dict-meaning { margin: 0; }
 .dict-pos { font-weight: 600; font-size: 12px; color: #344a39; text-transform: capitalize; margin-bottom: 4px; }

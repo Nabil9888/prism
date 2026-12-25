@@ -48,8 +48,9 @@ function renderDictionary(answer) {
   }
   const parts = [];
   const phonetic = answer.phonetic ? `<span class="dict-phonetic">${escapeHTML(answer.phonetic)}</span>` : '';
-  const audio = answer.audio ? `<audio class="dict-audio" controls preload="none" src="${escapeHTML(safeLink(answer.audio))}"></audio>` : '';
-  if (phonetic || audio) parts.push(`<div class="dict-head">${phonetic}${audio}</div>`);
+  const lang = escapeHTML((answer.language && answer.language.code) || 'en');
+  const pronounce = `<button type="button" class="dict-pronounce" data-word="${escapeHTML(answer.word || '')}" data-lang="${lang}">Pronounce</button>`;
+  if (phonetic || pronounce) parts.push(`<div class="dict-head">${phonetic}${pronounce}</div>`);
   const meanings = Array.isArray(answer.meanings) ? answer.meanings : [];
   if (meanings.length) {
     parts.push('<div class="dict-meanings">' + meanings.map(meaning => {
@@ -71,6 +72,18 @@ function renderDictionary(answer) {
     parts.push(`<p class="dict-language">Language: ${escapeHTML(answer.language.name)}${answer.language.native && answer.language.native !== answer.language.name ? ' (' + escapeHTML(answer.language.native) + ')' : ''}</p>`);
   }
   node.innerHTML = parts.join('');
+  const pronounceButton = node.querySelector('.dict-pronounce');
+  if (pronounceButton && 'speechSynthesis' in window) {
+    pronounceButton.addEventListener('click', () => {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(pronounceButton.dataset.word || '');
+      utterance.lang = pronounceButton.dataset.lang || 'en';
+      window.speechSynthesis.speak(utterance);
+    });
+  } else if (pronounceButton) {
+    pronounceButton.disabled = true;
+    pronounceButton.textContent = 'Pronounce (not supported)';
+  }
   node.hidden = false;
 }
 
