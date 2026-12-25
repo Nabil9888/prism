@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -186,7 +187,8 @@ class ServerTests(unittest.TestCase):
         prism_engine._cache["data"] = None
 
     def test_search_web_uses_prism_index(self):
-        with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}):
+        with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}):
             result = server.search_web("photosynthesis", 5)
         self.assertGreater(result["total"], 0)
         self.assertEqual(result["results"][0]["provider"], "Prism Index")
@@ -207,7 +209,8 @@ class ServerTests(unittest.TestCase):
 
     def test_search_web_reports_provider_failure_without_crashing(self):
         with patch.object(server, "prism_live", side_effect=RuntimeError("index unreadable")), \
-             patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}):
+             patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}):
             result = server.search_web("photosynthesis")
         self.assertEqual(result["total"], 0)
         self.assertEqual(result["errors"][0]["provider"], "prism")
@@ -215,6 +218,97 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["providers"][0]["status"], "error")
         self.assertIsNone(result["answer"])
         self.assertIsNone(result["answer_source"])
+
+    def test_dictionary_answer_for_word_queries(self):
+        self.assertEqual(server.dictionary_word("hi"), "hi")
+        self.assertEqual(server.dictionary_word("define hi"), "hi")
+        self.assertEqual(server.dictionary_word("what is the meaning of run"), "run")
+        self.assertEqual(server.dictionary_word("what does serendipity mean"), "serendipity")
+        self.assertEqual(server.dictionary_word("python tutorial"), "")
+        payload = [{"word": "hi", "phonetic": "/ha\u026a/", "meanings": [
+            {"partOfSpeech": "interjection", "definitions": [
+                {"definition": "A friendly greeting.", "example": "Hi, how are you?"}]}]}]
+        answer = server.build_dictionary_answer("hi", payload)
+        self.assertEqual(answer["kind"], "dictionary")
+        self.assertEqual(answer["word"], "hi")
+        self.assertEqual(answer["phonetic"], "/ha\u026a/")
+        self.assertEqual(answer["meanings"][0]["part_of_speech"], "interjection")
+        self.assertEqual(answer["meanings"][0]["definitions"][0]["definition"], "A friendly greeting.")
+        self.assertEqual(answer["meanings"][0]["definitions"][0]["example"], "Hi, how are you?")
+        self.assertEqual(answer["citations"][0]["domain"], "en.wiktionary.org")
+        self.assertIsNone(server.build_dictionary_answer("hi", []))
+
+    def test_dictionary_accepts_unicode_and_detects_language(self):
+        self.assertEqual(server.dictionary_word("বাংলা"), "বাংলা")
+        self.assertEqual(server.dictionary_word("define ভালো?"), "ভালো")
+        self.assertEqual(server.dictionary_word("what does 水 mean"), "水")
+        self.assertEqual(server.dictionary_word("नमस्ते"), "नमस्ते")
+        self.assertEqual(server.dictionary_word("مرحبا"), "مرحبا")
+        self.assertEqual(server.dictionary_word("안녕하세요"), "안녕하세요")
+        self.assertEqual(server.dictionary_word("two words"), "")
+        self.assertEqual(server.dictionary_word("123"), "")
+        self.assertEqual(server.dictionary_language("বাংলা"), "bn")
+        self.assertEqual(server.dictionary_language("नमस्ते"), "hi")
+        self.assertEqual(server.dictionary_language("مرحبا"), "ar")
+        self.assertEqual(server.dictionary_language("ٹماٹر"), "ur")
+        self.assertEqual(server.dictionary_language("کتاب"), "fa")
+        self.assertEqual(server.dictionary_language("你好"), "zh")
+        self.assertEqual(server.dictionary_language("こんにちは"), "ja")
+        self.assertEqual(server.dictionary_language("안녕하세요"), "ko")
+        self.assertEqual(server.dictionary_language("привет"), "ru")
+        self.assertEqual(server.dictionary_language("nước"), "vi")
+        self.assertEqual(server.dictionary_language("hola", "es"), "es")
+        self.assertEqual(server.dictionary_language("hola"), "en")
+
+    def test_freedictionary_answer_for_bangla_and_other_languages(self):
+        payload = {"word": "বাংলা", "entries": [{
+            "language": {"code": "bn", "name": "Bengali"},
+            "partOfSpeech": "name",
+            "pronunciations": [{"type": "ipa", "text": "/baŋla/"}],
+            "senses": [{"definition": "Bengal (region)", "examples": ["আমার বাংলা।"]}],
+        }], "source": {"url": "https://en.wiktionary.org/wiki/বাংলা"}}
+        answer = server.build_freedictionary_answer("বাংলা", payload, "bn")
+        self.assertEqual(answer["kind"], "dictionary")
+        self.assertEqual(answer["word"], "বাংলা")
+        self.assertEqual(answer["phonetic"], "/baŋla/")
+        self.assertEqual(answer["language"]["code"], "bn")
+        self.assertEqual(answer["language"]["native"], "বাংলা")
+        self.assertEqual(answer["meanings"][0]["part_of_speech"], "name")
+        self.assertEqual(answer["meanings"][0]["definitions"][0]["definition"], "Bengal (region)")
+        self.assertEqual(answer["meanings"][0]["definitions"][0]["example"], "আমার বাংলা।")
+        self.assertEqual(answer["citations"][0]["url"], "https://en.wiktionary.org/wiki/বাংলা")
+        self.assertIn("freedictionaryapi.com", answer["note"])
+        self.assertIsNone(server.build_freedictionary_answer("বাংলা", {"entries": []}, "bn"))
+
+    def test_dictionary_live_uses_selected_language_and_english_fallback(self):
+        def payload_for(word, code, name, definition):
+            return {"word": word, "entries": [{
+                "language": {"code": code, "name": name},
+                "partOfSpeech": "interjection",
+                "senses": [{"definition": definition}],
+            }], "source": {"url": "https://en.wiktionary.org/wiki/" + word}}
+
+        seen = []
+        def fake_get(url, accept="text/html"):
+            seen.append(url)
+            if "dictionaryapi.dev" in url or "/en/hola" in url:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+            return json.dumps(payload_for("hola", "es", "Spanish", "hello, hi"))
+
+        with patch.object(server, "live_get", side_effect=fake_get):
+            selected = server.dictionary_live("hola", "es")
+        self.assertTrue(seen[0].startswith("https://freedictionaryapi.com/api/v1/entries/es/hola"))
+        self.assertEqual(selected["answer"]["language"]["code"], "es")
+        self.assertEqual(selected["answer"]["meanings"][0]["definitions"][0]["definition"], "hello, hi")
+
+        server.LIVE_CACHE.clear()
+        seen.clear()
+        with patch.object(server, "live_get", side_effect=fake_get):
+            automatic = server.dictionary_live("hola", "auto")
+        self.assertEqual(seen[0], "https://api.dictionaryapi.dev/api/v2/entries/en/hola")
+        self.assertEqual(seen[1], "https://freedictionaryapi.com/api/v1/entries/en/hola")
+        self.assertTrue(seen[2].startswith("https://freedictionaryapi.com/api/v1/entries/all/hola"))
+        self.assertEqual(automatic["answer"]["language"]["code"], "es")
 
     def test_weather_answer_uses_only_weather_results(self):
         rain = server.live_doc("https://wttr.in/Paris", "Current weather in Paris", "Rain, 10°C.", "", "wttr.in")

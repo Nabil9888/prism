@@ -15,6 +15,8 @@ import os
 import re
 import threading
 import time
+import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -38,6 +40,56 @@ FAVICON_CACHE_LOCK = threading.Lock()
 FAVICON_CACHE_TTL = 86400
 FAVICON_MAX_BYTES = 128_000
 DOMAIN_RE = re.compile(r"^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+DICTIONARY_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/"
+MULTI_DICTIONARY_URL = "https://freedictionaryapi.com/api/v1/entries/"
+DICTIONARY_CACHE_TTL = 3600
+DICTIONARY_LANGUAGES = (
+    ("en", "English", "English"),
+    ("bn", "Bangla", "বাংলা"),
+    ("hi", "Hindi", "हिन्दी"),
+    ("zh", "Chinese", "中文"),
+    ("es", "Spanish", "Español"),
+    ("fr", "French", "Français"),
+    ("ar", "Arabic", "العربية"),
+    ("ru", "Russian", "Русский"),
+    ("pt", "Portuguese", "Português"),
+    ("ur", "Urdu", "اردو"),
+    ("id", "Indonesian", "Indonesia"),
+    ("de", "German", "Deutsch"),
+    ("ja", "Japanese", "日本語"),
+    ("mr", "Marathi", "मराठी"),
+    ("te", "Telugu", "తెలుగు"),
+    ("tr", "Turkish", "Türkçe"),
+    ("ta", "Tamil", "தமிழ்"),
+    ("vi", "Vietnamese", "Tiếng Việt"),
+    ("ko", "Korean", "한국어"),
+    ("it", "Italian", "Italiano"),
+    ("fa", "Persian", "فارسی"),
+    ("th", "Thai", "ไทย"),
+    ("sw", "Swahili", "Kiswahili"),
+)
+DICTIONARY_LANGUAGE_NAMES = {code: (name, native) for code, name, native in DICTIONARY_LANGUAGES}
+DICTIONARY_PATTERNS = (
+    re.compile(r"^(?:define|definition of|meaning of)\s+(.+?)[?.!。？！]*$", re.I),
+    re.compile(r"^what (?:does|do) (.+?) mean[?.!。？！]*$", re.I),
+    re.compile(r"^what(?:'s| is) the (?:definition|meaning) of (.+?)[?.!。？！]*$", re.I),
+)
+DICTIONARY_STRIP_CHARS = " \t\r\n'\"“”‘’?.!。？！,;:"
+DICTIONARY_SCRIPT_RES = (
+    ("bn", re.compile(r"[\u0980-\u09FF]")),
+    ("hi", re.compile(r"[\u0900-\u097F]")),
+    ("ta", re.compile(r"[\u0B80-\u0BFF]")),
+    ("te", re.compile(r"[\u0C00-\u0C7F]")),
+    ("th", re.compile(r"[\u0E00-\u0E7F]")),
+    ("ja", re.compile(r"[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF]")),
+    ("ko", re.compile(r"[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]")),
+    ("ru", re.compile(r"[\u0400-\u04FF]")),
+    ("zh", re.compile(r"[\u4E00-\u9FFF\u3400-\u4DBF]")),
+)
+DICTIONARY_ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+DICTIONARY_URDU_RE = re.compile(r"[ٹڈڑںےھۓ۔]")
+DICTIONARY_PERSIAN_RE = re.compile(r"[پچژگکی]")
+DICTIONARY_VIETNAMESE_RE = re.compile(r"[ơưđạảấầẩẫậẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", re.I)
 LIVE_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
 
 ANSWER_PREFIXES = re.compile(r"^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|calculate|compute|solve)\b[\s:]*", re.I)
@@ -151,8 +203,336 @@ def prism_live(query: str, limit: int = 10) -> dict:
     return live_cache("prism:" + query.lower() + f":{limit}", load)
 
 
+def _normalize_dictionary_word(raw: str) -> str:
+    word = re.sub(r"\s+", " ", (raw or "").strip()).strip(DICTIONARY_STRIP_CHARS)
+    word = word.strip("'’- \t")
+    if not word or len(word) > 60 or any(ch.isspace() for ch in word):
+        return ""
+    has_letter = False
+    for index, ch in enumerate(word):
+        if ch.isalpha():
+            has_letter = True
+        elif unicodedata.category(ch).startswith("M"):
+            continue
+        elif ch in "'’-" and 0 < index < len(word) - 1:
+            continue
+        elif ch in "\u200c\u200d":
+            continue
+        else:
+            return ""
+    return word.lower() if has_letter else ""
+
+
+def detect_dictionary_language(word: str) -> str:
+    """Pick a dictionary language from the script of the word."""
+    word = word or ""
+    if DICTIONARY_ARABIC_RE.search(word):
+        if DICTIONARY_URDU_RE.search(word):
+            return "ur"
+        if DICTIONARY_PERSIAN_RE.search(word):
+            return "fa"
+        return "ar"
+    for code, pattern in DICTIONARY_SCRIPT_RES:
+        if pattern.search(word):
+            return code
+    if DICTIONARY_VIETNAMESE_RE.search(word):
+        return "vi"
+    return "en"
+
+
+def dictionary_language(word: str, requested: str = "auto") -> str:
+    code = (requested or "auto").strip().lower()
+    if code in DICTIONARY_LANGUAGE_NAMES:
+        return code
+    return detect_dictionary_language(word)
+
+
+def dictionary_language_info(code: str) -> dict:
+    name, native = DICTIONARY_LANGUAGE_NAMES.get(code, (code, code))
+    return {"code": code, "name": name, "native": native}
+
+
+def dictionary_word(query: str) -> str:
+    """Return the word to look up, or '' when the query is not a dictionary lookup."""
+    text = re.sub(r"\s+", " ", (query or "").strip())
+    if not text or len(text) > 60:
+        return ""
+    for pattern in DICTIONARY_PATTERNS:
+        match = pattern.match(text)
+        if match:
+            return _normalize_dictionary_word(match.group(1))
+    return _normalize_dictionary_word(text)
+
+
+def _clean_word_list(value, limit: int = 12) -> list:
+    result = []
+    if not isinstance(value, list):
+        return result
+    seen = set()
+    for item in value:
+        raw = item.get("word") or item.get("text") if isinstance(item, dict) else item
+        word_text = clean_live_text(str(raw or ""), 40)
+        if word_text and word_text.lower() not in seen:
+            seen.add(word_text.lower())
+            result.append(word_text)
+        if len(result) >= limit:
+            break
+    return result
+
+
+def _pick_audio(items) -> str:
+    if not isinstance(items, list):
+        return ""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        audio = str(item.get("audio") or "").strip()
+        if not audio:
+            continue
+        if audio.startswith("//"):
+            audio = "https:" + audio
+        if audio.startswith("https://") or audio.startswith("http://"):
+            return audio[:300]
+    return ""
+
+
+def build_dictionary_answer(word: str, payload, language: str = "en") -> dict | None:
+    entries = [item for item in (payload if isinstance(payload, list) else [])
+               if isinstance(item, dict) and item.get("meanings")]
+    if not entries:
+        return None
+    display = clean_live_text(str(entries[0].get("word") or word), 60) or word
+    phonetic = ""
+    audio = ""
+    for entry in entries:
+        if not phonetic:
+            phonetic = clean_live_text(str(entry.get("phonetic") or ""), 40)
+        phonetics = entry.get("phonetics") or []
+        if not phonetic:
+            for item in phonetics:
+                if isinstance(item, dict) and item.get("text"):
+                    phonetic = clean_live_text(str(item["text"]), 40)
+                    break
+        if not audio:
+            audio = _pick_audio(phonetics)
+    meanings = []
+    by_part = {}
+    synonyms = []
+    antonyms = []
+    total = 0
+    for entry in entries:
+        for meaning in entry.get("meanings") or []:
+            if not isinstance(meaning, dict) or len(meanings) >= 6 or total >= 12:
+                continue
+            part = clean_live_text(str(meaning.get("partOfSpeech") or ""), 30) or "word"
+            if part in by_part:
+                target = by_part[part]
+            else:
+                if len(meanings) >= 6:
+                    continue
+                target = {"part_of_speech": part, "definitions": [], "synonyms": [], "antonyms": []}
+                by_part[part] = target
+                meanings.append(target)
+            part_words = _clean_word_list(meaning.get("synonyms"))
+            part_opposites = _clean_word_list(meaning.get("antonyms"))
+            for item in meaning.get("definitions") or []:
+                if not isinstance(item, dict) or len(target["definitions"]) >= 4 or total >= 12:
+                    continue
+                definition = clean_live_text(str(item.get("definition") or ""), 400)
+                if not definition:
+                    continue
+                entry_def = {"definition": definition}
+                example = clean_live_text(str(item.get("example") or ""), 240)
+                if example:
+                    entry_def["example"] = example
+                target["definitions"].append(entry_def)
+                total += 1
+                part_words.extend(_clean_word_list(item.get("synonyms")))
+                part_opposites.extend(_clean_word_list(item.get("antonyms")))
+            for word_text in part_words:
+                if len(target["synonyms"]) < 8 and word_text.lower() not in [w.lower() for w in target["synonyms"]]:
+                    target["synonyms"].append(word_text)
+            for word_text in part_opposites:
+                if len(target["antonyms"]) < 8 and word_text.lower() not in [w.lower() for w in target["antonyms"]]:
+                    target["antonyms"].append(word_text)
+            for word_text in target["synonyms"]:
+                if len(synonyms) < 12 and word_text.lower() not in [w.lower() for w in synonyms]:
+                    synonyms.append(word_text)
+            for word_text in target["antonyms"]:
+                if len(antonyms) < 12 and word_text.lower() not in [w.lower() for w in antonyms]:
+                    antonyms.append(word_text)
+    meanings = [item for item in meanings if item["definitions"]]
+    if not meanings:
+        return None
+    first = meanings[0]
+    text = f"{display} ({first['part_of_speech']}): {first['definitions'][0]['definition']}"
+    url = "https://en.wiktionary.org/wiki/" + urllib.parse.quote(display.lower().replace(" ", "_"))
+    return {
+        "kind": "dictionary", "label": "Dictionary", "word": display, "phonetic": phonetic,
+        "audio": audio, "language": dictionary_language_info(language), "meanings": meanings,
+        "synonyms": synonyms, "antonyms": antonyms, "text": text,
+        "citations": [{"title": "Wiktionary: " + display, "url": url, "domain": "en.wiktionary.org"}],
+        "note": "Definitions from Wiktionary, through the Free Dictionary API. Check the source for more senses.",
+    }
+
+
+def _pick_supported_language(payload) -> str:
+    entries = payload.get("entries") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return ""
+    usable = [item for item in entries if isinstance(item, dict) and isinstance(item.get("language"), dict)
+              and isinstance(item.get("senses"), list)
+              and any(isinstance(sense, dict) and sense.get("definition") for sense in item["senses"])]
+    for skip_english in (True, False):
+        for item in usable:
+            code = str(item["language"].get("code") or "").lower()
+            if code not in DICTIONARY_LANGUAGE_NAMES or (skip_english and code == "en"):
+                continue
+            return code
+    return ""
+
+
+def build_freedictionary_answer(word: str, payload, language: str = "en") -> dict | None:
+    if not isinstance(payload, dict):
+        return None
+    raw_entries = payload.get("entries") if isinstance(payload.get("entries"), list) else []
+    usable = [item for item in raw_entries if isinstance(item, dict) and isinstance(item.get("senses"), list)]
+    entries = [item for item in usable if isinstance(item.get("language"), dict)
+               and str(item["language"].get("code") or "").lower() == language]
+    if not entries:
+        entries = usable
+    if not entries:
+        return None
+    entry_lang = entries[0].get("language") if isinstance(entries[0].get("language"), dict) else {}
+    actual = str(entry_lang.get("code") or language).lower()
+    info = dictionary_language_info(actual) if actual in DICTIONARY_LANGUAGE_NAMES else {
+        "code": actual, "name": str(entry_lang.get("name") or actual), "native": str(entry_lang.get("name") or actual)
+    }
+    display = clean_live_text(str(payload.get("word") or word), 60) or word
+    phonetic = ""
+    audio = ""
+    for entry in entries:
+        for item in entry.get("pronunciations") or []:
+            if not isinstance(item, dict):
+                continue
+            if not phonetic and str(item.get("type") or "").lower() == "ipa" and item.get("text"):
+                phonetic = clean_live_text(str(item["text"]), 40)
+            if not audio:
+                audio = _pick_audio([item])
+        if phonetic and audio:
+            break
+    meanings = []
+    by_part = {}
+    synonyms = []
+    antonyms = []
+    total = 0
+    for entry in entries:
+        for sense in entry.get("senses") or []:
+            if not isinstance(sense, dict) or len(meanings) >= 6 or total >= 12:
+                continue
+            part = clean_live_text(str(entry.get("partOfSpeech") or ""), 30) or "word"
+            if part in by_part:
+                target = by_part[part]
+            else:
+                if len(meanings) >= 6:
+                    continue
+                target = {"part_of_speech": part, "definitions": [], "synonyms": [], "antonyms": []}
+                by_part[part] = target
+                meanings.append(target)
+            if len(target["definitions"]) >= 4 or total >= 12:
+                continue
+            definition = clean_live_text(str(sense.get("definition") or ""), 400)
+            if not definition:
+                continue
+            entry_def = {"definition": definition}
+            examples = sense.get("examples")
+            if isinstance(examples, list):
+                example = next((clean_live_text(str(item), 240) for item in examples if str(item or "").strip()), "")
+                if example:
+                    entry_def["example"] = example
+            target["definitions"].append(entry_def)
+            total += 1
+            part_words = _clean_word_list(sense.get("synonyms"))
+            part_opposites = _clean_word_list(sense.get("antonyms"))
+            for word_text in part_words:
+                if len(target["synonyms"]) < 8 and word_text.lower() not in [w.lower() for w in target["synonyms"]]:
+                    target["synonyms"].append(word_text)
+            for word_text in part_opposites:
+                if len(target["antonyms"]) < 8 and word_text.lower() not in [w.lower() for w in target["antonyms"]]:
+                    target["antonyms"].append(word_text)
+            for word_text in target["synonyms"]:
+                if len(synonyms) < 12 and word_text.lower() not in [w.lower() for w in synonyms]:
+                    synonyms.append(word_text)
+            for word_text in target["antonyms"]:
+                if len(antonyms) < 12 and word_text.lower() not in [w.lower() for w in antonyms]:
+                    antonyms.append(word_text)
+    meanings = [item for item in meanings if item["definitions"]]
+    if not meanings:
+        return None
+    first = meanings[0]
+    text = f"{display} ({first['part_of_speech']}): {first['definitions'][0]['definition']}"
+    source = payload.get("source") if isinstance(payload.get("source"), dict) else {}
+    url = str(source.get("url") or "")
+    if not url.startswith("https://en.wiktionary.org/"):
+        url = "https://en.wiktionary.org/wiki/" + urllib.parse.quote(display.lower().replace(" ", "_"))
+    domain = urllib.parse.urlsplit(url).hostname or "en.wiktionary.org"
+    return {
+        "kind": "dictionary", "label": "Dictionary", "word": display, "phonetic": phonetic,
+        "audio": audio, "language": info, "meanings": meanings,
+        "synonyms": synonyms, "antonyms": antonyms, "text": text,
+        "citations": [{"title": "Wiktionary: " + display, "url": url, "domain": domain}],
+        "note": "Definitions from English Wiktionary, through Free Dictionary API (freedictionaryapi.com). Check the source for more senses.",
+    }
+
+
+def dictionary_live(query: str, lang: str = "auto") -> dict:
+    word = dictionary_word(query)
+    if not word:
+        return {"docs": [], "answer": None, "called": False}
+    requested = (lang or "auto").strip().lower()
+    language = dictionary_language(word, requested)
+    cache_key = "dictionary:" + language + ":" + word
+
+    def lookup_multi(code: str):
+        try:
+            payload = json.loads(live_get(MULTI_DICTIONARY_URL + code + "/" + urllib.parse.quote(word, safe=""), "application/json"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+        return build_freedictionary_answer(word, payload, code)
+
+    def load():
+        if language == "en":
+            try:
+                payload = json.loads(live_get(DICTIONARY_URL + urllib.parse.quote(word, safe=""), "application/json"))
+                answer = build_dictionary_answer(word, payload)
+                if answer:
+                    return {"docs": [], "answer": answer, "called": True}
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+                pass
+        answer = lookup_multi(language)
+        if answer:
+            return {"docs": [], "answer": answer, "called": True}
+        if requested not in DICTIONARY_LANGUAGE_NAMES:
+            try:
+                payload = json.loads(live_get(MULTI_DICTIONARY_URL + "all/" + urllib.parse.quote(word, safe=""), "application/json"))
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    return {"docs": [], "answer": None, "called": True}
+                raise
+            fallback_language = _pick_supported_language(payload)
+            if fallback_language:
+                answer = build_freedictionary_answer(word, payload, fallback_language)
+                if answer:
+                    return {"docs": [], "answer": answer, "called": True}
+        return {"docs": [], "answer": None, "called": True}
+
+    return live_cache(cache_key, load, ttl=DICTIONARY_CACHE_TTL)
+
+
 def weather_live(query: str) -> dict:
-    if not WEATHER_RE.search(query):
+    if not WEATHER_RE.search(query) or dictionary_word(query):
         return {"docs": [], "answer": None, "called": False}
     match = re.search(r"\b(?:in|for|at)\s+([A-Za-z0-9À-ÿ][\w .,'\-]{1,60}?)(?:\s+(?:today|now|tomorrow|this week|right now|tonight))?\s*[?]?$", query, re.I)
     if match:
@@ -728,8 +1108,8 @@ def calculator_live(query: str) -> dict | None:
             "label": "Step-by-step math solver", "note": "Solved on this server in order of operations."}
 
 
-def search_web(query: str, limit: int = 20) -> dict:
-    """Answer from Prism Index, plus live weather when asked. Math runs first."""
+def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
+    """Answer from Prism Index, plus weather and dictionary answers when asked. Math runs first."""
     limit = max(1, min(int(limit), 100))
     query = (query or "").strip()
     provider_status, errors = [], []
@@ -745,9 +1125,11 @@ def search_web(query: str, limit: int = 20) -> dict:
 
     prism: dict = {}
     weather: dict = {}
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    dictionary: dict = {}
+    with ThreadPoolExecutor(max_workers=3) as pool:
         prism_future = pool.submit(prism_live, query, limit)
         weather_future = pool.submit(weather_live, query)
+        dictionary_future = pool.submit(dictionary_live, query, lang)
         try:
             prism = prism_future.result()
         except Exception as exc:
@@ -760,6 +1142,12 @@ def search_web(query: str, limit: int = 20) -> dict:
             message = str(exc)[:180] or exc.__class__.__name__
             weather = {"docs": [], "answer": None, "called": True, "error": message}
             errors.append({"provider": "weather", "message": message})
+        try:
+            dictionary = dictionary_future.result()
+        except Exception as exc:
+            message = str(exc)[:180] or exc.__class__.__name__
+            dictionary = {"docs": [], "answer": None, "called": True, "error": message}
+            errors.append({"provider": "dictionary", "message": message})
 
     if "error" in prism:
         provider_status.append({"name": "Prism Index", "status": "error", "count": 0, "message": prism["error"]})
@@ -770,10 +1158,18 @@ def search_web(query: str, limit: int = 20) -> dict:
             provider_status.append({"name": "wttr.in", "status": "error", "count": 0, "message": weather["error"]})
         elif weather.get("answer"):
             provider_status.append({"name": "wttr.in", "status": "ok", "count": len(weather.get("docs") or [])})
+    if dictionary.get("called"):
+        if "error" in dictionary:
+            provider_status.append({"name": "Dictionary", "status": "error", "count": 0, "message": dictionary["error"]})
+        elif dictionary.get("answer"):
+            provider_status.append({"name": "Dictionary", "status": "ok", "count": 0})
 
     if weather.get("answer"):
         results = list(weather.get("docs") or [])[:limit]
         answer, answer_source = weather["answer"], "Live weather"
+    elif dictionary.get("answer"):
+        results = list(prism.get("docs") or [])[:limit]
+        answer, answer_source = dictionary["answer"], "Dictionary"
     else:
         results = list(prism.get("docs") or [])[:limit]
         answer = prism.get("answer") if results else None
@@ -815,7 +1211,7 @@ class Handler(SimpleHTTPRequestHandler):
             index = prism_engine.load_index() or {}
             return self._send_json({
                 "status": "ok", "engine": "Prism Index",
-                "providers": ["Prism Index", "wttr.in", "Local calculator", "prim"],
+                "providers": ["Prism Index", "wttr.in", "Dictionary", "Local calculator", "prim"],
                 "index": {
                     "name": index.get("name", "Prism Index"),
                     "version": index.get("version"),
@@ -827,8 +1223,9 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/search":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
+            lang = params.get("lang", ["auto"])[0][:12]
             try:
-                return self._send_json(search_web(query, params.get("limit", [20])[0]))
+                return self._send_json(search_web(query, params.get("limit", [20])[0], lang))
             except (ValueError, TypeError) as exc:
                 return self._send_json({"error": f"Invalid search options: {exc}"}, 400)
             except Exception as exc:
@@ -941,11 +1338,12 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-        # No inline scripts/styles and no third-party origins (wttr.in is
-        # only contacted by the browser fallback in static mode).
+        # No inline scripts/styles and only the static fallback origins
+        # (weather and dictionary are contacted by the browser in static mode).
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self'; "
-                         "img-src 'self' data:; connect-src 'self' https://wttr.in; "
+                         "img-src 'self' data:; media-src 'self' https://api.dictionaryapi.dev https://freedictionaryapi.com; "
+                         "connect-src 'self' https://wttr.in https://api.dictionaryapi.dev https://freedictionaryapi.com; "
                          "base-uri 'self'; form-action 'self'; object-src 'none'")
         super().end_headers()
 
