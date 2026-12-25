@@ -40,7 +40,7 @@ FAVICON_CACHE_LOCK = threading.Lock()
 FAVICON_CACHE_TTL = 86400
 FAVICON_MAX_BYTES = 128_000
 DOMAIN_RE = re.compile(r"^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
-DICTIONARY_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/"
+DICTIONARY_URL = "https://api.opendictionary.dev/api/v2/entries/en/"
 MULTI_DICTIONARY_URL = "https://freedictionaryapi.com/api/v1/entries/"
 DICTIONARY_CACHE_TTL = 3600
 DICTIONARY_LANGUAGES = (
@@ -1582,8 +1582,8 @@ class Handler(SimpleHTTPRequestHandler):
         # (weather and dictionary are contacted by the browser in static mode).
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self'; "
-                         "img-src 'self' data:; media-src 'self' https://api.dictionaryapi.dev https://freedictionaryapi.com; "
-                         "connect-src 'self' https://wttr.in https://api.dictionaryapi.dev https://freedictionaryapi.com; "
+                         "img-src 'self' data:; media-src 'self' https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
+                          "connect-src 'self' https://wttr.in https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
                          "base-uri 'self'; form-action 'self'; object-src 'none'")
         super().end_headers()
 
