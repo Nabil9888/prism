@@ -6,7 +6,7 @@ Prism is a small search engine built from scratch, using the pipeline from the [
 
 The engine, server and page use only the Python standard library and plain HTML, CSS and JavaScript. Crawling uses one of two browser crawlers, [Crawl4AI](https://github.com/unclecode/crawl4ai) (default) or [Crawlee](https://github.com/apify/crawlee) for Python (the `crawlee` package from [crawlee-python](https://github.com/apify/crawlee-python)). There is no build step for the page and no third-party search API.
 
-Prism builds its own index (`indexer.py`) and ranks results with its own query engine (`prism_engine.py` and its browser copy). It does not use search results, crawl data or indexes from any other search engine or crawler. The outside requests are page downloads by Crawl4AI or Crawlee (plus each site's own `robots.txt`), live weather from wttr.in, and no remote fonts or scripts in the page.
+Prism builds its own index (`indexer.py`) and ranks results with its own query engine (`prism_engine.py` and its browser copy). It does not use search results, crawl data or indexes from any other search engine or crawler. The outside requests are page downloads by Crawl4AI or Crawlee (plus each site's own `robots.txt`), live weather from wttr.in, dictionary definitions from the Free Dictionary API and FreeDictionaryAPI.com (Wiktionary data), and no remote fonts or scripts in the page.
 
 ## Run it
 
@@ -28,7 +28,7 @@ playwright install chromium    # optional: installs the browser for Crawlee
 
 On Windows, if Edge or Chrome is installed, Prism uses it and the two browser install commands are not needed. Set `PRISM_BROWSER_CHANNEL` to `chromium`, `msedge` or `chrome` to pick a browser by hand.
 
-When Prism is opened from a static host such as GitHub Pages, the page switches to a browser copy of the query engine. It loads `prism-index.json` and runs the same Porter stemmer, BM25 ranking, fuzzy matching and query filters in the browser. Weather uses wttr.in and math works in the browser. A static host cannot run `server.py`.
+When Prism is opened from a static host such as GitHub Pages, the page switches to a browser copy of the query engine. It loads `prism-index.json` and runs the same Porter stemmer, BM25 ranking, fuzzy matching and query filters in the browser. Weather uses wttr.in, dictionary lookups use the Free Dictionary API (English) and FreeDictionaryAPI.com (other languages), and math works in the browser. A static host cannot run `server.py`.
 
 ## How the engine is built
 
@@ -72,7 +72,7 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
    - The browser runs the same model from `prim-model.json`, so the `prim` button works on a static host too.
 
 6. **Server and UI — `server.py`, `index.html`, `app.js`, `styles.css`**
-   - `GET /api/search?q=...&limit=20` (up to 100) returns results, snippets, a quick answer, a spelling suggestion and search timing (`took_ms`).
+   - `GET /api/search?q=...&limit=20&lang=auto` (up to 100) returns results, snippets, a quick answer, a spelling suggestion and search timing (`took_ms`). `lang` picks the dictionary language (`auto`, `en`, `bn`, `hi`, `es`, `fr`, `ar`, `zh` and more).
    - `GET /api/autocomplete?q=...` returns up to 8 query suggestions from the index vocabulary.
    - `GET /api/favicon?domain=...` fetches and caches a site's `/favicon.ico` so result cards can show the site icon.
    - `GET /api/ask?q=...` returns a prim answer with a citation.
@@ -80,7 +80,7 @@ When Prism is opened from a static host such as GitHub Pages, the page switches 
    - Static assets (including the ≈2 MB index JSON) are served gzipped when the client accepts it, and responses carry a restrictive Content-Security-Policy.
    - The UI has a Vyntr-style look: a large serif wordmark and pill search box on the home page; result cards with favicon, site name, URL, date, snippet and a copy-link button; connected autocomplete suggestions; skeleton loading cards; and a light cream theme with a dark theme (`prefers-color-scheme` or the theme button, saved in local storage).
    - The UI keeps the query in `?q=` (shareable and reload friendly), aborts superseded searches, and highlights query words in snippets.
-   - Instant answer panels show math and equations (with steps), unit conversions (`5 km to miles`), dates and times (`what is the date`), timers (`timer 5 minutes`), quick answers from the index, and live weather from wttr.in. Unit, date and timer answers run in the browser; math and equations are solved locally before any search runs.
+       - Instant answer panels show math and equations (with steps), unit conversions (`5 km to miles`), dates and times (`what is the date`), timers (`timer 5 minutes`), dictionary definitions for words in 23 languages (`define hi`, `বাংলা`, `hola` in Español), quick answers from the index, and live weather from wttr.in. Non-Latin scripts are detected automatically, so the dictionary language follows the word's script. Unit, date, timer and static-host dictionary answers run in the browser; math and equations are solved locally before any search runs. On the local server, dictionary lookups go through the server and are cached for one hour.
    - Answers (copied or condensed from the linked pages) are not independently verified.
 
 ## Build the index
@@ -118,10 +118,12 @@ The bundled snapshot was built from `seeds.txt` with a page cap of about 1,000 a
 | `timer 5 minutes` | Countdown timer panel |
 | `what is the date` | Today's date panel |
 | `weather in Paris` | Live weather (no web search) |
+| `define hi` or `hi` | English dictionary panel with definitions and examples (Wiktionary) |
+| `বাংলা`, `hola`, `你好` | Dictionary panel for Bangla and other top languages (script is auto-detected) |
 
 ## Privacy
 
-Searches in Prism Index stay local: the server and the browser read `prism-index.json` directly and send the query to no external search API or other search engine. The crawler fetches pages listed in `seeds.txt` and follows their links itself, with Crawl4AI or Crawlee. Weather queries go to wttr.in. Prism does not store search terms, and request logs strip query strings.
+Searches in Prism Index stay local: the server and the browser read `prism-index.json` directly and send the query to no external search API or other search engine. The crawler fetches pages listed in `seeds.txt` and follows their links itself, with Crawl4AI or Crawlee. Weather queries go to wttr.in. Dictionary lookups go to the Free Dictionary API for English and FreeDictionaryAPI.com for other languages (both use Wiktionary data). Prism does not store search terms, and request logs strip query strings.
 
 ## Limits
 
@@ -131,6 +133,7 @@ Searches in Prism Index stay local: the server and the browser read `prism-index
 - **Answers are extractive.** Snippets and quick answers are copied from the indexed pages. They can be incomplete, outdated or wrong. `prim` is a small model trained on the Prism Index; it selects an answer sentence from the indexed pages. Prism does not call a remote language model and does not fact-check claims.
 - **Crawling rules.** Always respect `robots.txt` and site terms. The crawler honors `robots.txt` and limits its request rate per host.
 - **Math solver scope.** Arithmetic expressions and single-variable linear or quadratic equations only.
+- **Dictionary languages.** The dictionary covers 23 top languages. Non-English entries give English definitions from English Wiktionary, and coverage varies by language. FreeDictionaryAPI.com allows about 1,000 requests per hour per IP address; answers are cached for one hour on the server and in the browser tab.
 
 ## Tests
 
@@ -143,3 +146,5 @@ node --check static-search.js
 ## Crawler credits
 
 This project uses Crawl4AI (https://github.com/unclecode/crawl4ai) and Crawlee for Python (https://github.com/apify/crawlee-python) for web page downloads.
+
+Dictionary data comes from Wiktionary (CC BY-SA 4.0) through the Free Dictionary API (https://dictionaryapi.dev/) and FreeDictionaryAPI.com (https://freedictionaryapi.com/).

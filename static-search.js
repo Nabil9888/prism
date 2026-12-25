@@ -15,6 +15,51 @@
   ]);
   const ANSWER_PREFIXES = /^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|calculate|compute|solve)\b[\s:]*/i;
   const WEATHER_RE = /\b(weather|forecast|temperature|how (?:hot|cold)|raining|rain|snowing|snow)\b/i;
+  const DICTIONARY_API = 'https://api.dictionaryapi.dev/api/v2/entries/en/';
+  const MULTI_DICTIONARY_API = 'https://freedictionaryapi.com/api/v1/entries/';
+  const DICTIONARY_LANGUAGES = {
+    en: {name: 'English', native: 'English'},
+    bn: {name: 'Bangla', native: 'বাংলা'},
+    hi: {name: 'Hindi', native: 'हिन्दी'},
+    zh: {name: 'Chinese', native: '中文'},
+    es: {name: 'Spanish', native: 'Español'},
+    fr: {name: 'French', native: 'Français'},
+    ar: {name: 'Arabic', native: 'العربية'},
+    ru: {name: 'Russian', native: 'Русский'},
+    pt: {name: 'Portuguese', native: 'Português'},
+    ur: {name: 'Urdu', native: 'اردو'},
+    id: {name: 'Indonesian', native: 'Indonesia'},
+    de: {name: 'German', native: 'Deutsch'},
+    ja: {name: 'Japanese', native: '日本語'},
+    mr: {name: 'Marathi', native: 'मराठी'},
+    te: {name: 'Telugu', native: 'తెలుగు'},
+    tr: {name: 'Turkish', native: 'Türkçe'},
+    ta: {name: 'Tamil', native: 'தமிழ்'},
+    vi: {name: 'Vietnamese', native: 'Tiếng Việt'},
+    ko: {name: 'Korean', native: '한국어'},
+    it: {name: 'Italian', native: 'Italiano'},
+    fa: {name: 'Persian', native: 'فارسی'},
+    th: {name: 'Thai', native: 'ไทย'},
+    sw: {name: 'Swahili', native: 'Kiswahili'}
+  };
+  const DICTIONARY_WORD_RE = /^[\p{L}\p{M}'’\-\u200c\u200d]+$/u;
+  const DICTIONARY_LETTER_RE = /\p{L}/u;
+  const DICTIONARY_PATTERNS = [
+    /^(?:define|definition of|meaning of)\s+(.+?)[?.!。？！]*$/i,
+    /^what (?:does|do) (.+?) mean[?.!。？！]*$/i,
+    /^what(?:'s| is) the (?:definition|meaning) of (.+?)[?.!。？！]*$/i
+  ];
+  const DICTIONARY_SCRIPT_TESTS = [
+    [/[\u0980-\u09FF]/, 'bn'],
+    [/[\u0900-\u097F]/, 'hi'],
+    [/[\u0B80-\u0BFF]/, 'ta'],
+    [/[\u0C00-\u0C7F]/, 'te'],
+    [/[\u0E00-\u0E7F]/, 'th'],
+    [/[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF]/, 'ja'],
+    [/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/, 'ko'],
+    [/[\u0400-\u04FF]/, 'ru'],
+    [/[\u4E00-\u9FFF\u3400-\u4DBF]/, 'zh']
+  ];
 
   const cleanText = (value, limit = 700) => String(value || '')
     .replace(/<[^>]*>/g, ' ')
@@ -677,8 +722,293 @@
     return {docs, answer, suggestion: prismSuggest(index, query), called: true, took_ms: tookMs};
   }
 
+  function cleanDictionaryWord(raw) {
+    let word = String(raw || '').trim().replace(/\s+/g, ' ');
+    word = word.replace(/^[\s"'“”‘’]+|[\s"'“”‘’]+$/g, '')
+      .replace(/[?.!。？！,;:]+$/g, '')
+      .replace(/^[\s'’\-]+|[\s'’\-]+$/g, '')
+      .toLowerCase();
+    if (!word || word.length > 60) return '';
+    if (!DICTIONARY_WORD_RE.test(word) || !DICTIONARY_LETTER_RE.test(word)) return '';
+    return word;
+  }
+
+  function dictionaryWord(query) {
+    const text = String(query || '').trim().replace(/\s+/g, ' ');
+    if (!text || text.length > 60) return '';
+    for (const pattern of DICTIONARY_PATTERNS) {
+      const match = pattern.exec(text);
+      if (match) return cleanDictionaryWord(match[1]);
+    }
+    return cleanDictionaryWord(text);
+  }
+
+  const dictionaryCache = new Map();
+
+  function dictionaryLanguageInfo(code) {
+    const info = DICTIONARY_LANGUAGES[code];
+    return info ? {code, name: info.name, native: info.native} : {code, name: code, native: code};
+  }
+
+  function detectDictionaryLanguage(word) {
+    const text = String(word || '');
+    if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text)) {
+      if (/[ٹڈڑںےھۓ۔]/.test(text)) return 'ur';
+      if (/[پچژگکی]/.test(text)) return 'fa';
+      return 'ar';
+    }
+    for (const [pattern, code] of DICTIONARY_SCRIPT_TESTS) {
+      if (pattern.test(text)) return code;
+    }
+    if (/[ơưđạảấầẩẫậẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i.test(text)) return 'vi';
+    return 'en';
+  }
+
+  function dictionaryLanguage(word, requested) {
+    const code = String(requested || 'auto').trim().toLowerCase();
+    return has(DICTIONARY_LANGUAGES, code) ? code : detectDictionaryLanguage(word);
+  }
+
+  function cleanWordList(value, limit = 12) {
+    if (!Array.isArray(value)) return [];
+    const result = [];
+    const seen = new Set();
+    for (const item of value) {
+      const raw = item && typeof item === 'object' ? (item.word || item.text || '') : item;
+      const wordText = cleanText(raw, 40);
+      if (wordText && !seen.has(wordText.toLowerCase())) {
+        seen.add(wordText.toLowerCase());
+        result.push(wordText);
+      }
+      if (result.length >= limit) break;
+    }
+    return result;
+  }
+
+  function pickAudio(items) {
+    if (!Array.isArray(items)) return '';
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      let audio = String(item.audio || '').trim();
+      if (!audio) continue;
+      if (audio.startsWith('//')) audio = 'https:' + audio;
+      if (/^https?:\/\//.test(audio)) return audio.slice(0, 300);
+    }
+    return '';
+  }
+
+  function pushUnique(list, values, limit = 8) {
+    for (const value of values) {
+      if (list.length >= limit) break;
+      if (!list.some(item => item.toLowerCase() === value.toLowerCase())) list.push(value);
+    }
+  }
+
+  function buildDictionaryAnswer(word, payload, language = 'en') {
+    const entries = (Array.isArray(payload) ? payload : [])
+      .filter(item => item && Array.isArray(item.meanings) && item.meanings.length);
+    if (!entries.length) return null;
+    const display = cleanText(entries[0].word || word, 60) || word;
+    let phonetic = '';
+    let audio = '';
+    for (const entry of entries) {
+      if (!phonetic) phonetic = cleanText(entry.phonetic || '', 40);
+      const phonetics = entry.phonetics || [];
+      if (!phonetic) {
+        const hit = phonetics.find(item => item && item.text);
+        if (hit) phonetic = cleanText(hit.text, 40);
+      }
+      if (!audio) audio = pickAudio(phonetics);
+    }
+    const meanings = [];
+    const byPart = new Map();
+    const synonyms = [];
+    const antonyms = [];
+    let total = 0;
+    for (const entry of entries) {
+      for (const meaning of entry.meanings) {
+        if (!meaning || meanings.length >= 6 || total >= 12) continue;
+        const part = cleanText(meaning.partOfSpeech || '', 30) || 'word';
+        let target = byPart.get(part);
+        if (!target) {
+          if (meanings.length >= 6) continue;
+          target = {part_of_speech: part, definitions: [], synonyms: [], antonyms: []};
+          byPart.set(part, target);
+          meanings.push(target);
+        }
+        const partWords = cleanWordList(meaning.synonyms);
+        const partOpposites = cleanWordList(meaning.antonyms);
+        for (const item of meaning.definitions || []) {
+          if (!item || !item.definition || target.definitions.length >= 4 || total >= 12) continue;
+          const definition = cleanText(item.definition, 400);
+          if (!definition) continue;
+          const entryDef = {definition};
+          const example = cleanText(item.example || '', 240);
+          if (example) entryDef.example = example;
+          target.definitions.push(entryDef);
+          total += 1;
+          partWords.push(...cleanWordList(item.synonyms));
+          partOpposites.push(...cleanWordList(item.antonyms));
+        }
+        pushUnique(target.synonyms, partWords, 8);
+        pushUnique(target.antonyms, partOpposites, 8);
+        pushUnique(synonyms, target.synonyms, 12);
+        pushUnique(antonyms, target.antonyms, 12);
+      }
+    }
+    const kept = meanings.filter(item => item.definitions.length);
+    if (!kept.length) return null;
+    const first = kept[0];
+    const text = display + ' (' + first.part_of_speech + '): ' + first.definitions[0].definition;
+    const url = 'https://en.wiktionary.org/wiki/' + encodeURIComponent(display.toLowerCase().replace(/ /g, '_'));
+    return {
+      kind: 'dictionary',
+      label: 'Dictionary',
+      word: display,
+      phonetic,
+      audio,
+      language: dictionaryLanguageInfo(language),
+      meanings: kept,
+      synonyms,
+      antonyms,
+      text,
+      citations: [{title: 'Wiktionary: ' + display, url, domain: 'en.wiktionary.org'}],
+      note: 'Definitions from Wiktionary, through the Free Dictionary API. Check the source for more senses.'
+    };
+  }
+
+  function pickSupportedDictionaryLanguage(payload) {
+    const entries = payload && Array.isArray(payload.entries) ? payload.entries : [];
+    const usable = entries.filter(item => item && item.language && Array.isArray(item.senses)
+      && item.senses.some(sense => sense && sense.definition));
+    for (const skipEnglish of [true, false]) {
+      for (const item of usable) {
+        const code = String(item.language.code || '').toLowerCase();
+        if (!has(DICTIONARY_LANGUAGES, code)) continue;
+        if (skipEnglish && code === 'en') continue;
+        return code;
+      }
+    }
+    return '';
+  }
+
+  function buildFreedictionaryAnswer(word, payload, language) {
+    if (!payload || typeof payload !== 'object') return null;
+    const rawEntries = Array.isArray(payload.entries) ? payload.entries : [];
+    const usable = rawEntries.filter(item => item && Array.isArray(item.senses));
+    let entries = usable.filter(item => item.language && String(item.language.code || '').toLowerCase() === language);
+    if (!entries.length) entries = usable;
+    if (!entries.length) return null;
+    const entryLang = entries[0].language && typeof entries[0].language === 'object' ? entries[0].language : {};
+    const actual = String(entryLang.code || language).toLowerCase();
+    const info = has(DICTIONARY_LANGUAGES, actual)
+      ? dictionaryLanguageInfo(actual)
+      : {code: actual, name: String(entryLang.name || actual), native: String(entryLang.name || actual)};
+    const display = cleanText(payload.word || word, 60) || word;
+    let phonetic = '';
+    let audio = '';
+    for (const entry of entries) {
+      for (const item of entry.pronunciations || []) {
+        if (!item || typeof item !== 'object') continue;
+        if (!phonetic && String(item.type || '').toLowerCase() === 'ipa' && item.text) phonetic = cleanText(item.text, 40);
+        if (!audio) audio = pickAudio([item]);
+      }
+      if (phonetic && audio) break;
+    }
+    const meanings = [];
+    const byPart = new Map();
+    const synonyms = [];
+    const antonyms = [];
+    let total = 0;
+    for (const entry of entries) {
+      for (const sense of entry.senses || []) {
+        if (!sense || meanings.length >= 6 || total >= 12) continue;
+        const part = cleanText(entry.partOfSpeech || '', 30) || 'word';
+        let target = byPart.get(part);
+        if (!target) {
+          if (meanings.length >= 6) continue;
+          target = {part_of_speech: part, definitions: [], synonyms: [], antonyms: []};
+          byPart.set(part, target);
+          meanings.push(target);
+        }
+        if (!sense.definition || target.definitions.length >= 4 || total >= 12) continue;
+        const definition = cleanText(sense.definition, 400);
+        if (!definition) continue;
+        const entryDef = {definition};
+        const example = Array.isArray(sense.examples)
+          ? sense.examples.map(item => cleanText(item, 240)).find(Boolean) : '';
+        if (example) entryDef.example = example;
+        target.definitions.push(entryDef);
+        total += 1;
+        pushUnique(target.synonyms, cleanWordList(sense.synonyms), 8);
+        pushUnique(target.antonyms, cleanWordList(sense.antonyms), 8);
+        pushUnique(synonyms, target.synonyms, 12);
+        pushUnique(antonyms, target.antonyms, 12);
+      }
+    }
+    const kept = meanings.filter(item => item.definitions.length);
+    if (!kept.length) return null;
+    const first = kept[0];
+    const text = display + ' (' + first.part_of_speech + '): ' + first.definitions[0].definition;
+    let url = String(payload.source && payload.source.url || '');
+    if (!/^https:\/\/en\.wiktionary\.org\//.test(url)) {
+      url = 'https://en.wiktionary.org/wiki/' + encodeURIComponent(display.toLowerCase().replace(/ /g, '_'));
+    }
+    const domain = domainFromUrl(url) || 'en.wiktionary.org';
+    return {
+      kind: 'dictionary',
+      label: 'Dictionary',
+      word: display,
+      phonetic,
+      audio,
+      language: info,
+      meanings: kept,
+      synonyms,
+      antonyms,
+      text,
+      citations: [{title: 'Wiktionary: ' + display, url, domain}],
+      note: 'Definitions from English Wiktionary, through Free Dictionary API (freedictionaryapi.com). Check the source for more senses.'
+    };
+  }
+
+  async function dictionaryFallback(query, rawLang = 'auto') {
+    const word = dictionaryWord(query);
+    if (!word) return {docs: [], answer: null, called: false};
+    const requested = String(rawLang || 'auto').trim().toLowerCase();
+    const language = dictionaryLanguage(word, requested);
+    const key = language + ':' + word;
+    if (dictionaryCache.has(key)) return {docs: [], answer: dictionaryCache.get(key), called: true};
+    const fetchJson = async url => {
+      const response = await fetch(url, {headers: {'Accept': 'application/json'}});
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error('Dictionary request failed.');
+      return response.json();
+    };
+    let answer = null;
+    if (language === 'en') {
+      try {
+        const payload = await fetchJson(DICTIONARY_API + encodeURIComponent(word));
+        if (payload) answer = buildDictionaryAnswer(word, payload);
+      } catch {
+        answer = null;
+      }
+    }
+    if (!answer) {
+      const payload = await fetchJson(MULTI_DICTIONARY_API + language + '/' + encodeURIComponent(word));
+      if (payload) answer = buildFreedictionaryAnswer(word, payload, language);
+    }
+    if (!answer && !has(DICTIONARY_LANGUAGES, requested)) {
+      const payload = await fetchJson(MULTI_DICTIONARY_API + 'all/' + encodeURIComponent(word));
+      const fallbackLanguage = pickSupportedDictionaryLanguage(payload);
+      if (fallbackLanguage) answer = buildFreedictionaryAnswer(word, payload, fallbackLanguage);
+    }
+    if (dictionaryCache.size >= 200) dictionaryCache.delete(dictionaryCache.keys().next().value);
+    dictionaryCache.set(key, answer);
+    return {docs: [], answer, called: true};
+  }
+
   async function weatherFallback(query) {
-    if (!WEATHER_RE.test(query)) return {docs: [], answer: null, called: false};
+    if (!WEATHER_RE.test(query) || dictionaryWord(query)) return {docs: [], answer: null, called: false};
     let location = '';
     const match = query.match(/\b(?:in|for|at)\s+([A-Za-z0-9À-ÿ][\w .,'\-]{1,60}?)(?:\s+(?:today|now|tomorrow|this week|right now|tonight))?\s*[?]?$/i);
     if (match) {
@@ -1474,7 +1804,7 @@
 
   /* ---------- Search orchestration ---------- */
 
-  async function prismStaticSearch(rawQuery, rawLimit = 20) {
+  async function prismStaticSearch(rawQuery, rawLimit = 20, rawLang = 'auto') {
     const query = String(rawQuery || '').trim();
     const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 20, 100));
     if (!query) {
@@ -1490,7 +1820,8 @@
 
     const jobs = {
       prism: prismFallback(query, limit),
-      weather: weatherFallback(query)
+      weather: weatherFallback(query),
+      dictionary: dictionaryFallback(query, rawLang)
     };
     const settled = await Promise.all(Object.entries(jobs).map(async ([name, promise]) => {
       try {
@@ -1502,18 +1833,22 @@
     const sources = {};
     for (const [name, value] of settled) sources[name] = value;
     const errors = [];
-    for (const [key, label] of [['prism', 'Prism Index'], ['weather', 'wttr.in']]) {
+    for (const [key, label] of [['prism', 'Prism Index'], ['weather', 'wttr.in'], ['dictionary', 'Dictionary']]) {
       const source = sources[key] || {};
       if (source.error) errors.push({provider: label, message: source.error});
     }
 
     const weather = sources.weather || {};
     const prism = sources.prism || {};
+    const dictionary = sources.dictionary || {};
     let answer = null;
     let answerSource = null;
     if (weather.answer) {
       answer = weather.answer;
       answerSource = 'Live weather';
+    } else if (dictionary.answer) {
+      answer = dictionary.answer;
+      answerSource = 'Dictionary';
     } else if (prism.answer) {
       answer = prism.answer;
       answerSource = 'Prism Index';
@@ -1533,7 +1868,7 @@
       }
     }
     const results = docs.slice(0, limit);
-    if (!results.length) {
+    if (!results.length && !(answer && answer.kind === 'dictionary')) {
       answer = null;
       answerSource = null;
     }
