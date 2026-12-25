@@ -14,9 +14,10 @@
     <p class="motto">Search beyond <em>the surface.</em></p>
 
     <form id="search-form" class="search-box" role="search">
-      <input id="query-input" type="search" placeholder="Search…" autocomplete="off" aria-label="Search" />
+      <input id="query-input" type="search" placeholder="Search…" autocomplete="off" aria-label="Search" aria-autocomplete="list" aria-controls="autocomplete-list" aria-expanded="false" />
       <button type="submit" class="search-button">Search</button>
     </form>
+    <ul id="autocomplete-list" class="autocomplete-list" role="listbox" hidden></ul>
 
     <section class="results" id="results" aria-live="polite" hidden>
       <div class="results-head">
@@ -32,7 +33,7 @@
         <p class="answer-note" id="answer-note"></p>
       </section>
 
-      <div class="source-list" id="source-list"></div>
+      <div class="source-list" id="source-list" aria-live="polite" aria-label="Search results"></div>
       <p class="results-footer" id="results-footer">Answers are copied or condensed from sources. Check the links.</p>
     </section>
   </main>

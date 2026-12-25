@@ -108,10 +108,11 @@ function showAnswer(data) {
 
 function renderSource(doc, query) {
   const date = doc.published ? formatDate(doc.published) : formatDate(doc.fetched_at);
-  const meta = [doc.domain, doc.provider, date].filter(Boolean).map(escapeHTML).join(' <span>·</span> ');
+  const meta = [doc.site_name || doc.domain, doc.provider, date, doc.language].filter(Boolean).map(escapeHTML).join(' <span>·</span> ');
   const snippet = doc.snippet || doc.description || 'No snippet available.';
+  const favicon = doc.domain ? `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" onerror="this.style.display='none'" />` : '';
   return `<article class="source">
-    <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer">${escapeHTML(doc.title || doc.url)} ↗</a>
+    <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
     <p class="source-desc">${highlightTerms(snippet, query)}</p>
     <div class="source-meta">${meta}</div>
   </article>`;
@@ -202,10 +203,59 @@ async function runSearch(raw) {
   }
 }
 
+const autocompleteList = document.getElementById('autocomplete-list');
+let autocompleteTimer;
+async function updateAutocomplete() {
+  const query = input.value.trim();
+  if (query.length < 2) {
+    autocompleteList.hidden = true;
+    autocompleteList.innerHTML = '';
+    input.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  try {
+    const response = await fetch('/api/autocomplete?q=' + encodeURIComponent(query));
+    const items = await response.json();
+    if (!Array.isArray(items) || !items.length) {
+      autocompleteList.hidden = true;
+      autocompleteList.innerHTML = '';
+      input.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    autocompleteList.innerHTML = items.map(item => `<li role="option" tabindex="-1">${escapeHTML(item)}</li>`).join('');
+    autocompleteList.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    autocompleteList.querySelectorAll('li').forEach(li => {
+      li.addEventListener('mousedown', event => {
+        event.preventDefault();
+        input.value = li.textContent;
+        autocompleteList.hidden = true;
+        runSearch(input.value);
+      });
+    });
+  } catch {
+    autocompleteList.hidden = true;
+  }
+}
+input.addEventListener('input', () => {
+  clearTimeout(autocompleteTimer);
+  autocompleteTimer = setTimeout(updateAutocomplete, 150);
+});
+input.addEventListener('blur', () => {
+  setTimeout(() => { autocompleteList.hidden = true; input.setAttribute('aria-expanded', 'false'); }, 120);
+});
+
 document.getElementById('search-form').addEventListener('submit', event => {
   event.preventDefault();
+  autocompleteList.hidden = true;
   runSearch(input.value);
 });
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
 
 document.querySelector('.brand')?.addEventListener('click', () => {
   document.body.classList.remove('searching');
