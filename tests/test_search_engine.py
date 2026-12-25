@@ -549,6 +549,55 @@ vm.runInContext(fs.readFileSync('static-search.js', 'utf8'), context);
         self.assertGreater(payload["total"], 0)
         self.assertIsNone(payload["exact"])
 
+class IdiomAndWeatherTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+        prism_engine._cache["mtime"] = None
+        prism_engine._cache["data"] = None
+
+    def test_idiom_dictionary_word_and_answer(self):
+        self.assertEqual(server.dictionary_word("raining cats and dogs"), "raining cats and dogs")
+        answer = server.build_idiom_answer("raining cats and dogs")
+        self.assertEqual(answer["kind"], "dictionary")
+        self.assertEqual(answer["word"], "raining cats and dogs")
+        self.assertEqual(answer["meanings"][0]["part_of_speech"], "idiom")
+        self.assertIn("Very heavily", answer["meanings"][0]["definitions"][0]["definition"])
+        self.assertIn("\u09ae\u09c1\u09b7\u09b2\u09a7\u09be\u09b0\u09c7", answer["note"])
+
+    def test_idiom_dictionary_live_returns_without_network(self):
+        with patch.object(server, "live_get", side_effect=AssertionError("network should not run")):
+            result = server.dictionary_live("raining cats and dogs")
+        self.assertTrue(result["called"])
+        self.assertEqual(result["answer"]["kind"], "dictionary")
+        self.assertEqual(result["answer"]["word"], "raining cats and dogs")
+
+    def test_idiom_search_web_skips_web_results(self):
+        with patch.object(server, "weather_live", side_effect=AssertionError("weather should not run")), \
+             patch.object(server, "prism_live", side_effect=AssertionError("prism should not run")):
+            result = server.search_web("raining cats and dogs")
+        self.assertEqual(result["answer_source"], "Dictionary")
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["results"], [])
+
+    def test_weather_false_positive_guard_for_lowercase_phrase(self):
+        result = server.weather_live("raining cats and dogs")
+        self.assertFalse(result["called"])
+        self.assertIsNone(result["answer"])
+
+    def test_weather_still_runs_with_capitalized_place(self):
+        with patch.object(server, "live_get", return_value=json.dumps({
+            "current_condition": [{"temp_C": "10", "temp_F": "50", "FeelsLikeC": "9",
+                                    "humidity": "80", "windspeedKmph": "12",
+                                    "weatherDesc": [{"value": "Light rain"}], "observation_time": "11:00 AM"}],
+            "nearest_area": [{"areaName": [{"value": "London"}]}],
+            "weather": [{"mintempC": "7", "maxtempC": "12"}],
+        })):
+            result = server.weather_live("London weather")
+        self.assertTrue(result["called"])
+        self.assertEqual(result["answer"]["kind"], "weather")
+
+
+
 
 if __name__ == "__main__":
     unittest.main()
