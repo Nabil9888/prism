@@ -51,14 +51,58 @@
   ];
   const IDIOM_DEFINITIONS = {
     'raining cats and dogs': {
-      word: 'raining cats and dogs',
-      phonetic: '',
+      word: 'raining cats and dogs', phonetic: '',
       text: 'raining cats and dogs (idiom): very heavily, almost always in the idiom "raining cats and dogs".',
       meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Very heavily (as an adverb), almost always in the idiom "raining cats and dogs".'}], synonyms: [], antonyms: []}],
-      synonyms: [],
-      antonyms: [],
-      language: {code: 'en', name: 'English', native: 'English'},
-      note: 'Idiom. Bengali: মুষলধারে.'
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom. Bengali: মুষলধারে.'
+    },
+    'break a leg': {
+      word: 'break a leg', phonetic: '',
+      text: 'break a leg (idiom): good luck, often said to performers before a show.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Good luck, often said to performers before a show.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
+    },
+    'piece of cake': {
+      word: 'piece of cake', phonetic: '',
+      text: 'piece of cake (idiom): something very easy to do.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Something very easy to do.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
+    },
+    'bite the bullet': {
+      word: 'bite the bullet', phonetic: '',
+      text: 'bite the bullet (idiom): to face a difficult situation with courage.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'To face a difficult situation with courage.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
+    },
+    'spill the beans': {
+      word: 'spill the beans', phonetic: '',
+      text: 'spill the beans (idiom): to reveal a secret.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'To reveal a secret.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
+    },
+    'under the weather': {
+      word: 'under the weather', phonetic: '',
+      text: 'under the weather (idiom): feeling ill or unwell.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Feeling ill or unwell.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
+    },
+    'cost an arm and a leg': {
+      word: 'cost an arm and a leg', phonetic: '',
+      text: 'cost an arm and a leg (idiom): to be very expensive.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'To be very expensive.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
+    },
+    'let the cat out of the bag': {
+      word: 'let the cat out of the bag', phonetic: '',
+      text: 'let the cat out of the bag (idiom): to reveal a secret.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'To reveal a secret.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
+    },
+    'hit the sack': {
+      word: 'hit the sack', phonetic: '',
+      text: 'hit the sack (idiom): to go to bed.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'To go to bed.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
     }
   };
   const DICTIONARY_SCRIPT_TESTS = [
