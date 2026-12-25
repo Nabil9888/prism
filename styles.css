@@ -23,12 +23,17 @@ main { max-width: 720px; margin: 0 auto; padding: 48px 20px; }
 body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; padding-bottom: 100px; }
 
 .brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   font-weight: 800;
   font-size: 40px;
   letter-spacing: -3px;
   margin: 0 0 20px;
   text-align: center;
 }
+.brand-logo { width: 52px; height: auto; flex: none; }
 .brand span { color: var(--green); }
 .motto {
   font-family: Georgia, 'Times New Roman', serif;
