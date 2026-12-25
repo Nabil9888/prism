@@ -48,10 +48,9 @@ function renderDictionary(answer) {
   }
   const parts = [];
   const phonetic = answer.phonetic ? `<span class="dict-phonetic">${escapeHTML(answer.phonetic)}</span>` : '';
-  const audio = answer.audio ? `<audio class="dict-audio" controls preload="none" src="${escapeHTML(safeLink(answer.audio))}"></audio>` : '';
   const lang = escapeHTML((answer.language && answer.language.code) || 'en');
   const pronounce = `<button type="button" class="dict-pronounce" data-word="${escapeHTML(answer.word || '')}" data-lang="${lang}">Pronounce</button>`;
-  if (phonetic || audio || pronounce) parts.push(`<div class="dict-head">${phonetic}${audio}${pronounce}</div>`);
+  if (phonetic || pronounce) parts.push(`<div class="dict-head">${phonetic}${pronounce}</div>`);
   const meanings = Array.isArray(answer.meanings) ? answer.meanings : [];
   if (meanings.length) {
     parts.push('<div class="dict-meanings">' + meanings.map(meaning => {
