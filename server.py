@@ -540,6 +540,8 @@ def weather_live(query: str) -> dict:
     else:
         location = re.sub(r"\b(weather|forecast|temperature|today|now|tomorrow|right now|what is the|what's the|how hot is it|how cold is it|in|at|for)\b", " ", query, flags=re.I)
         location = re.sub(r"\s+", " ", location).strip(" ?.")
+        if location and location == location.lower():
+            return {"docs": [], "answer": None, "called": False}
     if not location or len(location) > 80:
         return {"docs": [], "answer": None, "called": False}
 

@@ -1016,6 +1016,7 @@
     } else {
       location = query.replace(/\b(weather|forecast|temperature|today|now|tomorrow|right now|what is the|what's the|how hot is it|how cold is it|in|at|for)\b/gi, ' ')
         .replace(/\s+/g, ' ').replace(/^[ ?.]+|[ ?.]+$/g, '');
+      if (location && location === location.toLowerCase()) return {docs: [], answer: null, called: false};
     }
     if (!location || location.length > 80) return {docs: [], answer: null, called: false};
     const response = await fetch('https://wttr.in/' + encodeURIComponent(location) + '?format=j1', {headers: {'Accept': 'application/json'}});
