@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#f4f5f2" />
+  <title>Prism — Dictionary</title>
+  <meta name="description" content="Look up word meanings with Prism Dictionary." />
+  <link rel="stylesheet" href="styles.css?v=18" />
+</head>
+<body>
+  <main>
+    <h1 class="brand"><a href="index.html" class="brand-link">prism<span>.</span></a></h1>
+    <p class="motto">Dictionary</p>
+
+    <form id="search-form" class="search-box" role="search">
+      <input id="query-input" type="search" placeholder="Look up a word…" autocomplete="off" aria-label="Dictionary word" />
+      <button type="submit" class="search-button">Look up</button>
+    </form>
+
+    <section class="results" id="results" aria-live="polite" hidden>
+      <div class="results-head">
+        <h2 id="results-title"></h2>
+        <span id="result-count" class="result-count"></span>
+      </div>
+      <p class="search-suggestion" id="search-suggestion" hidden></p>
+
+      <section class="answer-card" id="answer-card" hidden>
+        <p class="answer-text" id="answer-text"></p>
+        <div class="dictionary" id="dictionary" hidden></div>
+        <div class="answer-citations" id="answer-citations"></div>
+        <p class="answer-note" id="answer-note"></p>
+      </section>
+
+      <div class="source-list" id="source-list"></div>
+      <p class="results-footer" id="results-footer">Definitions come from Wiktionary via <a href="https://dictionaryapi.dev/" target="_blank" rel="noopener noreferrer">dictionaryapi.dev</a> and FreeDictionaryAPI.</p>
+    </section>
+  </main>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="static-search.js?v=18"></script>
+  <script src="app.js?v=18"></script>
+</body>
+</html>

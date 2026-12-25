@@ -39,15 +39,53 @@ function toast(message) {
   toastTimer = setTimeout(() => node.classList.remove('show'), 2600);
 }
 
+function renderDictionary(answer) {
+  const node = document.getElementById('dictionary');
+  if (!answer || answer.kind !== 'dictionary') {
+    node.hidden = true;
+    node.innerHTML = '';
+    return;
+  }
+  const parts = [];
+  const phonetic = answer.phonetic ? `<span class="dict-phonetic">${escapeHTML(answer.phonetic)}</span>` : '';
+  const audio = answer.audio ? `<audio class="dict-audio" controls preload="none" src="${escapeHTML(safeLink(answer.audio))}"></audio>` : '';
+  if (phonetic || audio) parts.push(`<div class="dict-head">${phonetic}${audio}</div>`);
+  const meanings = Array.isArray(answer.meanings) ? answer.meanings : [];
+  if (meanings.length) {
+    parts.push('<div class="dict-meanings">' + meanings.map(meaning => {
+      const pos = escapeHTML(meaning.part_of_speech || 'word');
+      const defs = (meaning.definitions || []).map(def => {
+        const example = def.example ? `<div class="dict-example">“${escapeHTML(def.example)}”</div>` : '';
+        return `<li>${escapeHTML(def.definition || '')}${example}</li>`;
+      }).join('');
+      return `<div class="dict-meaning"><div class="dict-pos">${pos}</div><ol>${defs}</ol></div>`;
+    }).join('') + '</div>');
+  }
+  const renderWords = (label, values) => {
+    if (!Array.isArray(values) || !values.length) return '';
+    return `<div class="dict-words"><span class="dict-label">${label}</span>${values.map(value => `<span class="dict-chip">${escapeHTML(value)}</span>`).join('')}</div>`;
+  };
+  parts.push(renderWords('Synonyms', answer.synonyms));
+  parts.push(renderWords('Antonyms', answer.antonyms));
+  if (answer.language && answer.language.name) {
+    parts.push(`<p class="dict-language">Language: ${escapeHTML(answer.language.name)}${answer.language.native && answer.language.native !== answer.language.name ? ' (' + escapeHTML(answer.language.native) + ')' : ''}</p>`);
+  }
+  node.innerHTML = parts.join('');
+  node.hidden = false;
+}
+
 function showAnswer(data) {
   const card = document.getElementById('answer-card');
   const answer = data.answer;
   if (!answer || !answer.text) {
     card.hidden = true;
+    document.getElementById('dictionary').hidden = true;
+    document.getElementById('dictionary').innerHTML = '';
     return;
   }
   card.hidden = false;
   document.getElementById('answer-text').textContent = answer.text;
+  renderDictionary(answer);
   document.getElementById('answer-citations').innerHTML = (answer.citations || []).map((cite, index) =>
     `<a href="${escapeHTML(safeLink(cite.url))}" target="_blank" rel="noopener noreferrer"><b>${index + 1}</b>${escapeHTML(cite.domain || cite.title || 'source')} ↗</a>`
   ).join('');
@@ -88,6 +126,10 @@ function renderResults(data) {
   const list = document.getElementById('source-list');
   if (docs.length) {
     list.innerHTML = docs.map(doc => renderSource(doc, data.query)).join('');
+    return;
+  }
+  if (data.answer && data.answer.kind === 'dictionary') {
+    list.innerHTML = '';
     return;
   }
   if (data.answer && data.answer.kind === 'calculation') {
