@@ -194,8 +194,7 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   z-index: 10;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
-.dict-link { margin: 8px 0 0; font-size: 13px; }
-.dict-link a, .brand-link { color: inherit; text-decoration: none; }
+
 [hidden] { display: none !important; }
 
 @media (max-width: 600px) {
