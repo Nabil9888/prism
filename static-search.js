@@ -52,8 +52,8 @@
   const IDIOM_DEFINITIONS = {
     'raining cats and dogs': {
       word: 'raining cats and dogs', phonetic: '',
-      text: 'raining cats and dogs (idiom): very heavily, almost always in the idiom "raining cats and dogs".',
-      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Very heavily (as an adverb), almost always in the idiom "raining cats and dogs".'}], synonyms: [], antonyms: []}],
+      text: 'raining cats and dogs (idiom): raining very heavily.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Raining very heavily.'}], synonyms: [], antonyms: []}],
       synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom. Bengali: মুষলধারে.'
     },
     'break a leg': {
@@ -235,6 +235,12 @@
       text: 'when pigs fly (idiom): never.',
       meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Never.'}], synonyms: [], antonyms: []}],
       synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
+    },
+    'cats and dogs': {
+      word: 'cats and dogs', phonetic: '',
+      text: 'cats and dogs (idiom): raining very heavily.',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Raining very heavily.'}], synonyms: [], antonyms: []}],
+      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom. Bengali: মুষলধারে.'
     }
   };
   const DICTIONARY_SCRIPT_TESTS = [
