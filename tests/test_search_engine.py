@@ -561,7 +561,7 @@ class IdiomAndWeatherTests(unittest.TestCase):
         self.assertEqual(answer["kind"], "dictionary")
         self.assertEqual(answer["word"], "raining cats and dogs")
         self.assertEqual(answer["meanings"][0]["part_of_speech"], "idiom")
-        self.assertIn("Very heavily", answer["meanings"][0]["definitions"][0]["definition"])
+        self.assertIn("Raining very heavily", answer["meanings"][0]["definitions"][0]["definition"])
         self.assertIn("\u09ae\u09c1\u09b7\u09b2\u09a7\u09be\u09b0\u09c7", answer["note"])
 
     def test_idiom_dictionary_live_returns_without_network(self):
