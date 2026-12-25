@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="styles.css?v=20" />
 </head>
 <body>
+  <a class="skip-link" href="#results">Skip to results</a>
   <main>
     <h1 class="brand">prism<span>.</span></h1>
     <p class="motto">Search beyond <em>the surface.</em></p>
@@ -19,7 +20,7 @@
     </form>
     <ul id="autocomplete-list" class="autocomplete-list" role="listbox" hidden></ul>
 
-    <section class="results" id="results" aria-live="polite" hidden>
+    <section class="results" id="results" aria-live="polite" hidden tabindex="-1">
       <div class="results-head">
         <h2 id="results-title"></h2>
         <span id="result-count" class="result-count"></span>
@@ -39,6 +40,6 @@
   </main>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=18"></script>
-  <script src="app.js?v=21"></script>
+  <script src="app.js?v=22"></script>
 </body>
 </html>

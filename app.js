@@ -153,6 +153,8 @@ function renderResults(data) {
   }
   const errors = (data.errors || []).map(error => `${error.provider}: ${String(error.message || '').slice(0, 80)}`).join('; ');
   list.innerHTML = `<div class="source-empty">No results found${errors ? ` (${escapeHTML(errors)})` : ''}. Try different words or check the spelling.</div>`;
+  const resultsSection = document.getElementById('results');
+  if (resultsSection && !resultsSection.hidden) resultsSection.focus({preventScroll: true});
 }
 
 async function runSearch(raw) {
@@ -184,6 +186,7 @@ async function runSearch(raw) {
     }
     if (!response.ok || data.error) throw new Error(data.error || 'Search request failed.');
     renderResults(data);
+    document.getElementById('results')?.focus({preventScroll: true});
   } catch (error) {
     let fallback = null;
     if (typeof window.prismStaticSearch === 'function') {
@@ -195,6 +198,7 @@ async function runSearch(raw) {
     }
     if (fallback && (fallback.total > 0 || fallback.answer || !(fallback.errors || []).length)) {
       renderResults(fallback);
+      document.getElementById('results')?.focus({preventScroll: true});
       return;
     }
     document.getElementById('answer-card').hidden = true;
