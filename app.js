@@ -74,15 +74,6 @@ function renderDictionary(answer) {
   node.innerHTML = parts.join('');
   const pronounceButton = node.querySelector('.dict-pronounce');
   if (pronounceButton && 'speechSynthesis' in window) {
-    const updatePronounceState = () => {
-      const lang = pronounceButton.dataset.lang || 'en';
-      const voices = window.speechSynthesis.getVoices();
-      const hasVoice = !voices.length || voices.some(voice => voice.lang.toLowerCase().startsWith(lang.toLowerCase().split('-')[0]));
-      pronounceButton.disabled = !hasVoice;
-      pronounceButton.textContent = hasVoice ? 'Pronounce' : 'Pronounce (not supported)';
-    };
-    updatePronounceState();
-    window.speechSynthesis.addEventListener('voiceschanged', updatePronounceState);
     pronounceButton.addEventListener('click', () => {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(pronounceButton.dataset.word || '');
