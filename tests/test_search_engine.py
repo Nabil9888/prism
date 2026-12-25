@@ -305,7 +305,7 @@ class ServerTests(unittest.TestCase):
         seen.clear()
         with patch.object(server, "live_get", side_effect=fake_get):
             automatic = server.dictionary_live("hola", "auto")
-        self.assertEqual(seen[0], "https://api.dictionaryapi.dev/api/v2/entries/en/hola")
+        self.assertEqual(seen[0], "https://api.opendictionary.dev/api/v2/entries/en/hola")
         self.assertEqual(seen[1], "https://freedictionaryapi.com/api/v1/entries/en/hola")
         self.assertTrue(seen[2].startswith("https://freedictionaryapi.com/api/v1/entries/all/hola"))
         self.assertEqual(automatic["answer"]["language"]["code"], "es")

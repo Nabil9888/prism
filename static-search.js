@@ -15,7 +15,7 @@
   ]);
   const ANSWER_PREFIXES = /^(what(?:'s| is| are)|who (?:is|was|are|were)|define|meaning of|tell me about|explain|calculate|compute|solve)\b[\s:]*/i;
   const WEATHER_RE = /\b(weather|forecast|temperature|how (?:hot|cold)|raining|rain|snowing|snow)\b/i;
-  const DICTIONARY_API = 'https://api.dictionaryapi.dev/api/v2/entries/en/';
+  const DICTIONARY_API = 'https://api.opendictionary.dev/api/v2/entries/en/';
   const MULTI_DICTIONARY_API = 'https://freedictionaryapi.com/api/v1/entries/';
   const DICTIONARY_LANGUAGES = {
     en: {name: 'English', native: 'English'},
