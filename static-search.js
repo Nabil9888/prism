@@ -1818,29 +1818,30 @@
         providers: [{name: 'Local calculator', status: 'ok', count: 1}], errors: []};
     }
 
-    const jobs = {
-      prism: prismFallback(query, limit),
-      weather: weatherFallback(query),
-      dictionary: dictionaryFallback(query, rawLang)
-    };
-    const settled = await Promise.all(Object.entries(jobs).map(async ([name, promise]) => {
-      try {
-        return [name, await promise];
-      } catch (error) {
-        return [name, {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}];
-      }
-    }));
-    const sources = {};
-    for (const [name, value] of settled) sources[name] = value;
     const errors = [];
-    for (const [key, label] of [['prism', 'Prism Index'], ['weather', 'wttr.in'], ['dictionary', 'Dictionary']]) {
-      const source = sources[key] || {};
-      if (source.error) errors.push({provider: label, message: source.error});
+    let dictionary = {docs: [], answer: null, called: false};
+    try {
+      dictionary = await dictionaryFallback(query, rawLang);
+    } catch (error) {
+      dictionary = {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)};
+    }
+    if (dictionary.error) errors.push({provider: 'Dictionary', message: dictionary.error});
+
+    let prism = {docs: [], answer: null, called: false, took_ms: 0, suggestion: null};
+    let weather = {docs: [], answer: null, called: false};
+    if (!dictionary.answer) {
+      const settled = await Promise.all([
+        prismFallback(query, limit).then(value => ['prism', value]).catch(error => ['prism', {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}]),
+        weatherFallback(query).then(value => ['weather', value]).catch(error => ['weather', {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}])
+      ]);
+      const sources = {};
+      for (const [name, value] of settled) sources[name] = value;
+      prism = sources.prism || prism;
+      weather = sources.weather || weather;
+      if (prism.error) errors.push({provider: 'Prism Index', message: prism.error});
+      if (weather.error) errors.push({provider: 'wttr.in', message: weather.error});
     }
 
-    const weather = sources.weather || {};
-    const prism = sources.prism || {};
-    const dictionary = sources.dictionary || {};
     let answer = null;
     let answerSource = null;
     if (weather.answer) {
@@ -1859,7 +1860,10 @@
 
     const docs = [];
     const seen = new Set();
-    const lists = weather.answer ? [weather.docs || []] : [prism.docs || [], weather.docs || []];
+    let lists = [];
+    if (weather.answer) lists = [weather.docs || []];
+    else if (dictionary.answer) lists = [];
+    else lists = [prism.docs || [], weather.docs || []];
     for (const list of lists) {
       for (const doc of list) {
         if (!doc || !doc.url || seen.has(doc.url)) continue;
@@ -1868,14 +1872,14 @@
       }
     }
     const results = docs.slice(0, limit);
-    if (!results.length && !(answer && answer.kind === 'dictionary')) {
+    if (!results.length && !(answer && answer.kind === 'dictionary') && !(answer && answer.kind === 'weather')) {
       answer = null;
       answerSource = null;
     }
     return {
       query, total: results.length, results, answer, answer_source: answerSource,
-      suggestion: weather.answer ? null : (prism.suggestion || null),
-      providers: [], errors, took_ms: weather.answer ? 0 : (prism.took_ms || 0)
+      suggestion: (weather.answer || dictionary.answer) ? null : (prism.suggestion || null),
+      providers: [], errors, took_ms: (weather.answer || dictionary.answer) ? 0 : (prism.took_ms || 0)
     };
   }
 

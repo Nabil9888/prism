@@ -1168,16 +1168,17 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         results = list(weather.get("docs") or [])[:limit]
         answer, answer_source = weather["answer"], "Live weather"
     elif dictionary.get("answer"):
-        results = list(prism.get("docs") or [])[:limit]
+        results = []
         answer, answer_source = dictionary["answer"], "Dictionary"
     else:
         results = list(prism.get("docs") or [])[:limit]
         answer = prism.get("answer") if results else None
         answer_source = "Prism Index" if answer else None
-    suggestion = prism.get("suggestion") if not weather.get("answer") else None
+    suggestion = prism.get("suggestion") if (not weather.get("answer") and not dictionary.get("answer")) else None
+    took_ms = prism.get("took_ms", 0.0) if (not weather.get("answer") and not dictionary.get("answer")) else 0.0
     return {"query": query, "total": len(results), "results": results, "answer": answer,
             "answer_source": answer_source, "suggestion": suggestion, "providers": provider_status,
-            "errors": errors, "took_ms": prism.get("took_ms", 0.0) if not weather.get("answer") else 0.0}
+            "errors": errors, "took_ms": took_ms}
 
 
 class Handler(SimpleHTTPRequestHandler):
