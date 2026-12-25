@@ -69,6 +69,27 @@ DICTIONARY_LANGUAGES = (
     ("sw", "Swahili", "Kiswahili"),
 )
 DICTIONARY_LANGUAGE_NAMES = {code: (name, native) for code, name, native in DICTIONARY_LANGUAGES}
+IDIOM_DEFINITIONS = {
+    "raining cats and dogs": {
+        "word": "raining cats and dogs",
+        "phonetic": "",
+        "text": "raining cats and dogs (idiom): very heavily, almost always in the idiom \"raining cats and dogs\".",
+        "meanings": [
+            {
+                "part_of_speech": "idiom",
+                "definitions": [
+                    {"definition": "Very heavily (as an adverb), almost always in the idiom \"raining cats and dogs\"."}
+                ],
+                "synonyms": [],
+                "antonyms": [],
+            }
+        ],
+        "synonyms": [],
+        "antonyms": [],
+        "language_code": "en",
+        "note": "Idiom. Bengali: মুষলধারে.",
+    }
+}
 DICTIONARY_PATTERNS = (
     re.compile(r"^(?:define|definition of|meaning of)\s+(.+?)[?.!。？！]*$", re.I),
     re.compile(r"^what (?:does|do) (.+?) mean[?.!。？！]*$", re.I),
@@ -255,6 +276,8 @@ def dictionary_language_info(code: str) -> dict:
 def dictionary_word(query: str) -> str:
     """Return the word to look up, or '' when the query is not a dictionary lookup."""
     text = re.sub(r"\s+", " ", (query or "").strip())
+    if text.lower() in IDIOM_DEFINITIONS:
+        return text.lower()
     if not text or len(text) > 60:
         return ""
     for pattern in DICTIONARY_PATTERNS:
@@ -294,6 +317,20 @@ def _pick_audio(items) -> str:
         if audio.startswith("https://") or audio.startswith("http://"):
             return audio[:300]
     return ""
+
+
+def build_idiom_answer(word: str) -> dict | None:
+    item = IDIOM_DEFINITIONS.get((word or "").lower())
+    if not item:
+        return None
+    code = item.get("language_code", "en")
+    return {
+        "kind": "dictionary", "label": "Dictionary", "word": item["word"], "phonetic": item.get("phonetic", ""),
+        "audio": "", "language": dictionary_language_info(code), "meanings": item["meanings"],
+        "synonyms": item.get("synonyms", []), "antonyms": item.get("antonyms", []), "text": item["text"],
+        "citations": [{"title": "Idiom: " + item["word"], "url": "https://en.wiktionary.org/wiki/" + urllib.parse.quote(item["word"].replace(" ", "_")), "domain": "en.wiktionary.org"}],
+        "note": item.get("note", ""),
+    }
 
 
 def build_dictionary_answer(word: str, payload, language: str = "en") -> dict | None:
@@ -489,6 +526,8 @@ def dictionary_live(query: str, lang: str = "auto") -> dict:
     word = dictionary_word(query)
     if not word:
         return {"docs": [], "answer": None, "called": False}
+    if word in IDIOM_DEFINITIONS:
+        return {"docs": [], "answer": build_idiom_answer(word), "called": True}
     requested = (lang or "auto").strip().lower()
     language = dictionary_language(word, requested)
     cache_key = "dictionary:" + language + ":" + word

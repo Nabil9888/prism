@@ -49,6 +49,18 @@
     /^what (?:does|do) (.+?) mean[?.!。？！]*$/i,
     /^what(?:'s| is) the (?:definition|meaning) of (.+?)[?.!。？！]*$/i
   ];
+  const IDIOM_DEFINITIONS = {
+    'raining cats and dogs': {
+      word: 'raining cats and dogs',
+      phonetic: '',
+      text: 'raining cats and dogs (idiom): very heavily, almost always in the idiom "raining cats and dogs".',
+      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Very heavily (as an adverb), almost always in the idiom "raining cats and dogs".'}], synonyms: [], antonyms: []}],
+      synonyms: [],
+      antonyms: [],
+      language: {code: 'en', name: 'English', native: 'English'},
+      note: 'Idiom. Bengali: মুষলধারে.'
+    }
+  };
   const DICTIONARY_SCRIPT_TESTS = [
     [/[\u0980-\u09FF]/, 'bn'],
     [/[\u0900-\u097F]/, 'hi'],
@@ -735,6 +747,7 @@
 
   function dictionaryWord(query) {
     const text = String(query || '').trim().replace(/\s+/g, ' ');
+    if (IDIOM_DEFINITIONS[text.toLowerCase()]) return text.toLowerCase();
     if (!text || text.length > 60) return '';
     for (const pattern of DICTIONARY_PATTERNS) {
       const match = pattern.exec(text);
@@ -974,6 +987,17 @@
   async function dictionaryFallback(query, rawLang = 'auto') {
     const word = dictionaryWord(query);
     if (!word) return {docs: [], answer: null, called: false};
+    const idiom = IDIOM_DEFINITIONS[word];
+    if (idiom) {
+      const answer = {
+        kind: 'dictionary', label: 'Dictionary', word: idiom.word, phonetic: idiom.phonetic,
+        audio: '', language: idiom.language, meanings: idiom.meanings,
+        synonyms: idiom.synonyms, antonyms: idiom.antonyms, text: idiom.text,
+        citations: [{title: 'Idiom: ' + idiom.word, url: 'https://en.wiktionary.org/wiki/' + encodeURIComponent(idiom.word.replace(/ /g, '_')), domain: 'en.wiktionary.org'}],
+        note: idiom.note
+      };
+      return {docs: [], answer, called: true};
+    }
     const requested = String(rawLang || 'auto').trim().toLowerCase();
     const language = dictionaryLanguage(word, requested);
     const key = language + ':' + word;
