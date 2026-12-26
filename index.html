@@ -10,18 +10,20 @@
   <link rel="apple-touch-icon" href="icon-192.png" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
-  <link rel="stylesheet" href="styles.css?v=22" />
+  <link rel="stylesheet" href="styles.css?v=23" />
 </head>
 <body>
   <main>
     <h1 class="brand">prism<span>.</span></h1>
     <p class="motto">Search beyond <em>the surface.</em></p>
 
-    <form id="search-form" class="search-box" role="search">
-      <input id="query-input" type="search" placeholder="Search…" autocomplete="off" aria-label="Search" aria-autocomplete="list" aria-controls="autocomplete-list" aria-expanded="false" />
-      <button type="submit" class="search-button">Search</button>
-    </form>
-    <ul id="autocomplete-list" class="autocomplete-list" role="listbox" hidden></ul>
+    <div class="search-wrap">
+      <form id="search-form" class="search-box" role="search">
+        <input id="query-input" type="search" placeholder="Search…" autocomplete="off" aria-label="Search" aria-autocomplete="list" aria-controls="autocomplete-list" aria-expanded="false" />
+        <button type="submit" class="search-button">Search</button>
+      </form>
+      <ul id="autocomplete-list" class="autocomplete-list" role="listbox" hidden></ul>
+    </div>
 
     <section class="results" id="results" aria-live="polite" hidden tabindex="-1">
       <div class="results-head">

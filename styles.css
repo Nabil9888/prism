@@ -40,6 +40,7 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 }
 .motto em { color: #829c4a; }
 
+.search-wrap { position: relative; }
 .search-box {
   display: flex;
   gap: 8px;
@@ -64,6 +65,11 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .search-box input::placeholder { color: #98a19a; }
 .search-box input::-webkit-search-cancel-button { display: none; }
 .autocomplete-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 10;
   list-style: none;
   margin: 6px 0 0;
   padding: 4px;
