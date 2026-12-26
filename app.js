@@ -112,7 +112,14 @@ function renderSource(doc, query) {
   const date = doc.published ? formatDate(doc.published) : formatDate(doc.fetched_at);
   const meta = [doc.site_name || doc.domain, doc.provider, date, doc.language].filter(Boolean).map(escapeHTML).join(' <span>·</span> ');
   const snippet = doc.snippet || doc.description || 'No snippet available.';
-  const favicon = doc.domain ? `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" onerror="this.style.display='none'" />` : '';
+  let favicon = '';
+  if (STATIC_HOST) {
+    if (/^https?:\/\//i.test(String(doc.favicon || ''))) {
+      favicon = `<img class="source-favicon" src="${escapeHTML(safeLink(doc.favicon))}" alt="" loading="lazy" onerror="this.style.display='none'" />`;
+    }
+  } else if (doc.domain) {
+    favicon = `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" onerror="this.style.display='none'" />`;
+  }
   return `<article class="source">
     <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
     <p class="source-desc">${highlightTerms(snippet, query)}</p>
@@ -219,6 +226,7 @@ async function runSearch(raw) {
 const autocompleteList = document.getElementById('autocomplete-list');
 let autocompleteTimer;
 let autocompleteActive = -1;
+let autocompleteSeq = 0;
 
 function setAutocompleteActive(index) {
   const items = Array.from(autocompleteList.querySelectorAll('li'));
@@ -237,53 +245,58 @@ function setAutocompleteActive(index) {
   autocompleteActive = index;
   if (index < 0) input.removeAttribute('aria-activedescendant');
 }
+
+function hideAutocomplete() {
+  autocompleteList.hidden = true;
+  autocompleteList.innerHTML = '';
+  input.setAttribute('aria-expanded', 'false');
+  setAutocompleteActive(-1);
+}
+
 async function updateAutocomplete() {
   const query = input.value.trim();
+  const seq = ++autocompleteSeq;
   if (query.length < 2) {
-    autocompleteList.hidden = true;
-    autocompleteList.innerHTML = '';
-    input.setAttribute('aria-expanded', 'false');
+    hideAutocomplete();
     return;
   }
+  let items = [];
   try {
-    let items;
     if (STATIC_HOST && typeof window.prismStaticSuggest === 'function') {
       items = await window.prismStaticSuggest(query, 8);
     } else {
       const response = await fetch('/api/autocomplete?q=' + encodeURIComponent(query));
       items = await response.json();
     }
-    if (!Array.isArray(items) || !items.length) {
-      autocompleteList.hidden = true;
-      autocompleteList.innerHTML = '';
-      input.setAttribute('aria-expanded', 'false');
-      return;
-    }
-    autocompleteList.innerHTML = items.map(item => `<li role="option" tabindex="-1" aria-selected="false">${escapeHTML(item)}</li>`).join('');
-    autocompleteList.hidden = false;
-    input.setAttribute('aria-expanded', 'true');
-    setAutocompleteActive(-1);
-    autocompleteList.querySelectorAll('li').forEach((li, index) => {
-      li.addEventListener('mousedown', event => {
-        event.preventDefault();
-        input.value = li.textContent;
-        autocompleteList.hidden = true;
-        input.setAttribute('aria-expanded', 'false');
-        input.removeAttribute('aria-activedescendant');
-        runSearch(input.value);
-      });
-      li.addEventListener('mouseenter', () => setAutocompleteActive(index));
-    });
   } catch {
-    autocompleteList.hidden = true;
+    items = [];
   }
+  if (seq !== autocompleteSeq) return;
+  if (!Array.isArray(items) || !items.length) {
+    hideAutocomplete();
+    return;
+  }
+  autocompleteList.innerHTML = items.map(item => `<li role="option" tabindex="-1" aria-selected="false">${escapeHTML(item)}</li>`).join('');
+  autocompleteList.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+  setAutocompleteActive(-1);
+  autocompleteList.querySelectorAll('li').forEach((li, index) => {
+    li.addEventListener('mousedown', event => {
+      event.preventDefault();
+      input.value = li.textContent;
+      hideAutocomplete();
+      runSearch(input.value);
+    });
+    li.addEventListener('mouseenter', () => setAutocompleteActive(index));
+  });
 }
 input.addEventListener('input', () => {
+  autocompleteSeq++;
   clearTimeout(autocompleteTimer);
   autocompleteTimer = setTimeout(updateAutocomplete, 150);
 });
 input.addEventListener('blur', () => {
-  setTimeout(() => { autocompleteList.hidden = true; input.setAttribute('aria-expanded', 'false'); }, 120);
+  setTimeout(hideAutocomplete, 120);
 });
 
 input.addEventListener('keydown', event => {
@@ -300,22 +313,16 @@ input.addEventListener('keydown', event => {
   } else if (event.key === 'Enter') {
     event.preventDefault();
     if (autocompleteActive >= 0) input.value = items[autocompleteActive].textContent;
-    autocompleteList.hidden = true;
-    input.setAttribute('aria-expanded', 'false');
-    input.removeAttribute('aria-activedescendant');
-    setAutocompleteActive(-1);
+    hideAutocomplete();
     runSearch(input.value);
   } else if (event.key === 'Escape') {
-    autocompleteList.hidden = true;
-    input.setAttribute('aria-expanded', 'false');
-    input.removeAttribute('aria-activedescendant');
-    setAutocompleteActive(-1);
+    hideAutocomplete();
   }
 });
 
 document.getElementById('search-form').addEventListener('submit', event => {
   event.preventDefault();
-  autocompleteList.hidden = true;
+  hideAutocomplete();
   runSearch(input.value);
 });
 

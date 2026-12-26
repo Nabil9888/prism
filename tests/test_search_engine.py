@@ -405,7 +405,6 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["docs"][0]["provider"], "wttr.in")
 
 
-
 class ParserAndEngineImprovementTests(unittest.TestCase):
     def setUp(self):
         server.LIVE_CACHE.clear()
@@ -610,8 +609,6 @@ class IdiomAndWeatherTests(unittest.TestCase):
             result = server.weather_live("London weather")
         self.assertTrue(result["called"])
         self.assertEqual(result["answer"]["kind"], "weather")
-
-
 
 
 class GeminiDictionaryTests(unittest.TestCase):
