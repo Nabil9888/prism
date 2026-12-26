@@ -11,14 +11,13 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=1"></script>
-  <link rel="stylesheet" href="styles.css?v=29" />
+  <link rel="stylesheet" href="styles.css?v=30" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme">Dark</button>
-    </div>
-  </header>
+  <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
+    <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
+    <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+  </button>
   <main>
     <h1 class="brand">prism<span>.</span></h1>
     <p class="motto">Search beyond <em>the surface.</em></p>
@@ -51,6 +50,6 @@
   </main>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=24"></script>
-  <script src="app.js?v=36"></script>
+  <script src="app.js?v=37"></script>
 </body>
 </html>

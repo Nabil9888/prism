@@ -9,7 +9,7 @@ function updateThemeButton() {
   if (!themeButton || !window.prismTheme) return;
   const isDark = window.prismTheme.theme === 'dark';
   const label = isDark ? 'Switch to light theme' : 'Switch to dark theme';
-  themeButton.textContent = isDark ? 'Light' : 'Dark';
+  themeButton.dataset.theme = isDark ? 'dark' : 'light';
   themeButton.setAttribute('aria-label', label);
   themeButton.title = label;
 }
