@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prism-static-v7';
+const CACHE_NAME = 'prism-static-v8';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './static-search.js', './logo.svg', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 self.addEventListener('install', event => {
@@ -7,10 +7,16 @@ self.addEventListener('install', event => {
 });
 
 self.addEventListener('activate', event => {
-  event.waitUntil(
-    caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))))
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const oldKeys = keys.filter(key => key !== CACHE_NAME);
+    await Promise.all(oldKeys.map(key => caches.delete(key)));
+    await self.clients.claim();
+    if (oldKeys.length) {
+      const clients = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+      await Promise.all(clients.map(client => client.navigate(client.url).catch(() => null)));
+    }
+  })());
 });
 
 self.addEventListener('fetch', event => {
