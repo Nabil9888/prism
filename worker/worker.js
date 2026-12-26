@@ -3,6 +3,7 @@ const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const ALLOWED_ORIGIN = 'https://nabil9888.github.io';
 const WORD_RE = /^[\p{L}\p{M}'’\-\u200c\u200d]+$/u;
 const RETRY_AFTER_SECONDS = '60';
+const DEFAULT_DAILY_LIMIT = 200;
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
@@ -73,11 +74,87 @@ async function checkRateLimit(env, request) {
   }
 }
 
+function secondsUntilUtcMidnight(now = Date.now()) {
+  const date = new Date(now);
+  const nextMidnight = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
+  return Math.max(1, Math.ceil((nextMidnight - now) / 1000));
+}
+
+async function consumeDailyBudget(env) {
+  const binding = env.DICTIONARY_DAILY_BUDGET;
+  if (!binding || typeof binding.idFromName !== 'function' || typeof binding.get !== 'function') {
+    return {status: 'unavailable'};
+  }
+  const configured = Number.parseInt(env.DAILY_GEMINI_LIMIT, 10);
+  const limit = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_DAILY_LIMIT;
+  try {
+    const id = binding.idFromName('global');
+    const stub = binding.get(id);
+    const response = await stub.fetch('https://dictionary-budget.internal/consume', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({limit}),
+    });
+    if (!response.ok) return {status: 'unavailable'};
+    const data = await response.json();
+    if (!data || typeof data.allowed !== 'boolean') return {status: 'unavailable'};
+    if (!data.allowed) {
+      const retryAfter = Number(data.retryAfter) > 0 ? Math.ceil(Number(data.retryAfter)) : secondsUntilUtcMidnight();
+      return {status: 'limited', retryAfter};
+    }
+    return {status: 'allowed'};
+  } catch {
+    return {status: 'unavailable'};
+  }
+}
+
 function json(data, status, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS, ...headers},
   });
+}
+
+export class DictionaryDailyBudget {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(request) {
+    const headers = {'Content-Type': 'application/json; charset=utf-8'};
+    if (request.method !== 'POST') {
+      return new Response(JSON.stringify({error: 'Method not allowed.'}), {status: 405, headers});
+    }
+    let payload;
+    try {
+      payload = await request.json();
+    } catch {
+      payload = null;
+    }
+    const limit = Number.parseInt(payload && payload.limit, 10);
+    if (!Number.isFinite(limit) || limit < 1) {
+      return new Response(JSON.stringify({error: 'Invalid limit.'}), {status: 400, headers});
+    }
+    const now = Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    let result;
+    try {
+      result = await this.state.storage.transaction(async txn => {
+        const record = await txn.get('dailyCount');
+        const count = record && record.day === day && Number.isInteger(record.count) ? record.count : 0;
+        if (count >= limit) {
+          return {allowed: false, day, count, limit, retryAfter: secondsUntilUtcMidnight(now)};
+        }
+        const next = count + 1;
+        await txn.put('dailyCount', {day, count: next});
+        return {allowed: true, day, count: next, limit};
+      });
+    } catch {
+      return new Response(JSON.stringify({error: 'Budget storage unavailable.'}), {status: 500, headers});
+    }
+    return new Response(JSON.stringify(result), {status: 200, headers});
+  }
 }
 
 export default {
@@ -115,6 +192,20 @@ export default {
     }
     if (limit !== 'allowed') {
       return json({error: 'Dictionary rate limit unavailable.'}, 503, {
+        'Retry-After': RETRY_AFTER_SECONDS,
+        'Cache-Control': 'no-store',
+      });
+    }
+
+    const daily = await consumeDailyBudget(env);
+    if (daily.status === 'limited') {
+      return json({error: 'Daily AI dictionary limit reached. Try again tomorrow.'}, 429, {
+        'Retry-After': String(daily.retryAfter || RETRY_AFTER_SECONDS),
+        'Cache-Control': 'no-store',
+      });
+    }
+    if (daily.status !== 'allowed') {
+      return json({error: 'Dictionary daily budget unavailable.'}, 503, {
         'Retry-After': RETRY_AFTER_SECONDS,
         'Cache-Control': 'no-store',
       });

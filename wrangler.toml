@@ -2,6 +2,9 @@ name = "prism-dict"
 main = "worker/worker.js"
 compatibility_date = "2026-12-01"
 
+[vars]
+DAILY_GEMINI_LIMIT = "200"
+
 [[ratelimits]]
 name = "DICTIONARY_IP_LIMITER"
 namespace_id = "78101"
@@ -15,3 +18,11 @@ namespace_id = "78102"
   [ratelimits.simple]
   limit = 30
   period = 60
+
+[[durable_objects.bindings]]
+name = "DICTIONARY_DAILY_BUDGET"
+class_name = "DictionaryDailyBudget"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DictionaryDailyBudget"]

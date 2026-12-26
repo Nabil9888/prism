@@ -704,7 +704,8 @@ const makeRequest = (query, method = 'GET') => new Request(
   {method, headers: {Origin: 'https://nabil9888.github.io'}}
 );
 const allowLimiter = {limit: async () => ({success: true})};
-const env = {GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'gemini-test', DICTIONARY_IP_LIMITER: allowLimiter, DICTIONARY_GLOBAL_LIMITER: allowLimiter};
+const allowDaily = {idFromName: name => name, get: () => ({fetch: async () => new Response(JSON.stringify({allowed: true}), {status: 200, headers: {'Content-Type': 'application/json'}})})};
+const env = {GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'gemini-test', DICTIONARY_IP_LIMITER: allowLimiter, DICTIONARY_GLOBAL_LIMITER: allowLimiter, DICTIONARY_DAILY_BUDGET: allowDaily};
 const ok = await worker.fetch(makeRequest('?word=serendipity&lang=en'), env);
 const body = await ok.json();
 const missingKey = await worker.fetch(makeRequest('?word=serendipity'), {GEMINI_API_KEY: ''});
@@ -753,6 +754,7 @@ const makeRequest = query => new Request(
 const ipKeys = [];
 const globalKeys = [];
 const allow = {limit: async () => ({success: true})};
+const allowDaily = {idFromName: name => name, get: () => ({fetch: async () => new Response(JSON.stringify({allowed: true}), {status: 200, headers: {'Content-Type': 'application/json'}})})};
 const ipDeny = {limit: async ({key}) => { ipKeys.push(key); return {success: false}; }};
 const globalDeny = {limit: async ({key}) => { globalKeys.push(key); return {success: false}; }};
 const ipDenyResponse = await worker.fetch(makeRequest('?word=first'), {
@@ -768,7 +770,7 @@ const brokenLimiterResponse = await worker.fetch(makeRequest('?word=fourth'), {
   DICTIONARY_GLOBAL_LIMITER: allow
 });
 const allowedResponse = await worker.fetch(makeRequest('?word=fifth'), {
-  GEMINI_API_KEY: 'test-key', DICTIONARY_IP_LIMITER: allow, DICTIONARY_GLOBAL_LIMITER: allow
+  GEMINI_API_KEY: 'test-key', DICTIONARY_IP_LIMITER: allow, DICTIONARY_GLOBAL_LIMITER: allow, DICTIONARY_DAILY_BUDGET: allowDaily
 });
 globalThis.caches = {default: {
   match: async () => new Response(JSON.stringify(entry), {status: 200, headers: {'Content-Type': 'application/json'}}),
@@ -800,6 +802,101 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(payload["allowedStatus"], 200)
         self.assertEqual(payload["cachedStatus"], 200)
         self.assertEqual(payload["geminiCalls"], 1)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_cloudflare_worker_has_strict_durable_daily_cap(self):
+        script = r"""
+import worker, {DictionaryDailyBudget} from './worker/worker.js';
+const entry = {"word": "serendipity", "meanings": []};
+const originalNow = Date.now;
+let current = Date.UTC(2026, 11, 26, 23, 59, 0);
+Date.now = () => current;
+const store = new Map();
+const storage = {
+  transaction: async callback => callback(storage),
+  get: async key => store.get(key),
+  put: async (key, value) => { store.set(key, value); }
+};
+const budget = new DictionaryDailyBudget({storage}, {});
+const consume = async limit => {
+  const response = await budget.fetch(new Request('https://dictionary-budget.internal/consume', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({limit})
+  }));
+  return {status: response.status, ...(await response.json())};
+};
+const first = await consume(2);
+const second = await consume(2);
+const third = await consume(2);
+const storedAtCap = {...store.get('dailyCount')};
+current = Date.UTC(2026, 11, 27, 0, 0, 1);
+const nextDay = await consume(1);
+const storedNextDay = {...store.get('dailyCount')};
+Date.now = originalNow;
+let geminiCalls = 0;
+globalThis.fetch = async () => {
+  geminiCalls++;
+  return new Response(JSON.stringify({candidates: [{content: {parts: [{text: JSON.stringify(entry)}]}}]}), {
+    status: 200, headers: {'Content-Type': 'application/json'}
+  });
+};
+const makeRequest = query => new Request(
+  'https://prism-dict.arefin-nabil-988.workers.dev/api/dictionary' + query,
+  {method: 'GET', headers: {Origin: 'https://nabil9888.github.io'}}
+);
+const allowLimiter = {limit: async () => ({success: true})};
+const seenLimits = [];
+const daily = result => ({idFromName: name => name, get: () => ({fetch: async (url, init) => {
+  seenLimits.push(JSON.parse(init.body).limit);
+  return new Response(JSON.stringify(result), {status: 200, headers: {'Content-Type': 'application/json'}});
+}})});
+const baseEnv = {
+  GEMINI_API_KEY: 'test-key', DAILY_GEMINI_LIMIT: '7',
+  DICTIONARY_IP_LIMITER: allowLimiter, DICTIONARY_GLOBAL_LIMITER: allowLimiter,
+  DICTIONARY_DAILY_BUDGET: daily({allowed: true})
+};
+const allowedResponse = await worker.fetch(makeRequest('?word=first'), baseEnv);
+const cappedResponse = await worker.fetch(makeRequest('?word=second'), {...baseEnv, DICTIONARY_DAILY_BUDGET: daily({allowed: false, retryAfter: 1234})});
+const missingBudget = await worker.fetch(makeRequest('?word=third'), {...baseEnv, DICTIONARY_DAILY_BUDGET: null});
+const brokenBudget = await worker.fetch(makeRequest('?word=fourth'), {...baseEnv, DICTIONARY_DAILY_BUDGET: {idFromName: () => 'id', get: () => ({fetch: async () => { throw new Error('budget down'); }})}});
+const callsBeforeCache = geminiCalls;
+globalThis.caches = {default: {
+  match: async () => new Response(JSON.stringify(entry), {status: 200, headers: {'Content-Type': 'application/json'}}),
+  put: async () => {}
+}};
+const allowedAtCap = await worker.fetch(makeRequest('?word=serendipity'), {GEMINI_API_KEY: 'test-key'});
+process.stdout.write(JSON.stringify({
+  first: {allowed: first.allowed, count: first.count}, second: {allowed: second.allowed, count: second.count},
+  third: {allowed: third.allowed, retryAfter: third.retryAfter}, storedAtCap,
+  nextDay: {allowed: nextDay.allowed, day: nextDay.day, count: nextDay.count}, storedNextDay,
+  allowedStatus: allowedResponse.status, cappedStatus: cappedResponse.status,
+  cappedRetryAfter: cappedResponse.headers.get('retry-after'), cappedCacheControl: cappedResponse.headers.get('cache-control'),
+  missingBudgetStatus: missingBudget.status, brokenBudgetStatus: brokenBudget.status,
+  seenLimits, geminiCalls, callsBeforeCache, allowedAtCapStatus: allowedAtCap.status
+}));
+"""
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["first"], {"allowed": True, "count": 1})
+        self.assertEqual(payload["second"], {"allowed": True, "count": 2})
+        self.assertFalse(payload["third"]["allowed"])
+        self.assertGreater(payload["third"]["retryAfter"], 0)
+        self.assertEqual(payload["storedAtCap"], {"day": "2026-12-26", "count": 2})
+        self.assertEqual(payload["nextDay"], {"allowed": True, "day": "2026-12-27", "count": 1})
+        self.assertEqual(payload["storedNextDay"], {"day": "2026-12-27", "count": 1})
+        self.assertEqual(payload["allowedStatus"], 200)
+        self.assertEqual(payload["cappedStatus"], 429)
+        self.assertEqual(payload["cappedRetryAfter"], "1234")
+        self.assertEqual(payload["cappedCacheControl"], "no-store")
+        self.assertEqual(payload["missingBudgetStatus"], 503)
+        self.assertEqual(payload["brokenBudgetStatus"], 503)
+        self.assertEqual(payload["seenLimits"], [7, 7])
+        self.assertEqual(payload["geminiCalls"], 1)
+        self.assertEqual(payload["callsBeforeCache"], 1)
+        self.assertEqual(payload["allowedAtCapStatus"], 200)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_static_search_shows_results_before_the_dictionary_answer(self):
@@ -872,7 +969,7 @@ function run(mode) {
       if (url.includes('/api/dictionary')) {
         return mode === 'ai'
           ? {ok: true, status: 200, json: async () => entry}
-          : {ok: false, status: 503, json: async () => ({error: 'unavailable'})};
+          : {ok: false, status: mode === 'cap' ? 429 : 503, json: async () => ({error: 'unavailable'})};
       }
       if (url.includes('prism-index.json')) return {ok: true, status: 200, json: async () => JSON.parse(indexJson)};
       if (url.includes('api.opendictionary.dev')) return {ok: true, status: 200, json: async () => wiktionary};
@@ -886,6 +983,7 @@ function run(mode) {
 (async () => {
   const ai = await run('ai');
   const fallback = await run('wiktionary');
+  const capped = await run('cap');
   const summarize = item => ({
     word: item.result.answer && item.result.answer.word,
     note: item.result.answer && item.result.answer.note,
@@ -893,7 +991,7 @@ function run(mode) {
     domain: item.result.answer && item.result.answer.citations[0].domain,
     calls: item.calls
   });
-  process.stdout.write(JSON.stringify({ai: summarize(ai), fallback: summarize(fallback)}));
+  process.stdout.write(JSON.stringify({ai: summarize(ai), fallback: summarize(fallback), capped: summarize(capped)}));
 })().catch(error => { console.error(error && error.stack || error); process.exit(1); });
 """
         completed = subprocess.run(
@@ -915,6 +1013,10 @@ function run(mode) {
         self.assertIn("Free Dictionary API", payload["fallback"]["note"])
         self.assertEqual(payload["fallback"]["definition"], "A greeting.")
         self.assertTrue(any("api.opendictionary.dev" in url for url in payload["fallback"]["calls"]))
+        self.assertEqual(payload["capped"]["word"], "hello")
+        self.assertIn("Free Dictionary API", payload["capped"]["note"])
+        self.assertEqual(payload["capped"]["definition"], "A greeting.")
+        self.assertTrue(any("api.opendictionary.dev" in url for url in payload["capped"]["calls"]))
 
 
 if __name__ == "__main__":
