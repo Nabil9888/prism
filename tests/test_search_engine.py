@@ -737,6 +737,55 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(payload["optionsStatus"], 204)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_static_search_shows_results_before_the_dictionary_answer(self):
+        pages = [make_page("https://example.org/hello", "Hello", "Hello is a greeting used when meeting someone.")]
+        index = indexer.build_index(pages, built_at="2026-12-19T00:00:00+00:00")
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const indexJson = fs.readFileSync(0, 'utf8');
+const entry = {word: 'hello', meanings: [{partOfSpeech: 'interjection', definitions: [
+  {definition: 'A friendly greeting.'}]}]};
+const events = [];
+const context = {
+  window: {},
+  fetch: async url => {
+    url = String(url);
+    if (url.includes('/api/dictionary')) {
+      await new Promise(resolve => setTimeout(resolve, 120));
+      return {ok: true, status: 200, json: async () => entry};
+    }
+    if (url.includes('prism-index.json')) return {ok: true, status: 200, json: async () => JSON.parse(indexJson)};
+    throw new Error('unexpected fetch: ' + url);
+  }
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('static-search.js', 'utf8'), context);
+(async () => {
+  const final = await context.window.prismStaticSearch('define hello', 1, 'auto', partial => {
+    events.push({total: partial.total, answerKind: partial.answer ? partial.answer.kind : null, first: Boolean(partial.results[0])});
+  });
+  process.stdout.write(JSON.stringify({
+    events, finalTotal: final.total, finalWord: final.answer && final.answer.word,
+    note: final.answer && final.answer.note
+  }));
+})().catch(error => { console.error(error && error.stack || error); process.exit(1); });
+"""
+        completed = subprocess.run(
+            ["node", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            input=json.dumps(index), capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertTrue(payload["events"], "expected an early result before the dictionary answer")
+        self.assertEqual(payload["events"][0]["total"], 1)
+        self.assertNotEqual(payload["events"][0]["answerKind"], "dictionary")
+        self.assertTrue(payload["events"][0]["first"])
+        self.assertEqual(payload["finalTotal"], 1)
+        self.assertEqual(payload["finalWord"], "hello")
+        self.assertIn("Google Gemini", payload["note"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_browser_dictionary_uses_ai_proxy_and_falls_back_to_wiktionary(self):
         pages = [make_page("https://example.org/hello", "Hello", "Hello is a greeting used when meeting someone.")]
         index = indexer.build_index(pages, built_at="2026-12-19T00:00:00+00:00")

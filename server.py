@@ -573,7 +573,8 @@ def _gemini_json(prompt: str) -> dict | None:
     model = os.environ.get("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip() or GEMINI_DEFAULT_MODEL
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2, "maxOutputTokens": 1200},
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2,
+                             "maxOutputTokens": 800, "thinkingConfig": {"thinkingBudget": 0}},
     }
     request = urllib.request.Request(
         GEMINI_API_URL + urllib.parse.quote(model, safe=".-_") + ":generateContent",
@@ -605,7 +606,7 @@ def gemini_dictionary_answer(word: str, language: str = "en") -> dict | None:
         '{"word":"...","phonetic":"...","meanings":[{"partOfSpeech":"...",'
         '"definitions":[{"definition":"...","example":"..."}],'
         '"synonyms":["..."],"antonyms":["..."]}]}. '
-        "Give at most 4 parts of speech, 4 definitions each, and 8 synonyms and antonyms each."
+        "Give at most 2 parts of speech, 3 definitions each, and 6 synonyms and antonyms each."
     )
     entry = _gemini_json(prompt)
     if not entry:

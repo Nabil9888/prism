@@ -508,7 +508,7 @@
 
   function loadPrismIndex() {
     if (!prismIndexPromise) {
-      prismIndexPromise = fetch('prism-index.json?v=4', {cache: 'no-cache', headers: {'Accept': 'application/json'}})
+      prismIndexPromise = fetch('prism-index.json?v=4', {headers: {'Accept': 'application/json'}})
         .then(response => {
           if (!response.ok) throw new Error('Prism Index file not found.');
           return response.json();
@@ -2034,43 +2034,7 @@
 
   /* ---------- Search orchestration ---------- */
 
-  async function prismStaticSearch(rawQuery, rawLimit = 20, rawLang = 'auto') {
-    const query = String(rawQuery || '').trim();
-    const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 20, 100));
-    if (!query) {
-      return {query, total: 0, results: [], answer: null, answer_source: null, providers: [], errors: []};
-    }
-
-    let calculation = null;
-    try { calculation = calculatorFallback(query); } catch (error) { calculation = null; }
-    if (calculation) {
-      return {query, total: 0, results: [], answer: calculation, answer_source: 'Local calculator',
-        providers: [{name: 'Local calculator', status: 'ok', count: 1}], errors: []};
-    }
-
-    const errors = [];
-    let dictionary = {docs: [], answer: null, called: false};
-    try {
-      dictionary = await dictionaryFallback(query, rawLang);
-    } catch (error) {
-      dictionary = {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)};
-    }
-    if (dictionary.error) errors.push({provider: 'Dictionary', message: dictionary.error});
-
-    let prism = {docs: [], answer: null, called: false, took_ms: 0, suggestion: null};
-    let weather = {docs: [], answer: null, called: false};
-    const prismQuery = (dictionary.answer && dictionary.answer.word) || query;
-    const settled = await Promise.all([
-      prismFallback(prismQuery, limit).then(value => ['prism', value]).catch(error => ['prism', {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}]),
-      weatherFallback(query).then(value => ['weather', value]).catch(error => ['weather', {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}])
-    ]);
-    const sources = {};
-    for (const [name, value] of settled) sources[name] = value;
-    prism = sources.prism || prism;
-    weather = sources.weather || weather;
-    if (prism.error) errors.push({provider: 'Prism Index', message: prism.error});
-    if (weather.error) errors.push({provider: 'wttr.in', message: weather.error});
-
+  function staticResult(query, limit, dictionary, prism, weather, errors) {
     let answer = null;
     let answerSource = null;
     if (weather.answer) {
@@ -2111,6 +2075,48 @@
     };
   }
 
+  async function prismStaticSearch(rawQuery, rawLimit = 20, rawLang = 'auto', onPartial = null) {
+    const query = String(rawQuery || '').trim();
+    const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 20, 100));
+    if (!query) {
+      return {query, total: 0, results: [], answer: null, answer_source: null, providers: [], errors: []};
+    }
+
+    let calculation = null;
+    try { calculation = calculatorFallback(query); } catch (error) { calculation = null; }
+    if (calculation) {
+      return {query, total: 0, results: [], answer: calculation, answer_source: 'Local calculator',
+        providers: [{name: 'Local calculator', status: 'ok', count: 1}], errors: []};
+    }
+
+    const prismQuery = dictionaryWord(query) || query;
+    let dictionaryDone = false;
+    const dictionaryPromise = dictionaryFallback(query, rawLang)
+      .then(value => { dictionaryDone = true; return value; })
+      .catch(error => {
+        dictionaryDone = true;
+        return {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)};
+      });
+    const prismPromise = prismFallback(prismQuery, limit)
+      .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
+    const weatherPromise = weatherFallback(query)
+      .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
+
+    const [prism, weather] = await Promise.all([prismPromise, weatherPromise]);
+    const prismErrors = prism.error ? [{provider: 'Prism Index', message: prism.error}] : [];
+    const weatherErrors = weather.error ? [{provider: 'wttr.in', message: weather.error}] : [];
+    if (typeof onPartial === 'function' && !dictionaryDone && ((prism.docs && prism.docs.length) || weather.answer)) {
+      try {
+        onPartial(staticResult(query, limit, {docs: [], answer: null, called: false}, prism, weather, [...prismErrors, ...weatherErrors]));
+      } catch {}
+    }
+    const dictionary = await dictionaryPromise;
+    const errors = [];
+    if (dictionary.error) errors.push({provider: 'Dictionary', message: dictionary.error});
+    errors.push(...prismErrors, ...weatherErrors);
+    return staticResult(query, limit, dictionary, prism, weather, errors);
+  }
+
   async function prismStaticSuggest(rawQuery, rawLimit = 8) {
     const query = String(rawQuery || '').trim().toLowerCase();
     const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 8, 20));
@@ -2145,4 +2151,7 @@
 
   window.prismStaticSearch = prismStaticSearch;
   window.prismStaticSuggest = prismStaticSuggest;
+  if (typeof location === 'undefined' || location.protocol === 'file:' || /(^|\.)github\.io$/i.test(location.hostname)) {
+    loadPrismIndex().catch(() => {});
+  }
 })();

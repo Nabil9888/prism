@@ -1,6 +1,8 @@
 const input = document.getElementById('query-input');
 const results = document.getElementById('results');
+const STATIC_HOST = location.protocol === 'file:' || /(^|\.)github\.io$/i.test(location.hostname);
 let toastTimer;
+let searchSeq = 0;
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
@@ -160,6 +162,7 @@ async function runSearch(raw) {
     input.focus();
     return;
   }
+  const seq = ++searchSeq;
   input.value = query;
   document.body.classList.add('searching');
   results.hidden = false;
@@ -171,36 +174,46 @@ async function runSearch(raw) {
   document.getElementById('source-list').innerHTML = '<div class="source-empty">Searching the web…</div>';
   window.scrollTo({top: 0, behavior: 'smooth'});
 
-  try {
-    const params = new URLSearchParams({q: query, limit: '20'});
-    const response = await fetch('/api/search?' + params);
-    let data;
+  if (!STATIC_HOST) {
     try {
-      data = JSON.parse(await response.text());
-    } catch {
-      throw new Error('The local search server is not available.');
-    }
-    if (!response.ok || data.error) throw new Error(data.error || 'Search request failed.');
-    renderResults(data);
-    document.getElementById('results')?.focus({preventScroll: true});
-  } catch (error) {
-    let fallback = null;
-    if (typeof window.prismStaticSearch === 'function') {
+      const params = new URLSearchParams({q: query, limit: '20'});
+      const response = await fetch('/api/search?' + params);
+      let data;
       try {
-        fallback = await window.prismStaticSearch(query, 20);
-      } catch (fallbackError) {
-        fallback = null;
+        data = JSON.parse(await response.text());
+      } catch {
+        throw new Error('The local search server is not available.');
       }
-    }
-    if (fallback && (fallback.total > 0 || fallback.answer || !(fallback.errors || []).length)) {
-      renderResults(fallback);
+      if (!response.ok || data.error) throw new Error(data.error || 'Search request failed.');
+      if (seq !== searchSeq) return;
+      renderResults(data);
       document.getElementById('results')?.focus({preventScroll: true});
       return;
+    } catch (error) {
+      if (seq !== searchSeq) return;
     }
-    document.getElementById('answer-card').hidden = true;
-    document.getElementById('result-count').textContent = 'Offline';
-    document.getElementById('source-list').innerHTML = '<div class="source-empty">Search is not reachable right now. Check your connection and try again.</div>';
   }
+
+  let fallback = null;
+  if (typeof window.prismStaticSearch === 'function') {
+    try {
+      fallback = await window.prismStaticSearch(query, 20, 'auto', partial => {
+        if (seq !== searchSeq) return;
+        renderResults(partial);
+      });
+    } catch (fallbackError) {
+      fallback = null;
+    }
+  }
+  if (seq !== searchSeq) return;
+  if (fallback && (fallback.total > 0 || fallback.answer || !(fallback.errors || []).length)) {
+    renderResults(fallback);
+    document.getElementById('results')?.focus({preventScroll: true});
+    return;
+  }
+  document.getElementById('answer-card').hidden = true;
+  document.getElementById('result-count').textContent = 'Offline';
+  document.getElementById('source-list').innerHTML = '<div class="source-empty">Search is not reachable right now. Check your connection and try again.</div>';
 }
 
 const autocompleteList = document.getElementById('autocomplete-list');

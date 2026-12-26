@@ -22,7 +22,7 @@ function buildPrompt(word, language) {
     '{"word":"...","phonetic":"...","meanings":[{"partOfSpeech":"...",' +
     '"definitions":[{"definition":"...","example":"..."}],' +
     '"synonyms":["..."],"antonyms":["..."]}]}. ' +
-    'Give at most 4 parts of speech, 4 definitions each, and 8 synonyms and antonyms each.'
+    'Give at most 2 parts of speech, 3 definitions each, and 6 synonyms and antonyms each.'
   );
 }
 
@@ -35,7 +35,12 @@ async function askGemini(prompt, env) {
     headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
     body: JSON.stringify({
       contents: [{parts: [{text: prompt}]}],
-      generationConfig: {responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 1200},
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.2,
+        maxOutputTokens: 800,
+        thinkingConfig: {thinkingBudget: 0},
+      },
     }),
     signal: AbortSignal.timeout(12000),
   });
@@ -54,7 +59,7 @@ function json(data, status, headers = {}) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers: CORS_HEADERS});
     if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
     const url = new URL(request.url);
@@ -64,10 +69,30 @@ export default {
     if (!word) return json({error: 'Invalid word.'}, 400);
     const rawLang = String(url.searchParams.get('lang') || '').toLowerCase();
     const language = /^[a-z]{2}$/.test(rawLang) ? rawLang : 'en';
+
+    const cacheStore = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+    const cacheKey = new Request(
+      url.origin + url.pathname + '?word=' + encodeURIComponent(word) + '&lang=' + language,
+      {method: 'GET'}
+    );
+    if (cacheStore) {
+      try {
+        const cached = await cacheStore.match(cacheKey);
+        if (cached) return cached;
+      } catch {}
+    }
+
     try {
       const entry = await askGemini(buildPrompt(word, language), env);
       if (!entry) return json({error: 'AI dictionary unavailable.'}, 502);
-      return json(entry, 200, {'Cache-Control': 'private, max-age=3600'});
+      const response = json(entry, 200, {'Cache-Control': 'public, max-age=86400'});
+      if (cacheStore) {
+        try {
+          const put = cacheStore.put(cacheKey, response.clone()).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(put);
+        } catch {}
+      }
+      return response;
     } catch {
       return json({error: 'AI dictionary unavailable.'}, 502);
     }
