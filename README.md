@@ -6,7 +6,7 @@ Prism is a small search engine built from scratch, using the pipeline from the [
 
 The engine, server and page use only the Python standard library and plain HTML, CSS and JavaScript. Crawling uses one of two browser crawlers, [Crawl4AI](https://github.com/unclecode/crawl4ai) (default) or [Crawlee](https://github.com/apify/crawlee) for Python (the `crawlee` package from [crawlee-python](https://github.com/apify/crawlee-python)). There is no build step for the page and no third-party search API.
 
-Prism builds its own index (`indexer.py`) and ranks results with its own query engine (`prism_engine.py` and its browser copy). It does not use search results, crawl data or indexes from any other search engine or crawler. The outside requests are page downloads by Crawl4AI or Crawlee (plus each site's own `robots.txt`), live weather from wttr.in, dictionary definitions from the Free Dictionary API and FreeDictionaryAPI.com (Wiktionary data), optional dictionary help from the Google Gemini API through the local server or the Vercel proxy when configured, and no remote fonts or scripts in the page.
+Prism builds its own index (`indexer.py`) and ranks results with its own query engine (`prism_engine.py` and its browser copy). It does not use search results, crawl data or indexes from any other search engine or crawler. The outside requests are page downloads by Crawl4AI or Crawlee (plus each site's own `robots.txt`), live weather from wttr.in, dictionary definitions from the Free Dictionary API and FreeDictionaryAPI.com (Wiktionary data), optional dictionary help from the Google Gemini API through the local server or the Cloudflare Worker proxy when configured, and no remote fonts or scripts in the page.
 
 ## Run it
 
@@ -30,9 +30,9 @@ playwright install chromium    # optional: installs the browser for Crawlee
 
 On Windows, if Edge or Chrome is installed, Prism uses it and the two browser install commands are not needed. Set `PRISM_BROWSER_CHANNEL` to `chromium`, `msedge` or `chrome` to pick a browser by hand.
 
-When Prism is opened from a static host such as GitHub Pages, the page switches to a browser copy of the query engine. It loads `prism-index.json` and runs the same Porter stemmer, BM25 ranking, fuzzy matching and query filters in the browser. Weather uses wttr.in, and math works in the browser. Dictionary lookups ask the Vercel proxy at `https://prism-dict.vercel.app/api/dictionary` for a Gemini entry first. The proxy keeps `GEMINI_API_KEY` in Vercel; the browser never receives the key. If the proxy fails or Gemini is unavailable, the page falls back to the Free Dictionary API (English) and FreeDictionaryAPI.com (other languages).
+When Prism is opened from a static host such as GitHub Pages, the page switches to a browser copy of the query engine. It loads `prism-index.json` and runs the same Porter stemmer, BM25 ranking, fuzzy matching and query filters in the browser. Weather uses wttr.in, and math works in the browser. Dictionary lookups ask the Cloudflare Worker proxy at `https://prism-dict.arefin-nabil-988.workers.dev/api/dictionary` for a Gemini entry first. The proxy keeps `GEMINI_API_KEY` in Cloudflare; the browser never receives the key. If the proxy fails or Gemini is unavailable, the page falls back to the Free Dictionary API (English) and FreeDictionaryAPI.com (other languages).
 
-The proxy code is in `api/dictionary.js`. To update it, set `GEMINI_API_KEY` in the Vercel project `prism-dict` and run `npx vercel deploy --prod`.
+The proxy code is in `worker/worker.js` and runs as the Cloudflare Worker `prism-dict`. Deploy it with `npx wrangler deploy`. To set or change the key, run `npx wrangler secret put GEMINI_API_KEY`.
 
 ## How the engine is built
 
@@ -127,7 +127,7 @@ The bundled snapshot was built from `seeds.txt` with a page cap of about 1,000 a
 
 ## Privacy
 
-Searches in Prism Index stay local: the server and the browser read `prism-index.json` directly and send the query to no external search API or other search engine. The crawler fetches pages listed in `seeds.txt` and follows their links itself, with Crawl4AI or Crawlee. Weather queries go to wttr.in. On the local server, when `GEMINI_API_KEY` is set, dictionary words go to Google Gemini first; if Gemini fails, lookups fall back to the Free Dictionary API for English and FreeDictionaryAPI.com for other languages (both use Wiktionary data). On GitHub Pages, dictionary words go to the Vercel proxy, which forwards them to Google Gemini with its hidden key; when that is unavailable, the page falls back to those Wiktionary APIs. Prism does not store search terms, and request logs strip query strings.
+Searches in Prism Index stay local: the server and the browser read `prism-index.json` directly and send the query to no external search API or other search engine. The crawler fetches pages listed in `seeds.txt` and follows their links itself, with Crawl4AI or Crawlee. Weather queries go to wttr.in. On the local server, when `GEMINI_API_KEY` is set, dictionary words go to Google Gemini first; if Gemini fails, lookups fall back to the Free Dictionary API for English and FreeDictionaryAPI.com for other languages (both use Wiktionary data). On GitHub Pages, dictionary words go to the Cloudflare Worker proxy, which forwards them to Google Gemini with its hidden key; when that is unavailable, the page falls back to those Wiktionary APIs. Prism does not store search terms, and request logs strip query strings.
 
 ## Limits
 
@@ -137,7 +137,7 @@ Searches in Prism Index stay local: the server and the browser read `prism-index
 - **Answers are extractive.** Snippets and quick answers are copied from the indexed pages. They can be incomplete, outdated or wrong. `prim` is a small model trained on the Prism Index; it selects an answer sentence from the indexed pages. Quick answers do not call a remote language model. When `GEMINI_API_KEY` is set, dictionary answers are generated by Google Gemini and can be wrong; the Wiktionary fallback comes from community-edited sources. Prism does not fact-check claims.
 - **Crawling rules.** Always respect `robots.txt` and site terms. The crawler honors `robots.txt` and limits its request rate per host.
 - **Math solver scope.** Arithmetic expressions and single-variable linear or quadratic equations only.
-- **Dictionary languages.** The dictionary covers 23 top languages. Non-English entries give English definitions from English Wiktionary, and coverage varies by language. AI dictionary answers need `GEMINI_API_KEY` and outbound access to Google Gemini. On GitHub Pages, the Vercel proxy holds the key; without the proxy, the Wiktionary fallback still works. FreeDictionaryAPI.com allows about 1,000 requests per hour per IP address; answers are cached for one hour on the server and in the browser tab.
+- **Dictionary languages.** The dictionary covers 23 top languages. Non-English entries give English definitions from English Wiktionary, and coverage varies by language. AI dictionary answers need `GEMINI_API_KEY` and outbound access to Google Gemini. On GitHub Pages, the Cloudflare Worker proxy holds the key; without the proxy, the Wiktionary fallback still works. FreeDictionaryAPI.com allows about 1,000 requests per hour per IP address; answers are cached for one hour on the server and in the browser tab.
 
 ## Tests
 
@@ -145,7 +145,7 @@ Searches in Prism Index stay local: the server and the browser read `prism-index
 python3 -m unittest discover -s tests -v
 node --check app.js
 node --check static-search.js
-node --check api/dictionary.js
+node --check worker/worker.js
 ```
 
 ## Crawler credits

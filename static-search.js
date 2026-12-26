@@ -17,7 +17,7 @@
   const WEATHER_RE = /\b(weather|forecast|temperature|how (?:hot|cold)|raining|rain|snowing|snow)\b/i;
   const DICTIONARY_API = 'https://api.opendictionary.dev/api/v2/entries/en/';
   const MULTI_DICTIONARY_API = 'https://freedictionaryapi.com/api/v1/entries/';
-  const DICTIONARY_AI_URL = 'https://prism-dict.vercel.app/api/dictionary';
+  const DICTIONARY_AI_URL = 'https://prism-dict.arefin-nabil-988.workers.dev/api/dictionary';
   const DICTIONARY_LANGUAGES = {
     en: {name: 'English', native: 'English'},
     bn: {name: 'Bangla', native: 'বাংলা'},

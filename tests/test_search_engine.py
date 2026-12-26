@@ -690,42 +690,38 @@ class GeminiDictionaryTests(unittest.TestCase):
 
 class StaticDictionaryProxyTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
-    def test_vercel_function_uses_hidden_key_and_rejects_bad_input(self):
+    def test_cloudflare_worker_uses_hidden_key_and_rejects_bad_input(self):
         script = r"""
-const handler = require('./api/dictionary.js');
+import worker from './worker/worker.js';
 const entry = {"word": "serendipity", "meanings": [{"partOfSpeech": "noun", "definitions": [
   {"definition": "The occurrence of happy events by chance."}]}]};
 const calls = [];
-process.env.GEMINI_API_KEY = 'test-key';
-process.env.GEMINI_MODEL = 'gemini-test';
-global.fetch = async (url, options) => {
+globalThis.fetch = async (url, options) => {
   calls.push({url: String(url), headers: options.headers});
-  return {ok: true, json: async () => ({candidates: [{content: {parts: [{text: JSON.stringify(entry)}]}}]})};
+  return new Response(JSON.stringify({candidates: [{content: {parts: [{text: JSON.stringify(entry)}]}}]}), {
+    status: 200, headers: {'Content-Type': 'application/json'}
+  });
 };
-const makeResponse = () => ({
-  statusCode: 200, headers: {}, body: null,
-  setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
-  status(code) { this.statusCode = code; return this; },
-  json(value) { this.body = value; return this; },
-  end() { return this; }
-});
-(async () => {
-  const ok = makeResponse();
-  await handler({method: 'GET', query: {word: 'serendipity', lang: 'en'}}, ok);
-  const missingKey = makeResponse();
-  process.env.GEMINI_API_KEY = '';
-  await handler({method: 'GET', query: {word: 'serendipity'}}, missingKey);
-  const badWord = makeResponse();
-  await handler({method: 'GET', query: {word: 'two words'}}, badWord);
-  process.stdout.write(JSON.stringify({
-    status: ok.statusCode, cors: ok.headers['access-control-allow-origin'], word: ok.body.word,
-    geminiUrl: calls[0] && calls[0].url, keyOk: Boolean(calls[0] && calls[0].headers['x-goog-api-key'] === 'test-key'),
-    missingKeyStatus: missingKey.statusCode, badWordStatus: badWord.statusCode
-  }));
-})().catch(error => { console.error(error && error.stack || error); process.exit(1); });
+const makeRequest = (query, method = 'GET') => new Request(
+  'https://prism-dict.arefin-nabil-988.workers.dev/api/dictionary' + query,
+  {method, headers: {Origin: 'https://nabil9888.github.io'}}
+);
+const env = {GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'gemini-test'};
+const ok = await worker.fetch(makeRequest('?word=serendipity&lang=en'), env);
+const body = await ok.json();
+const missingKey = await worker.fetch(makeRequest('?word=serendipity'), {GEMINI_API_KEY: ''});
+const badWord = await worker.fetch(makeRequest('?word=two%20words'), env);
+const options = await worker.fetch(makeRequest('', 'OPTIONS'), env);
+process.stdout.write(JSON.stringify({
+  status: ok.status, cors: ok.headers.get('access-control-allow-origin'), word: body.word,
+  geminiUrl: calls[0] && calls[0].url,
+  keyOk: Boolean(calls[0] && calls[0].headers['x-goog-api-key'] === 'test-key'),
+  bodyHasKey: JSON.stringify(body).includes('test-key'),
+  missingKeyStatus: missingKey.status, badWordStatus: badWord.status, optionsStatus: options.status
+}));
 """
         completed = subprocess.run(
-            ["node", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            ["node", "--input-type=module", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
             capture_output=True, text=True, encoding="utf-8", timeout=30,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -735,8 +731,10 @@ const makeResponse = () => ({
         self.assertEqual(payload["word"], "serendipity")
         self.assertIn("/models/gemini-test:generateContent", payload["geminiUrl"])
         self.assertTrue(payload["keyOk"])
+        self.assertFalse(payload["bodyHasKey"])
         self.assertEqual(payload["missingKeyStatus"], 502)
         self.assertEqual(payload["badWordStatus"], 400)
+        self.assertEqual(payload["optionsStatus"], 204)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_browser_dictionary_uses_ai_proxy_and_falls_back_to_wiktionary(self):
@@ -795,6 +793,7 @@ function run(mode) {
         self.assertEqual(payload["ai"]["domain"], "gemini.google.com")
         self.assertEqual(payload["ai"]["definition"], "A friendly greeting.")
         ai_url = next(url for url in payload["ai"]["calls"] if "/api/dictionary" in url)
+        self.assertIn("prism-dict.arefin-nabil-988.workers.dev", ai_url)
         self.assertIn("word=hello", ai_url)
         self.assertIn("lang=en", ai_url)
         self.assertFalse(any("api.opendictionary.dev" in url for url in payload["ai"]["calls"]))

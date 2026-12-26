@@ -9,4 +9,6 @@ crawlee-storage/
 crawl-data.json
 crawl-data/
 .vercel
+.wrangler
+.dev.vars*
 .env*

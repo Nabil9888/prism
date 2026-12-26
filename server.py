@@ -1689,7 +1689,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self'; "
                          "img-src 'self' data:; media-src 'self' https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
-                          "connect-src 'self' https://wttr.in https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://prism-dict.vercel.app; "
+                          "connect-src 'self' https://wttr.in https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://prism-dict.arefin-nabil-988.workers.dev; "
                          "base-uri 'self'; form-action 'self'; object-src 'none'")
         super().end_headers()
 

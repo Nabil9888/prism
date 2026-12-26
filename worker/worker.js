@@ -2,6 +2,12 @@ const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const ALLOWED_ORIGIN = 'https://nabil9888.github.io';
 const WORD_RE = /^[\p{L}\p{M}'’\-\u200c\u200d]+$/u;
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Headers': 'Accept, Content-Type',
+  'Vary': 'Origin',
+};
 
 function cleanWord(value) {
   const word = String(value || '').trim().toLowerCase();
@@ -20,10 +26,10 @@ function buildPrompt(word, language) {
   );
 }
 
-async function askGemini(prompt) {
-  const key = (process.env.GEMINI_API_KEY || '').trim();
+async function askGemini(prompt, env) {
+  const key = (env.GEMINI_API_KEY || '').trim();
   if (!key) return null;
-  const model = (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  const model = (env.GEMINI_MODEL || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
   const response = await fetch(GEMINI_API_URL + encodeURIComponent(model) + ':generateContent', {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
@@ -40,24 +46,30 @@ async function askGemini(prompt) {
   return entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
 }
 
-module.exports = async function handler(request, response) {
-  response.setHeader('Access-Control-Allow-Origin', ALLOWED_ORIGIN);
-  response.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  response.setHeader('Access-Control-Allow-Headers', 'Accept, Content-Type');
-  response.setHeader('Vary', 'Origin');
-  if (request.method === 'OPTIONS') return response.status(204).end();
-  if (request.method !== 'GET') return response.status(405).json({error: 'Method not allowed.'});
+function json(data, status, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS, ...headers},
+  });
+}
 
-  const word = cleanWord(request.query.word);
-  if (!word) return response.status(400).json({error: 'Invalid word.'});
-  const rawLang = String(request.query.lang || '').toLowerCase();
-  const language = /^[a-z]{2}$/.test(rawLang) ? rawLang : 'en';
-  try {
-    const entry = await askGemini(buildPrompt(word, language));
-    if (!entry) return response.status(502).json({error: 'AI dictionary unavailable.'});
-    response.setHeader('Cache-Control', 'private, max-age=3600');
-    return response.status(200).json(entry);
-  } catch {
-    return response.status(502).json({error: 'AI dictionary unavailable.'});
-  }
+export default {
+  async fetch(request, env) {
+    if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers: CORS_HEADERS});
+    if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
+    const url = new URL(request.url);
+    if (url.pathname !== '/api/dictionary') return json({error: 'Not found.'}, 404);
+
+    const word = cleanWord(url.searchParams.get('word'));
+    if (!word) return json({error: 'Invalid word.'}, 400);
+    const rawLang = String(url.searchParams.get('lang') || '').toLowerCase();
+    const language = /^[a-z]{2}$/.test(rawLang) ? rawLang : 'en';
+    try {
+      const entry = await askGemini(buildPrompt(word, language), env);
+      if (!entry) return json({error: 'AI dictionary unavailable.'}, 502);
+      return json(entry, 200, {'Cache-Control': 'private, max-age=3600'});
+    } catch {
+      return json({error: 'AI dictionary unavailable.'}, 502);
+    }
+  },
 };
