@@ -8,3 +8,5 @@ prism.db-wal
 crawlee-storage/
 crawl-data.json
 crawl-data/
+.vercel
+.env*

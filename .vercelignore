@@ -1,0 +1,7 @@
+.env*
+.git
+.vercel
+__pycache__/
+tests/
+crawl-data.json
+prism-index.json

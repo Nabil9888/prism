@@ -17,6 +17,7 @@
   const WEATHER_RE = /\b(weather|forecast|temperature|how (?:hot|cold)|raining|rain|snowing|snow)\b/i;
   const DICTIONARY_API = 'https://api.opendictionary.dev/api/v2/entries/en/';
   const MULTI_DICTIONARY_API = 'https://freedictionaryapi.com/api/v1/entries/';
+  const DICTIONARY_AI_URL = 'https://prism-dict.vercel.app/api/dictionary';
   const DICTIONARY_LANGUAGES = {
     en: {name: 'English', native: 'English'},
     bn: {name: 'Bangla', native: 'বাংলা'},
@@ -1172,6 +1173,22 @@
     };
   }
 
+  async function geminiDictionaryAnswer(word, language) {
+    try {
+      const response = await fetch(DICTIONARY_AI_URL + '?word=' + encodeURIComponent(word) + '&lang=' + encodeURIComponent(language),
+        {headers: {'Accept': 'application/json'}});
+      if (!response.ok) return null;
+      const entry = await response.json();
+      const answer = buildDictionaryAnswer(word, [entry], language);
+      if (!answer) return null;
+      answer.citations = [{title: 'Google Gemini', url: 'https://gemini.google.com/', domain: 'gemini.google.com'}];
+      answer.note = 'AI-assisted definitions from Google Gemini. Check a trusted dictionary or source for exact meanings.';
+      return answer;
+    } catch {
+      return null;
+    }
+  }
+
   async function dictionaryFallback(query, rawLang = 'auto') {
     const word = dictionaryWord(query);
     if (!word) return {docs: [], answer: null, called: false};
@@ -1196,8 +1213,8 @@
       if (!response.ok) throw new Error('Dictionary request failed.');
       return response.json();
     };
-    let answer = null;
-    if (language === 'en') {
+    let answer = await geminiDictionaryAnswer(word, language);
+    if (!answer && language === 'en') {
       try {
         const payload = await fetchJson(DICTIONARY_API + encodeURIComponent(word));
         if (payload) answer = buildDictionaryAnswer(word, payload);

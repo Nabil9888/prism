@@ -42,6 +42,8 @@ FAVICON_MAX_BYTES = 128_000
 DOMAIN_RE = re.compile(r"^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 DICTIONARY_URL = "https://api.opendictionary.dev/api/v2/entries/en/"
 MULTI_DICTIONARY_URL = "https://freedictionaryapi.com/api/v1/entries/"
+GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
+GEMINI_DEFAULT_MODEL = "gemini-3.1-flash-lite"
 DICTIONARY_CACHE_TTL = 3600
 DICTIONARY_LANGUAGES = (
     ("en", "English", "English"),
@@ -333,6 +335,19 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def load_env_file() -> None:
+    """Load KEY=VALUE lines from a local .env file without overriding the environment."""
+    try:
+        lines = (ROOT / ".env").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        key, sep, value = line.strip().partition("=")
+        key = key.strip()
+        if sep and key and not key.startswith("#"):
+            os.environ.setdefault(key, value.strip().strip("\"'"))
+
+
 def clean_live_text(value: str, limit: int = 700) -> str:
     text = re.sub(r"<[^>]+>", " ", value or "")
     text = html.unescape(text)
@@ -548,6 +563,59 @@ def apiverve_pronunciation(word: str) -> str:
     if not isinstance(data, dict):
         return ""
     return clean_live_text(str(data.get("pronounciation") or data.get("pronunciation") or ""), 80)
+
+
+def _gemini_json(prompt: str) -> dict | None:
+    """Ask Gemini for a JSON object. Return None on any failure so callers can fall back."""
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        return None
+    model = os.environ.get("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip() or GEMINI_DEFAULT_MODEL
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2, "maxOutputTokens": 1200},
+    }
+    request = urllib.request.Request(
+        GEMINI_API_URL + urllib.parse.quote(model, safe=".-_") + ":generateContent",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": LIVE_USER_AGENT},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=LIVE_TIMEOUT) as response:
+            raw = response.read(LIVE_MAX_BYTES + 1)
+        if len(raw) > LIVE_MAX_BYTES:
+            return None
+        payload = json.loads(raw.decode("utf-8", "replace"))
+        parts = payload["candidates"][0]["content"]["parts"]
+        entry = json.loads("".join(str(part.get("text") or "") for part in parts))
+    except Exception:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def gemini_dictionary_answer(word: str, language: str = "en") -> dict | None:
+    if not word:
+        return None
+    info = dictionary_language_info(language)
+    prompt = (
+        f"Write one dictionary entry for the {info['name']} word or phrase {json.dumps(word, ensure_ascii=False)} "
+        f"(language code {language}). Use clear, simple English for definitions. "
+        "Use examples in the word's own language when possible. Return only JSON with this shape: "
+        '{"word":"...","phonetic":"...","meanings":[{"partOfSpeech":"...",'
+        '"definitions":[{"definition":"...","example":"..."}],'
+        '"synonyms":["..."],"antonyms":["..."]}]}. '
+        "Give at most 4 parts of speech, 4 definitions each, and 8 synonyms and antonyms each."
+    )
+    entry = _gemini_json(prompt)
+    if not entry:
+        return None
+    answer = build_dictionary_answer(word, [entry], language)
+    if not answer:
+        return None
+    answer["citations"] = [{"title": "Google Gemini", "url": "https://gemini.google.com/", "domain": "gemini.google.com"}]
+    answer["note"] = "AI-assisted definitions from Google Gemini. Check a trusted dictionary or source for exact meanings."
+    return answer
 
 
 def build_idiom_answer(word: str) -> dict | None:
@@ -774,6 +842,9 @@ def dictionary_live(query: str, lang: str = "auto") -> dict:
         return build_freedictionary_answer(word, payload, code)
 
     def load():
+        answer = gemini_dictionary_answer(word, language)
+        if answer:
+            return {"docs": [], "answer": answer, "called": True}
         if language == "en":
             try:
                 payload = json.loads(live_get(DICTIONARY_URL + urllib.parse.quote(word, safe=""), "application/json"))
@@ -1618,12 +1689,13 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self'; "
                          "img-src 'self' data:; media-src 'self' https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
-                          "connect-src 'self' https://wttr.in https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
+                          "connect-src 'self' https://wttr.in https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://prism-dict.vercel.app; "
                          "base-uri 'self'; form-action 'self'; object-src 'none'")
         super().end_headers()
 
 
 def main():
+    load_env_file()
     port = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("HOST", "127.0.0.1")
     server = ThreadingHTTPServer((host, port), Handler)

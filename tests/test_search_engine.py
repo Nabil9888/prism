@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import unittest
@@ -611,6 +612,196 @@ class IdiomAndWeatherTests(unittest.TestCase):
         self.assertEqual(result["answer"]["kind"], "weather")
 
 
+
+
+class GeminiDictionaryTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+
+    def test_gemini_dictionary_answer_sends_request_and_builds_entry(self):
+        entry = {
+            "word": "serendipity", "phonetic": "/ˌsɛrənˈdɪpɪti/",
+            "meanings": [{"partOfSpeech": "noun", "definitions": [
+                {"definition": "The occurrence of happy events by chance.",
+                 "example": "They met by pure serendipity."}],
+                "synonyms": ["chance", "fluke"], "antonyms": ["misfortune"]}],
+        }
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                body = {"candidates": [{"content": {"parts": [{"text": json.dumps(entry)}]}}]}
+                return json.dumps(body).encode("utf-8")
+
+        def fake_urlopen(request, timeout=0):
+            captured["url"] = request.full_url
+            captured["headers"] = {key.lower(): value for key, value in request.header_items()}
+            return FakeResponse()
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "gemini-test",
+                                     "APIVERVE_API_KEY": ""}, clear=False), \
+             patch.object(server.urllib.request, "urlopen", side_effect=fake_urlopen):
+            answer = server.gemini_dictionary_answer("serendipity", "en")
+        self.assertIn("/models/gemini-test:generateContent", captured["url"])
+        self.assertEqual(captured["headers"]["x-goog-api-key"], "test-key")
+        self.assertEqual(answer["word"], "serendipity")
+        self.assertEqual(answer["meanings"][0]["definitions"][0]["definition"],
+                         "The occurrence of happy events by chance.")
+        self.assertEqual(answer["meanings"][0]["definitions"][0]["example"],
+                         "They met by pure serendipity.")
+        self.assertIn("chance", answer["synonyms"])
+        self.assertEqual(answer["citations"][0]["domain"], "gemini.google.com")
+        self.assertIn("Google Gemini", answer["note"])
+
+    def test_gemini_dictionary_answer_returns_none_without_key_or_on_network_error(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}), \
+             patch.object(server.urllib.request, "urlopen", side_effect=AssertionError("network should not run")):
+            self.assertIsNone(server.gemini_dictionary_answer("serendipity"))
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), \
+             patch.object(server.urllib.request, "urlopen", side_effect=OSError("offline")):
+            self.assertIsNone(server.gemini_dictionary_answer("serendipity"))
+
+    def test_dictionary_live_prefers_gemini_then_keeps_wiktionary_fallback(self):
+        entry = {"word": "hello", "meanings": [{"partOfSpeech": "interjection", "definitions": [
+            {"definition": "A friendly greeting."}]}]}
+        with patch.object(server, "_gemini_json", return_value=entry):
+            ai_answer = server.gemini_dictionary_answer("hello")
+        with patch.object(server, "gemini_dictionary_answer", return_value=ai_answer), \
+             patch.object(server, "live_get", side_effect=AssertionError("Wiktionary should not run")):
+            result = server.dictionary_live("hello")
+        self.assertEqual(result["answer"]["word"], "hello")
+        self.assertIn("Google Gemini", result["answer"]["note"])
+
+        server.LIVE_CACHE.clear()
+        payload = [{"word": "hello", "meanings": [{"partOfSpeech": "interjection", "definitions": [
+            {"definition": "A greeting."}]}]}]
+        with patch.object(server, "gemini_dictionary_answer", return_value=None), \
+             patch.object(server, "live_get", return_value=json.dumps(payload)):
+            result = server.dictionary_live("hello")
+        self.assertEqual(result["answer"]["word"], "hello")
+        self.assertIn("Free Dictionary API", result["answer"]["note"])
+
+
+class StaticDictionaryProxyTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_vercel_function_uses_hidden_key_and_rejects_bad_input(self):
+        script = r"""
+const handler = require('./api/dictionary.js');
+const entry = {"word": "serendipity", "meanings": [{"partOfSpeech": "noun", "definitions": [
+  {"definition": "The occurrence of happy events by chance."}]}]};
+const calls = [];
+process.env.GEMINI_API_KEY = 'test-key';
+process.env.GEMINI_MODEL = 'gemini-test';
+global.fetch = async (url, options) => {
+  calls.push({url: String(url), headers: options.headers});
+  return {ok: true, json: async () => ({candidates: [{content: {parts: [{text: JSON.stringify(entry)}]}}]})};
+};
+const makeResponse = () => ({
+  statusCode: 200, headers: {}, body: null,
+  setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
+  status(code) { this.statusCode = code; return this; },
+  json(value) { this.body = value; return this; },
+  end() { return this; }
+});
+(async () => {
+  const ok = makeResponse();
+  await handler({method: 'GET', query: {word: 'serendipity', lang: 'en'}}, ok);
+  const missingKey = makeResponse();
+  process.env.GEMINI_API_KEY = '';
+  await handler({method: 'GET', query: {word: 'serendipity'}}, missingKey);
+  const badWord = makeResponse();
+  await handler({method: 'GET', query: {word: 'two words'}}, badWord);
+  process.stdout.write(JSON.stringify({
+    status: ok.statusCode, cors: ok.headers['access-control-allow-origin'], word: ok.body.word,
+    geminiUrl: calls[0] && calls[0].url, keyOk: Boolean(calls[0] && calls[0].headers['x-goog-api-key'] === 'test-key'),
+    missingKeyStatus: missingKey.statusCode, badWordStatus: badWord.statusCode
+  }));
+})().catch(error => { console.error(error && error.stack || error); process.exit(1); });
+"""
+        completed = subprocess.run(
+            ["node", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], 200)
+        self.assertEqual(payload["cors"], "https://nabil9888.github.io")
+        self.assertEqual(payload["word"], "serendipity")
+        self.assertIn("/models/gemini-test:generateContent", payload["geminiUrl"])
+        self.assertTrue(payload["keyOk"])
+        self.assertEqual(payload["missingKeyStatus"], 502)
+        self.assertEqual(payload["badWordStatus"], 400)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_browser_dictionary_uses_ai_proxy_and_falls_back_to_wiktionary(self):
+        pages = [make_page("https://example.org/hello", "Hello", "Hello is a greeting used when meeting someone.")]
+        index = indexer.build_index(pages, built_at="2026-12-19T00:00:00+00:00")
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const indexJson = fs.readFileSync(0, 'utf8');
+const entry = {word: 'hello', phonetic: '/həˈloʊ/', meanings: [{partOfSpeech: 'interjection', definitions: [
+  {definition: 'A friendly greeting.', example: 'Hello there!'}], synonyms: ['hi'], antonyms: []}]};
+const wiktionary = [{word: 'hello', meanings: [{partOfSpeech: 'interjection', definitions: [
+  {definition: 'A greeting.'}]}]}];
+function run(mode) {
+  const calls = [];
+  const context = {
+    window: {},
+    fetch: async url => {
+      url = String(url);
+      calls.push(url);
+      if (url.includes('/api/dictionary')) {
+        return mode === 'ai'
+          ? {ok: true, status: 200, json: async () => entry}
+          : {ok: false, status: 503, json: async () => ({error: 'unavailable'})};
+      }
+      if (url.includes('prism-index.json')) return {ok: true, status: 200, json: async () => JSON.parse(indexJson)};
+      if (url.includes('api.opendictionary.dev')) return {ok: true, status: 200, json: async () => wiktionary};
+      throw new Error('unexpected fetch: ' + url);
+    }
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync('static-search.js', 'utf8'), context);
+  return context.window.prismStaticSearch('define hello', 1).then(result => ({result, calls}));
+}
+(async () => {
+  const ai = await run('ai');
+  const fallback = await run('wiktionary');
+  const summarize = item => ({
+    word: item.result.answer && item.result.answer.word,
+    note: item.result.answer && item.result.answer.note,
+    definition: item.result.answer && item.result.answer.meanings[0].definitions[0].definition,
+    domain: item.result.answer && item.result.answer.citations[0].domain,
+    calls: item.calls
+  });
+  process.stdout.write(JSON.stringify({ai: summarize(ai), fallback: summarize(fallback)}));
+})().catch(error => { console.error(error && error.stack || error); process.exit(1); });
+"""
+        completed = subprocess.run(
+            ["node", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            input=json.dumps(index), capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["ai"]["word"], "hello")
+        self.assertIn("Google Gemini", payload["ai"]["note"])
+        self.assertEqual(payload["ai"]["domain"], "gemini.google.com")
+        self.assertEqual(payload["ai"]["definition"], "A friendly greeting.")
+        ai_url = next(url for url in payload["ai"]["calls"] if "/api/dictionary" in url)
+        self.assertIn("word=hello", ai_url)
+        self.assertIn("lang=en", ai_url)
+        self.assertFalse(any("api.opendictionary.dev" in url for url in payload["ai"]["calls"]))
+        self.assertEqual(payload["fallback"]["word"], "hello")
+        self.assertIn("Free Dictionary API", payload["fallback"]["note"])
+        self.assertEqual(payload["fallback"]["definition"], "A greeting.")
+        self.assertTrue(any("api.opendictionary.dev" in url for url in payload["fallback"]["calls"]))
 
 
 if __name__ == "__main__":
