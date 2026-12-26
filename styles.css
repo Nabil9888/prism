@@ -30,6 +30,7 @@
   --button-muted-text: #29372f;
   --toast-bg: #29372f;
   --toast-text: #f0f2eb;
+  --topbar-height: 69px;
   --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 }
@@ -110,14 +111,26 @@ body {
 button, input { font: inherit; }
 button { color: inherit; }
 
+html { scroll-padding-top: calc(var(--topbar-height) + 12px); }
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 12px 20px;
+}
 .theme-toggle {
-  position: fixed;
-  top: 16px;
-  right: 16px;
-  z-index: 20;
   min-height: 44px;
   min-width: 44px;
-  padding: 0 14px;
+  padding: 0 16px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
   background: var(--surface);
@@ -126,12 +139,20 @@ button { color: inherit; }
   font-weight: 600;
   cursor: pointer;
   box-shadow: var(--small-shadow);
+  transition: background-color .15s ease, border-color .15s ease;
 }
 .theme-toggle:hover { border-color: var(--focus-line); background: var(--green-soft); }
 .theme-toggle:focus-visible, .search-button:focus-visible, .dict-pronounce:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
 
-main { max-width: 720px; margin: 0 auto; padding: 48px 20px; }
-body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; padding-bottom: 100px; }
+main { max-width: 720px; margin: 0 auto; padding: 28px 20px 56px; }
+body:not(.searching) main {
+  min-height: calc(100vh - var(--topbar-height));
+  min-height: calc(100svh - var(--topbar-height));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-bottom: 80px;
+}
 
 .brand {
   font-weight: 800;
@@ -341,8 +362,10 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 [hidden] { display: none !important; }
 
 @media (max-width: 600px) {
-  main { padding: 32px 16px; }
-  .theme-toggle { top: 10px; right: 12px; }
+  :root { --topbar-height: 65px; }
+  main { padding: 20px 16px 40px; }
+  body:not(.searching) main { padding-bottom: 60px; }
+  .topbar-inner { padding: 10px 16px; }
   .brand { font-size: 34px; }
   .search-box { height: 58px; }
   .search-box input { font-size: 16px; }
