@@ -69,22 +69,22 @@ The proxy code is in `worker/worker.js` and runs as the Cloudflare Worker `prism
    - **Autocomplete:** the last word of the query is completed from the index vocabulary, ranked by word frequency.
 
 5. **prim — `prim.py`, `prim-model.json`**
-   - A small trained model built from scratch with the Python standard library only. It answers the `prim` button and `GET /api/ask?q=...`.
+   - A small trained model built from scratch with the Python standard library only. It answers `GET /api/ask?q=...` on the local server.
    - Step 1: word embeddings (dimension 8) trained with a contrastive hinge loss on the index. A page title should be close to sentences on that page and far from sentences on other pages.
    - Step 2: a logistic regression sentence scorer with 11 features (query overlap, title overlap, starts-with-term, definition pattern, position, embedding cosine, all terms present, boilerplate start, sentence length, creator pattern for `who` questions, bias). The first sentence of each page description is the positive example. Real search positions are used during training.
    - `python3 prim.py --train` rebuilds `prim-model.json` from `prism-index.json` (about 7 KB, trained in about 7 seconds).
-   - The browser runs the same model from `prim-model.json`, so the `prim` button works on a static host too.
+   - The static page does not load `prim-model.json`; `prim` runs only on the local server.
 
 6. **Server and UI — `server.py`, `index.html`, `app.js`, `styles.css`**
    - `GET /api/search?q=...&limit=20&lang=auto` (up to 100) returns results, snippets, a quick answer, a spelling suggestion and search timing (`took_ms`). `lang` picks the dictionary language (`auto`, `en`, `bn`, `hi`, `es`, `fr`, `ar`, `zh` and more). When `GEMINI_API_KEY` is set, the server asks Google Gemini for structured dictionary entries first and falls back to the dictionary APIs if Gemini is unavailable or returns no usable answer.
    - `GET /api/autocomplete?q=...` returns up to 8 query suggestions from the index vocabulary.
    - `GET /api/favicon?domain=...` fetches and caches a site's `/favicon.ico` so result cards can show the site icon.
-   - `GET /api/ask?q=...` returns a prim answer with a citation.
+   - `GET /api/ask?q=...` returns a prim answer with a citation on the local server.
    - `GET /api/status` lists the engine, providers and index stats (pages, terms, build time).
    - Static assets (including the ≈2 MB index JSON) are served gzipped when the client accepts it, and responses carry a restrictive Content-Security-Policy.
-   - The UI has a Vyntr-style look: a large serif wordmark and pill search box on the home page; result cards with favicon, site name, URL, date, snippet and a copy-link button; connected autocomplete suggestions; skeleton loading cards; and a light cream theme with a dark theme (`prefers-color-scheme` or the theme button, saved in local storage).
-   - The UI keeps the query in `?q=` (shareable and reload friendly), aborts superseded searches, and highlights query words in snippets.
-       - Instant answer panels show math and equations (with steps), unit conversions (`5 km to miles`), dates and times (`what is the date`), timers (`timer 5 minutes`), dictionary definitions for words in 23 languages (`define hi`, `বাংলা`, `hola` in Español), quick answers from the index, and live weather from wttr.in. Non-Latin scripts are detected automatically, so the dictionary language follows the word's script. Unit, date, timer and static-host dictionary answers run in the browser; math and equations are solved locally before any search runs. On the local server, dictionary lookups go through the server and are cached for one hour.
+   - The UI has a large wordmark and rounded search box on the home page, a light cream theme, autocomplete suggestions from the index, and a short loading message while a search starts. Result cards show a title link, snippet, and source details (domain or site name, provider, date, and language), plus a site icon when the index has one.
+   - The UI ignores older results when a new search starts and highlights query words in snippets.
+   - Instant answer panels show math and equations (with steps), unit conversions (`5 km to miles`), dates and times (`what is the date`), timers (`timer 5 minutes`), dictionary definitions for words in 23 languages (`define hi`, `বাংলা`, `hola` in Español), quick answers from the index, and live weather from wttr.in. Non-Latin scripts are detected automatically, so the dictionary language follows the word's script. Unit, date, timer and static-host dictionary answers run in the browser; math and equations are solved locally before any search runs. On the local server, dictionary lookups go through the server and are cached for one hour.
    - Answers (copied or condensed from the linked pages) are not independently verified.
 
 ## Build the index
@@ -104,7 +104,7 @@ python3 indexer.py --seeds seeds.txt --depth 1 --delay 1.0
 
 Crawler options: `--engine crawl4ai|crawlee`, `--depth` (link levels to follow), `--max-pages` (0 = no limit, default 0), `--max-links` (links followed per page), `--workers` (pages fetched at the same time), `--delay` (minimum seconds between requests to one host, Crawl4AI only, default 1.0), `--timeout` (page timeout in seconds), `--any-host` (follow links to other hosts too), `--time-limit` (seconds, 0 = no limit). Edit `seeds.txt` to add or remove pages. The server reloads `prism-index.json` when its timestamp changes; the browser loads it on page load. `indexer.py --seeds` accepts the same crawl flags plus `--engine`.
 
-The bundled snapshot was built from `seeds.txt` with a page cap of about 1,000 and a short per-host delay so it finishes quickly. Use the default `--delay 1.0` for a slower, more polite crawl.
+The bundled snapshot was built from `seeds.txt` with a page cap of about 1,100 and a short per-host delay so it finishes quickly. Use the default `--delay 1.0` for a slower, more polite crawl.
 
 ## Query examples
 
@@ -137,7 +137,7 @@ Searches in Prism Index stay local: the server and the browser read `prism-index
 - **Answers are extractive.** Snippets and quick answers are copied from the indexed pages. They can be incomplete, outdated or wrong. `prim` is a small model trained on the Prism Index; it selects an answer sentence from the indexed pages. Quick answers do not call a remote language model. When `GEMINI_API_KEY` is set, dictionary answers are generated by Google Gemini and can be wrong; the Wiktionary fallback comes from community-edited sources. Prism does not fact-check claims.
 - **Crawling rules.** Always respect `robots.txt` and site terms. The crawler honors `robots.txt` and limits its request rate per host.
 - **Math solver scope.** Arithmetic expressions and single-variable linear or quadratic equations only.
-- **Dictionary languages.** The dictionary covers 23 top languages. Non-English entries give English definitions from English Wiktionary, and coverage varies by language. AI dictionary answers need `GEMINI_API_KEY` and outbound access to Google Gemini. On GitHub Pages, the Cloudflare Worker proxy holds the key; without the proxy, the Wiktionary fallback still works. FreeDictionaryAPI.com allows about 1,000 requests per hour per IP address; answers are cached for one hour on the server and in the browser tab.
+- **Dictionary languages.** The dictionary covers 23 top languages. Non-English entries give English definitions from English Wiktionary, and coverage varies by language. AI dictionary answers need `GEMINI_API_KEY` and outbound access to Google Gemini. On GitHub Pages, the Cloudflare Worker proxy holds the key; without the proxy, the Wiktionary fallback still works. FreeDictionaryAPI.com allows about 1,000 requests per hour per IP address; answers are cached in the browser tab. AI definitions are cached for 24 hours by the Worker and browser HTTP cache, and for one hour by the local server.
 
 ## Tests
 
