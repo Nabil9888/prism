@@ -246,8 +246,13 @@ async function updateAutocomplete() {
     return;
   }
   try {
-    const response = await fetch('/api/autocomplete?q=' + encodeURIComponent(query));
-    const items = await response.json();
+    let items;
+    if (STATIC_HOST && typeof window.prismStaticSuggest === 'function') {
+      items = await window.prismStaticSuggest(query, 8);
+    } else {
+      const response = await fetch('/api/autocomplete?q=' + encodeURIComponent(query));
+      items = await response.json();
+    }
     if (!Array.isArray(items) || !items.length) {
       autocompleteList.hidden = true;
       autocompleteList.innerHTML = '';

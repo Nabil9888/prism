@@ -508,7 +508,7 @@
 
   function loadPrismIndex() {
     if (!prismIndexPromise) {
-      prismIndexPromise = fetch('prism-index.json?v=4', {headers: {'Accept': 'application/json'}})
+      prismIndexPromise = fetch('prism-index.json?v=4', {credentials: 'omit', headers: {'Accept': 'application/json'}})
         .then(response => {
           if (!response.ok) throw new Error('Prism Index file not found.');
           return response.json();
@@ -2152,6 +2152,12 @@
   window.prismStaticSearch = prismStaticSearch;
   window.prismStaticSuggest = prismStaticSuggest;
   if (typeof location === 'undefined' || location.protocol === 'file:' || /(^|\.)github\.io$/i.test(location.hostname)) {
-    loadPrismIndex().catch(() => {});
+    loadPrismIndex().then(index => {
+      const prepare = () => {
+        try { prismSpellingData(index); } catch {}
+      };
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(prepare, {timeout: 1200});
+      else setTimeout(prepare, 50);
+    }).catch(() => {});
   }
 })();
