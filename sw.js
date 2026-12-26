@@ -1,5 +1,5 @@
-const CACHE_NAME = 'prism-static-v16';
-const ASSETS = ['./', './index.html', './styles.css', './app.js', './static-search.js', './logo.svg', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
+const CACHE_NAME = 'prism-static-v17';
+const ASSETS = ['./', './index.html', './styles.css', './theme.js', './app.js', './static-search.js', './logo.svg', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).catch(() => {}));

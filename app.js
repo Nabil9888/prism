@@ -1,8 +1,24 @@
 const input = document.getElementById('query-input');
 const results = document.getElementById('results');
+const themeButton = document.getElementById('theme-toggle');
 const STATIC_HOST = location.protocol === 'file:' || /(^|\.)github\.io$/i.test(location.hostname);
 let toastTimer;
 let searchSeq = 0;
+
+function updateThemeButton() {
+  if (!themeButton || !window.prismTheme) return;
+  const isDark = window.prismTheme.theme === 'dark';
+  const label = isDark ? 'Switch to light theme' : 'Switch to dark theme';
+  themeButton.textContent = isDark ? 'Light' : 'Dark';
+  themeButton.setAttribute('aria-label', label);
+  themeButton.title = label;
+}
+
+if (themeButton && window.prismTheme) {
+  updateThemeButton();
+  themeButton.addEventListener('click', () => window.prismTheme.toggle());
+  document.addEventListener('prism-theme-change', updateThemeButton);
+}
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
