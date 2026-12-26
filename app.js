@@ -297,12 +297,13 @@ input.addEventListener('keydown', event => {
     event.preventDefault();
     const prev = autocompleteActive > 0 ? autocompleteActive - 1 : items.length - 1;
     setAutocompleteActive(prev);
-  } else if (event.key === 'Enter' && autocompleteActive >= 0) {
+  } else if (event.key === 'Enter') {
     event.preventDefault();
-    input.value = items[autocompleteActive].textContent;
+    if (autocompleteActive >= 0) input.value = items[autocompleteActive].textContent;
     autocompleteList.hidden = true;
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
+    setAutocompleteActive(-1);
     runSearch(input.value);
   } else if (event.key === 'Escape') {
     autocompleteList.hidden = true;
