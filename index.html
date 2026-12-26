@@ -10,7 +10,7 @@
   <link rel="apple-touch-icon" href="icon-192.png" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
-  <link rel="stylesheet" href="styles.css?v=24" />
+  <link rel="stylesheet" href="styles.css?v=25" />
 </head>
 <body>
   <main>
@@ -28,7 +28,10 @@
     <section class="results" id="results" aria-live="polite" hidden tabindex="-1">
       <div class="results-head">
         <h2 id="results-title"></h2>
-        <span id="result-count" class="result-count"></span>
+        <div class="results-actions">
+          <button type="button" id="copy-link" class="copy-link" aria-label="Copy search link">Copy link</button>
+          <span id="result-count" class="result-count"></span>
+        </div>
       </div>
       <p class="search-suggestion" id="search-suggestion" hidden></p>
 
@@ -45,6 +48,6 @@
   </main>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=24"></script>
-  <script src="app.js?v=33"></script>
+  <script src="app.js?v=34"></script>
 </body>
 </html>

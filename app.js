@@ -162,12 +162,19 @@ function renderResults(data) {
   if (resultsSection && !resultsSection.hidden) resultsSection.focus({preventScroll: true});
 }
 
-async function runSearch(raw) {
+async function runSearch(raw, options = {}) {
   const query = String(raw || '').trim();
   if (!query) {
     toast('Enter a search first.');
     input.focus();
     return;
+  }
+  if (options.updateUrl !== false) {
+    const url = new URL(location.href);
+    if (url.searchParams.get('q') !== query) {
+      url.searchParams.set('q', query);
+      history[options.replaceHistory ? 'replaceState' : 'pushState']({q: query}, '', url.toString());
+    }
   }
   const seq = ++searchSeq;
   input.value = query;
@@ -221,6 +228,59 @@ async function runSearch(raw) {
   document.getElementById('answer-card').hidden = true;
   document.getElementById('result-count').textContent = 'Offline';
   document.getElementById('source-list').innerHTML = '<div class="source-empty">Search is not reachable right now. Check your connection and try again.</div>';
+}
+
+function resetSearchView() {
+  searchSeq++;
+  hideAutocomplete();
+  document.body.classList.remove('searching');
+  results.hidden = true;
+  input.value = '';
+  document.getElementById('answer-card').hidden = true;
+  document.getElementById('search-suggestion').hidden = true;
+  document.getElementById('results-title').textContent = '';
+  document.getElementById('result-count').textContent = '';
+  document.getElementById('source-list').innerHTML = '';
+  document.getElementById('results-footer').hidden = false;
+}
+
+function fallbackCopy(text) {
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {}
+  area.remove();
+  if (!copied) throw new Error('Copy failed.');
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {}
+  }
+  fallbackCopy(text);
+}
+
+async function copySearchLink() {
+  const url = new URL(location.href);
+  const query = document.getElementById('results-title').textContent.trim();
+  if (query) url.searchParams.set('q', query);
+  else url.searchParams.delete('q');
+  try {
+    await copyText(url.toString());
+    toast('Search link copied.');
+  } catch {
+    toast('Could not copy the link.');
+  }
 }
 
 const autocompleteList = document.getElementById('autocomplete-list');
@@ -332,9 +392,23 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+document.getElementById('copy-link')?.addEventListener('click', copySearchLink);
+
 document.querySelector('.brand')?.addEventListener('click', () => {
-  document.body.classList.remove('searching');
-  results.hidden = true;
-  input.value = '';
+  const url = new URL(location.href);
+  if (url.searchParams.has('q')) {
+    url.searchParams.delete('q');
+    history.pushState({}, '', url.toString());
+  }
+  resetSearchView();
   input.focus();
 });
+
+window.addEventListener('popstate', () => {
+  const query = (new URLSearchParams(location.search).get('q') || '').trim();
+  if (query) runSearch(query, {updateUrl: false});
+  else resetSearchView();
+});
+
+const initialQuery = (new URLSearchParams(location.search).get('q') || '').trim();
+if (initialQuery) runSearch(initialQuery, {updateUrl: false});

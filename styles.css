@@ -106,17 +106,24 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .results { margin-top: 28px; }
 .results-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 14px;
 }
 .results-head h2 {
+  min-width: 0;
   font-weight: 600;
   font-size: 20px;
   letter-spacing: -.6px;
   margin: 0;
   overflow-wrap: anywhere;
+}
+.results-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
 }
 .result-count {
   font-family: var(--mono);
@@ -125,6 +132,17 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   white-space: nowrap;
   flex: none;
 }
+.copy-link {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid #b9c2b2;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #344a39;
+  font-size: 12px;
+  cursor: pointer;
+}
+.copy-link:hover { background: #f1f5eb; border-color: #9aac7e; }
 
 .search-suggestion { margin: -4px 0 14px; color: var(--muted); font-size: 13px; }
 .suggestion-link {
@@ -235,6 +253,7 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   .search-box { height: 58px; }
   .search-box input { font-size: 16px; }
   .search-button { padding: 0 16px; }
+  .copy-link { min-height: 44px; padding: 0 12px; }
   .answer-citations a { min-height: 44px; padding: 10px 12px; }
   .source-title { padding: 8px 0; }
   .results-head h2 { font-size: 18px; }
