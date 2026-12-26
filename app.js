@@ -260,45 +260,6 @@ function resetSearchView() {
   document.getElementById('results-footer').hidden = false;
 }
 
-function fallbackCopy(text) {
-  const area = document.createElement('textarea');
-  area.value = text;
-  area.setAttribute('readonly', '');
-  area.style.position = 'fixed';
-  area.style.opacity = '0';
-  document.body.appendChild(area);
-  area.select();
-  let copied = false;
-  try {
-    copied = document.execCommand('copy');
-  } catch {}
-  area.remove();
-  if (!copied) throw new Error('Copy failed.');
-}
-
-async function copyText(text) {
-  if (navigator.clipboard && window.isSecureContext) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {}
-  }
-  fallbackCopy(text);
-}
-
-async function copySearchLink() {
-  const url = new URL(location.href);
-  const query = document.getElementById('results-title').textContent.trim();
-  if (query) url.searchParams.set('q', query);
-  else url.searchParams.delete('q');
-  try {
-    await copyText(url.toString());
-    toast('Search link copied.');
-  } catch {
-    toast('Could not copy the link.');
-  }
-}
-
 const autocompleteList = document.getElementById('autocomplete-list');
 let autocompleteTimer;
 let autocompleteActive = -1;
@@ -407,8 +368,6 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   });
 }
-
-document.getElementById('copy-link')?.addEventListener('click', copySearchLink);
 
 document.querySelector('.brand')?.addEventListener('click', () => {
   const url = new URL(location.href);
