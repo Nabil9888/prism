@@ -2,6 +2,7 @@ const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const ALLOWED_ORIGIN = 'https://nabil9888.github.io';
 const WORD_RE = /^[\p{L}\p{M}'’\-\u200c\u200d]+$/u;
+const RETRY_AFTER_SECONDS = '60';
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
@@ -51,6 +52,27 @@ async function askGemini(prompt, env) {
   return entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
 }
 
+function clientIp(request) {
+  return (request.headers.get('CF-Connecting-IP') || '').trim() || 'unknown';
+}
+
+async function checkRateLimit(env, request) {
+  const ipLimiter = env.DICTIONARY_IP_LIMITER;
+  const globalLimiter = env.DICTIONARY_GLOBAL_LIMITER;
+  if (!ipLimiter || typeof ipLimiter.limit !== 'function' || !globalLimiter || typeof globalLimiter.limit !== 'function') {
+    return 'unavailable';
+  }
+  try {
+    const ipResult = await ipLimiter.limit({key: 'dictionary:ip:' + clientIp(request)});
+    if (!ipResult || !ipResult.success) return 'limited';
+    const globalResult = await globalLimiter.limit({key: 'dictionary:global'});
+    if (!globalResult || !globalResult.success) return 'limited';
+    return 'allowed';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 function json(data, status, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
@@ -80,6 +102,22 @@ export default {
         const cached = await cacheStore.match(cacheKey);
         if (cached) return cached;
       } catch {}
+    }
+
+    if (!(env.GEMINI_API_KEY || '').trim()) return json({error: 'AI dictionary unavailable.'}, 502);
+
+    const limit = await checkRateLimit(env, request);
+    if (limit === 'limited') {
+      return json({error: 'Too many requests. Try again later.'}, 429, {
+        'Retry-After': RETRY_AFTER_SECONDS,
+        'Cache-Control': 'no-store',
+      });
+    }
+    if (limit !== 'allowed') {
+      return json({error: 'Dictionary rate limit unavailable.'}, 503, {
+        'Retry-After': RETRY_AFTER_SECONDS,
+        'Cache-Control': 'no-store',
+      });
     }
 
     try {

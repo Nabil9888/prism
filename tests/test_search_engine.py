@@ -703,7 +703,8 @@ const makeRequest = (query, method = 'GET') => new Request(
   'https://prism-dict.arefin-nabil-988.workers.dev/api/dictionary' + query,
   {method, headers: {Origin: 'https://nabil9888.github.io'}}
 );
-const env = {GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'gemini-test'};
+const allowLimiter = {limit: async () => ({success: true})};
+const env = {GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'gemini-test', DICTIONARY_IP_LIMITER: allowLimiter, DICTIONARY_GLOBAL_LIMITER: allowLimiter};
 const ok = await worker.fetch(makeRequest('?word=serendipity&lang=en'), env);
 const body = await ok.json();
 const missingKey = await worker.fetch(makeRequest('?word=serendipity'), {GEMINI_API_KEY: ''});
@@ -732,6 +733,73 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(payload["missingKeyStatus"], 502)
         self.assertEqual(payload["badWordStatus"], 400)
         self.assertEqual(payload["optionsStatus"], 204)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_cloudflare_worker_rate_limits_uncached_gemini_calls(self):
+        script = r"""
+import worker from './worker/worker.js';
+const entry = {"word": "serendipity", "meanings": []};
+let geminiCalls = 0;
+globalThis.fetch = async () => {
+  geminiCalls++;
+  return new Response(JSON.stringify({candidates: [{content: {parts: [{text: JSON.stringify(entry)}]}}]}), {
+    status: 200, headers: {'Content-Type': 'application/json'}
+  });
+};
+const makeRequest = query => new Request(
+  'https://prism-dict.arefin-nabil-988.workers.dev/api/dictionary' + query,
+  {method: 'GET', headers: {Origin: 'https://nabil9888.github.io', 'CF-Connecting-IP': '203.0.113.5'}}
+);
+const ipKeys = [];
+const globalKeys = [];
+const allow = {limit: async () => ({success: true})};
+const ipDeny = {limit: async ({key}) => { ipKeys.push(key); return {success: false}; }};
+const globalDeny = {limit: async ({key}) => { globalKeys.push(key); return {success: false}; }};
+const ipDenyResponse = await worker.fetch(makeRequest('?word=first'), {
+  GEMINI_API_KEY: 'test-key', DICTIONARY_IP_LIMITER: ipDeny, DICTIONARY_GLOBAL_LIMITER: allow
+});
+const globalDenyResponse = await worker.fetch(makeRequest('?word=second'), {
+  GEMINI_API_KEY: 'test-key', DICTIONARY_IP_LIMITER: allow, DICTIONARY_GLOBAL_LIMITER: globalDeny
+});
+const missingLimiterResponse = await worker.fetch(makeRequest('?word=third'), {GEMINI_API_KEY: 'test-key'});
+const brokenLimiterResponse = await worker.fetch(makeRequest('?word=fourth'), {
+  GEMINI_API_KEY: 'test-key',
+  DICTIONARY_IP_LIMITER: {limit: async () => { throw new Error('limiter down'); }},
+  DICTIONARY_GLOBAL_LIMITER: allow
+});
+const allowedResponse = await worker.fetch(makeRequest('?word=fifth'), {
+  GEMINI_API_KEY: 'test-key', DICTIONARY_IP_LIMITER: allow, DICTIONARY_GLOBAL_LIMITER: allow
+});
+globalThis.caches = {default: {
+  match: async () => new Response(JSON.stringify(entry), {status: 200, headers: {'Content-Type': 'application/json'}}),
+  put: async () => {}
+}};
+const cachedResponse = await worker.fetch(makeRequest('?word=serendipity'), {GEMINI_API_KEY: 'test-key'});
+process.stdout.write(JSON.stringify({
+  ipDenyStatus: ipDenyResponse.status, ipRetryAfter: ipDenyResponse.headers.get('retry-after'),
+  ipCacheControl: ipDenyResponse.headers.get('cache-control'), ipKeys,
+  globalDenyStatus: globalDenyResponse.status, globalKeys,
+  missingLimiterStatus: missingLimiterResponse.status, brokenLimiterStatus: brokenLimiterResponse.status,
+  allowedStatus: allowedResponse.status, cachedStatus: cachedResponse.status, geminiCalls
+}));
+"""
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["ipDenyStatus"], 429)
+        self.assertEqual(payload["ipRetryAfter"], "60")
+        self.assertEqual(payload["ipCacheControl"], "no-store")
+        self.assertEqual(payload["ipKeys"], ["dictionary:ip:203.0.113.5"])
+        self.assertEqual(payload["globalDenyStatus"], 429)
+        self.assertEqual(payload["globalKeys"], ["dictionary:global"])
+        self.assertEqual(payload["missingLimiterStatus"], 503)
+        self.assertEqual(payload["brokenLimiterStatus"], 503)
+        self.assertEqual(payload["allowedStatus"], 200)
+        self.assertEqual(payload["cachedStatus"], 200)
+        self.assertEqual(payload["geminiCalls"], 1)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_static_search_shows_results_before_the_dictionary_answer(self):

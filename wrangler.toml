@@ -1,3 +1,17 @@
 name = "prism-dict"
 main = "worker/worker.js"
 compatibility_date = "2026-12-01"
+
+[[ratelimits]]
+name = "DICTIONARY_IP_LIMITER"
+namespace_id = "78101"
+  [ratelimits.simple]
+  limit = 5
+  period = 60
+
+[[ratelimits]]
+name = "DICTIONARY_GLOBAL_LIMITER"
+namespace_id = "78102"
+  [ratelimits.simple]
+  limit = 30
+  period = 60
