@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prism-static-v37';
+const CACHE_NAME = 'prism-static-v38';
 const ASSETS = ['./', './index.html', './styles.css', './theme.js', './app.js', './static-search.js', './logo.svg', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 self.addEventListener('install', event => {
