@@ -286,8 +286,8 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   text-decoration: underline;
   text-decoration-color: var(--accent);
   text-underline-offset: 2px;
+  transition: color .15s ease;
 }
-.suggestion-link { transition: color .15s ease; }
 .suggestion-link:hover { color: var(--accent); }
 
 .answer-card {
@@ -312,8 +312,8 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   border-radius: 6px;
   padding: 6px 10px;
   font-size: 12px;
+  transition: border-color .15s ease, background-color .15s ease, transform .12s ease;
 }
-.answer-citations a { transition: border-color .15s ease, background-color .15s ease, transform .12s ease; }
 .answer-citations a:hover { border-color: var(--focus-line); }
 .answer-citations a:active { transform: scale(.97); }
 .answer-note {
@@ -328,8 +328,7 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .dict-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
 .dict-phonetic { font-family: var(--mono); font-size: 12px; color: var(--accent-text); }
 .dict-audio { height: 28px; }
-.dict-pronounce { transition: background-color .15s ease, transform .12s ease;
-  min-height: 44px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--button-muted); color: var(--button-muted-text); font-size: 12px; cursor: pointer; }
+.dict-pronounce { min-height: 44px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--button-muted); color: var(--button-muted-text); font-size: 12px; cursor: pointer; transition: background-color .15s ease, transform .12s ease; }
 .dict-pronounce:hover { background: var(--button-muted-hover); }
 .dict-pronounce:active { transform: scale(.97); }
 .dict-meanings { display: flex; flex-direction: column; gap: 10px; }
