@@ -1,9 +1,67 @@
-const CACHE_NAME = 'prism-static-v42';
-const ASSETS = ['./', './index.html', './styles.css', './theme.js', './app.js', './static-search.js', './logo.svg?v=3', './manifest.webmanifest', './icon-192.png?v=2', './icon-512.png?v=2', './icon-maskable-512.png?v=2'];
+const CACHE_NAME = 'prism-static-v43';
+const PAGE = './index.html';
+const ASSET_PATHS = [
+  './styles.css',
+  './theme.js',
+  './app.js',
+  './static-search.js',
+  './logo.svg',
+  './icon-192.png',
+  './icon-512.png',
+  './icon-maskable-512.png',
+];
+const CORE_ASSETS = ['./manifest.webmanifest'];
+
+const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const htmlResponse = html => new Response(html, {headers: {'Content-Type': 'text/html; charset=utf-8'}});
+
+async function discoverAssets() {
+  try {
+    const [pageResponse, manifestResponse] = await Promise.all([
+      fetch(PAGE, {cache: 'reload'}),
+      fetch('./manifest.webmanifest', {cache: 'reload'}),
+    ]);
+    if (!pageResponse.ok) throw new Error('Index request failed');
+    const html = await pageResponse.text();
+    const manifest = manifestResponse.ok ? await manifestResponse.json().catch(() => null) : null;
+    const manifestIcons = new Map();
+    if (manifest && Array.isArray(manifest.icons)) {
+      manifest.icons.forEach(icon => {
+        if (icon && typeof icon.src === 'string') {
+          const src = './' + icon.src.replace(/^\.?\//, '');
+          manifestIcons.set(src.split('?')[0], src);
+        }
+      });
+    }
+    const assets = ASSET_PATHS.map(path => {
+      const name = path.replace(/^\.\//, '');
+      const match = html.match(new RegExp(escapeRegExp(name) + '(\\?[^"\'\\s>]*)?'));
+      if (match) return './' + match[0];
+      return manifestIcons.get(path) || path;
+    });
+    return {html, assets};
+  } catch {
+    return {html: null, assets: ASSET_PATHS.slice()};
+  }
+}
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).catch(() => {}));
-  self.skipWaiting();
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const {html, assets} = await discoverAssets();
+    if (html !== null) {
+      await cache.put(PAGE, htmlResponse(html));
+      await cache.put('./', htmlResponse(html));
+    }
+    const urls = [...new Set([...assets, ...CORE_ASSETS])];
+    await Promise.all(urls.map(async url => {
+      try {
+        const response = await fetch(url, {cache: 'reload'});
+        if (response && response.ok) await cache.put(url, response);
+      } catch {}
+    }));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', event => {
@@ -31,19 +89,19 @@ self.addEventListener('fetch', event => {
       fetch(request).then(response => {
         if (response && response.status === 200) {
           const copy = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put('./index.html', copy));
+          caches.open(CACHE_NAME).then(cache => cache.put(PAGE, copy));
         }
         return response;
-      }).catch(() => caches.match('./index.html'))
+      }).catch(async () => (await caches.match(PAGE)) || (await caches.match('./')))
     );
     return;
   }
   event.respondWith((async () => {
-    const cached = await caches.match(request);
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(request);
     const networkPromise = fetch(request).then(response => {
       if (response && response.status === 200 && response.type === 'basic') {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
+        cache.put(request, response.clone());
       }
       return response;
     }).catch(() => null);
@@ -52,6 +110,6 @@ self.addEventListener('fetch', event => {
       return cached;
     }
     const response = await networkPromise;
-    return response || (await caches.match('./index.html'));
+    return response || (await cache.match(PAGE)) || new Response('', {status: 504});
   })());
 });
