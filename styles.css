@@ -132,6 +132,7 @@ body {
 }
 button, input { font: inherit; }
 button { color: inherit; }
+::selection { background: var(--mark); color: var(--ink); }
 
 .theme-toggle {
   position: fixed;
@@ -155,7 +156,14 @@ button { color: inherit; }
 .theme-toggle svg { width: 18px; height: 18px; display: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .theme-toggle[data-theme="dark"] .theme-icon-sun { display: block; }
 .theme-toggle:not([data-theme="dark"]) .theme-icon-moon { display: block; }
-.theme-toggle:focus-visible, .search-button:focus-visible, .dict-pronounce:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
+.theme-toggle:focus-visible,
+.search-button:focus-visible,
+.dict-pronounce:focus-visible,
+.answer-citations a:focus-visible,
+.source-title:focus-visible,
+.show-more-button:focus-visible,
+.suggestion-link:focus-visible,
+.history-star:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
 
 main { max-width: 720px; margin: 0 auto; padding: 28px 20px 84px; }
 body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; padding-bottom: 100px; }
@@ -168,6 +176,8 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   text-align: center;
 }
 .brand span { color: var(--accent); }
+body.searching .brand { font-size: 24px; letter-spacing: -1.6px; margin-bottom: 12px; }
+body.searching .motto { display: none; }
 .motto {
   font-family: Georgia, 'Times New Roman', serif;
   font-style: italic;
@@ -359,7 +369,7 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
   animation: fadeUp .35s ease both;
 }
-.source:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--focus-line); }
+.source:hover, .source:focus-within { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--focus-line); }
 .source:first-child { grid-column: 1 / -1; }
 .source-favicon { width: 14px; height: 14px; margin-right: 6px; vertical-align: middle; border-radius: 3px; }
 .source-title {
@@ -432,9 +442,8 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   body:not(.searching) main { padding-bottom: 72px; }
   .theme-toggle { right: 12px; bottom: 12px; }
   .brand { font-size: 34px; }
-  .search-box { height: 58px; }
+  body.searching .brand { font-size: 22px; }
   .search-box input { font-size: 16px; }
-  .search-button { padding: 0 16px; }
   .answer-citations a { min-height: 44px; padding: 10px 12px; }
   .source-title { padding: 8px 0; }
   .results-head h2 { font-size: 18px; }
