@@ -18,6 +18,7 @@
   --accent-soft: #E0F2FE;
   --glass-bg: rgba(241, 245, 249, 0.72);
   --glass-border: rgba(203, 213, 225, 0.6);
+  --bg-gradient: linear-gradient(120deg, #f8fafc, #f1f5f9, #eef2f7, #f8fafc);
   --accent-border: #BAE6FD;
   --answer-border: #BAE6FD;
   --mark: rgba(2, 132, 199, 0.28);
@@ -54,6 +55,7 @@
   --accent-soft: #0F172A;
   --glass-bg: rgba(17, 24, 39, 0.62);
   --glass-border: rgba(255, 255, 255, 0.12);
+  --bg-gradient: linear-gradient(120deg, #090d16, #0f172a, #111827, #090d16);
   --accent-border: #1E3A8A;
   --answer-border: #1E293B;
   --mark: rgba(56, 189, 248, 0.24);
@@ -89,6 +91,7 @@
     --accent-soft: #0F172A;
   --glass-bg: rgba(17, 24, 39, 0.62);
   --glass-border: rgba(255, 255, 255, 0.12);
+  --bg-gradient: linear-gradient(120deg, #090d16, #0f172a, #111827, #090d16);
     --accent-border: #1E3A8A;
     --answer-border: #1E293B;
     --mark: rgba(56, 189, 248, 0.24);
@@ -106,9 +109,19 @@
   }
 }
 
+.search-box,
+.autocomplete-list,
+.answer-card,
+.theme-toggle {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
 body {
   margin: 0;
-  background: linear-gradient(120deg, #f8fafc, #f1f5f9, #eef2f7, #f8fafc);
+  background: var(--bg-gradient);
   background-size: 300% 300%;
   animation: liquidFlow 32s ease infinite;
   color: var(--ink);
@@ -130,12 +143,7 @@ button { color: inherit; }
   width: 44px;
   height: 44px;
   padding: 0;
-  border: 1px solid var(--line-strong);
   border-radius: 50%;
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid var(--glass-border);
   color: var(--strong);
   cursor: pointer;
   box-shadow: var(--small-shadow);
@@ -174,11 +182,6 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   display: flex;
   gap: 8px;
   height: 58px;
-  border: 1px solid var(--search-border);
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid var(--glass-border);
   border-radius: 12px;
   padding: 6px;
   box-shadow: var(--shadow);
@@ -206,10 +209,6 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   list-style: none;
   margin: 6px 0 0;
   padding: 4px;
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid var(--glass-border);
   border-radius: 10px;
   box-shadow: var(--pop-shadow);
   max-height: 240px;
@@ -279,10 +278,6 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .suggestion-link:hover { color: var(--accent); }
 
 .answer-card {
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid var(--glass-border);
   border-left: 3px solid var(--accent);
   border-radius: 10px;
   padding: 16px;
@@ -369,18 +364,6 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-:root[data-theme="dark"] body {
-  background: linear-gradient(120deg, #090d16, #0f172a, #111827, #090d16);
-  background-size: 300% 300%;
-  animation: liquidFlow 32s ease infinite;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) body {
-    background: linear-gradient(120deg, #090d16, #0f172a, #111827, #090d16);
-    background-size: 300% 300%;
-    animation: liquidFlow 32s ease infinite;
-  }
-}
 
 @keyframes liquidFlow {
   0% { background-position: 0% 50%; }
