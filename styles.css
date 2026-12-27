@@ -108,9 +108,9 @@
 
 body {
   margin: 0;
-  background: radial-gradient(circle at 15% 10%, #dbeafe 0%, transparent 42%),
-              radial-gradient(circle at 85% 90%, #e0f2fe 0%, transparent 42%),
-              var(--paper);
+  background: linear-gradient(120deg, #dbeafe, #f8fafc, #e0f2fe, #dbeafe);
+  background-size: 300% 300%;
+  animation: liquidFlow 16s ease infinite;
   color: var(--ink);
   font-family: var(--sans);
   font-size: 14px;
@@ -370,16 +370,25 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 :root[data-theme="dark"] body {
-  background: radial-gradient(circle at 15% 10%, #1e3a8a 0%, transparent 42%),
-              radial-gradient(circle at 85% 90%, #0f172a 0%, transparent 42%),
-              var(--paper);
+  background: linear-gradient(120deg, #0f172a, #1e3a8a, #090d16, #0f172a);
+  background-size: 300% 300%;
+  animation: liquidFlow 16s ease infinite;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) body {
-    background: radial-gradient(circle at 15% 10%, #1e3a8a 0%, transparent 42%),
-                radial-gradient(circle at 85% 90%, #0f172a 0%, transparent 42%),
-                var(--paper);
+    background: linear-gradient(120deg, #0f172a, #1e3a8a, #090d16, #0f172a);
+    background-size: 300% 300%;
+    animation: liquidFlow 16s ease infinite;
   }
+}
+
+@keyframes liquidFlow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body { animation: none; }
 }
 
 [hidden] { display: none !important; }
