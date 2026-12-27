@@ -177,7 +177,7 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 }
 .motto em { color: var(--accent); }
 
-.search-wrap { position: relative; }
+.search-wrap { position: sticky; top: 12px; z-index: 20; margin: 0 auto 24px; }
 .search-box {
   display: flex;
   gap: 8px;
@@ -185,8 +185,9 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   border-radius: 12px;
   padding: 6px;
   box-shadow: var(--shadow);
+  transition: transform .18s ease, box-shadow .18s ease, border-radius .18s ease;
 }
-.search-box:focus-within { border-color: var(--focus-line); box-shadow: var(--focus-ring); }
+.search-box:focus-within { border-color: var(--focus-line); box-shadow: var(--focus-ring); transform: scale(1.015); border-radius: 16px; }
 .search-box input {
   flex: 1;
   min-width: 0;
@@ -282,7 +283,6 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .suggestion-link:hover { color: var(--accent); }
 
 .answer-card {
-  border-left: 3px solid var(--accent);
   border-radius: 10px;
   padding: 16px;
   margin-bottom: 20px;
@@ -330,8 +330,24 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .dict-chip { font-size: 12px; color: var(--strong); background: var(--accent-soft); border: 1px solid var(--accent-border); border-radius: 6px; padding: 2px 7px; }
 .dict-language { font-family: var(--mono); font-size: 12px; color: var(--muted); margin: 10px 0 0; }
 
-.source-list { display: flex; flex-direction: column; }
-.source { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.source-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.source {
+  padding: 16px;
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  box-shadow: var(--small-shadow);
+  transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
+}
+.source:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--focus-line); }
+.source:first-child { grid-column: 1 / -1; }
 .source-favicon { width: 14px; height: 14px; margin-right: 6px; vertical-align: middle; border-radius: 3px; }
 .source-title {
   display: inline-block;
