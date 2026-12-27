@@ -1021,3 +1021,125 @@ function run(mode) {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SmokeTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+        prism_engine._cache["mtime"] = None
+        prism_engine._cache["data"] = None
+
+    def test_search_smoke_returns_results(self):
+        with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "reddit_live", return_value={"docs": [], "called": False}):
+            result = server.search_web("photosynthesis", 5)
+        self.assertGreater(result["total"], 0)
+        self.assertEqual(result["results"][0]["title"], "Photosynthesis")
+
+    def test_dictionary_smoke_returns_answer(self):
+        payload = [{"word": "hi", "phonetic": "/haɪ/", "meanings": [
+            {"partOfSpeech": "interjection", "definitions": [
+                {"definition": "A friendly greeting.", "example": "Hi, how are you?"}]}]}]
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False), \
+             patch.object(server, "gemini_dictionary_answer", return_value=None), \
+             patch.object(server, "live_get", return_value=json.dumps(payload)):
+            result = server.dictionary_live("hi")
+        self.assertTrue(result["called"])
+        self.assertEqual(result["answer"]["word"], "hi")
+        self.assertEqual(result["answer"]["meanings"][0]["definitions"][0]["definition"], "A friendly greeting.")
+
+    def test_reddit_smoke_missing_credentials_returns_empty(self):
+        with patch.dict(os.environ, {"REDDIT_CLIENT_ID": "", "REDDIT_CLIENT_SECRET": ""}, clear=False):
+            result = server.reddit_live("prism")
+        self.assertEqual(result["docs"], [])
+        self.assertFalse(result["called"])
+
+    def test_reddit_smoke_parses_posts(self):
+        payload = {"data": {"children": [{"data": {
+            "permalink": "/r/test/comments/1/test_post/",
+            "title": "Test post",
+            "selftext": "Body text",
+            "created_utc": 1700000000,
+        }}]}}
+        with patch.dict(os.environ, {"REDDIT_CLIENT_ID": "id", "REDDIT_CLIENT_SECRET": "secret"}, clear=False), \
+             patch.object(server, "_reddit_access_token", return_value="token"), \
+             patch.object(server, "live_get", return_value=json.dumps(payload)):
+            result = server.reddit_live("prism")
+        self.assertTrue(result["called"])
+        self.assertEqual(len(result["docs"]), 1)
+        self.assertEqual(result["docs"][0]["provider"], "Reddit")
+        self.assertEqual(result["docs"][0]["domain"], "reddit.com")
+
+
+class RedditWorkerSmokeTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_worker_reddit_empty_without_credentials(self):
+        script = r"""
+import worker from './worker/worker.js';
+const makeRequest = (query = '') => new Request(
+  'https://prism-dict.arefin-nabil-988.workers.dev/api/reddit' + query,
+  {method: 'GET', headers: {Origin: 'https://nabil9888.github.io'}}
+);
+const missing = await worker.fetch(makeRequest('?q=prism'), {REDDIT_CLIENT_ID: '', REDDIT_CLIENT_SECRET: ''});
+const noQuery = await worker.fetch(makeRequest(''), {REDDIT_CLIENT_ID: 'id', REDDIT_CLIENT_SECRET: 'secret'});
+process.stdout.write(JSON.stringify({
+  missingStatus: missing.status,
+  missingDocs: (await missing.json()).docs,
+  noQueryStatus: noQuery.status,
+  noQueryDocs: (await noQuery.json()).docs,
+}));
+"""
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["missingStatus"], 200)
+        self.assertEqual(payload["missingDocs"], [])
+        self.assertEqual(payload["noQueryStatus"], 200)
+        self.assertEqual(payload["noQueryDocs"], [])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_worker_reddit_parses_posts_with_credentials(self):
+        script = r"""
+import worker from './worker/worker.js';
+const child = {data: {
+  permalink: '/r/test/comments/1/test_post/',
+  title: 'Test post',
+  selftext: 'Body text',
+  created_utc: 1700000000,
+  url: 'https://example.com/fallback',
+}};
+globalThis.fetch = async (url) => {
+  if (String(url).includes('access_token')) {
+    return new Response(JSON.stringify({access_token: 'token'}), {
+      status: 200, headers: {'Content-Type': 'application/json'}
+    });
+  }
+  return new Response(JSON.stringify({data: {children: [child]}}), {
+    status: 200, headers: {'Content-Type': 'application/json'}
+  });
+};
+const request = new Request(
+  'https://prism-dict.arefin-nabil-988.workers.dev/api/reddit?q=prism&limit=5',
+  {method: 'GET', headers: {Origin: 'https://nabil9888.github.io'}}
+);
+const response = await worker.fetch(request, {REDDIT_CLIENT_ID: 'id', REDDIT_CLIENT_SECRET: 'secret'});
+const body = await response.json();
+process.stdout.write(JSON.stringify({status: response.status, count: body.docs.length, doc: body.docs[0]}));
+"""
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], 200)
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["doc"]["provider"], "Reddit")
+        self.assertEqual(payload["doc"]["domain"], "reddit.com")
+        self.assertEqual(payload["doc"]["title"], "Test post")
