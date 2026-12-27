@@ -53,6 +53,27 @@ async function askGemini(prompt, env) {
   return entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
 }
 
+async function redditAccessToken(clientId, clientSecret) {
+  try {
+    const auth = btoa(clientId + ':' + clientSecret);
+    const response = await fetch('https://www.reddit.com/api/v1/access_token', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Basic ' + auth,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': 'PrismSearch/2.0 (by /u/prismsearch)',
+      },
+      body: 'grant_type=client_credentials',
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) return '';
+    const payload = await response.json();
+    return String(payload && payload.access_token || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 function clientIp(request) {
   return (request.headers.get('CF-Connecting-IP') || '').trim() || 'unknown';
 }
@@ -162,6 +183,59 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers: CORS_HEADERS});
     if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
     const url = new URL(request.url);
+    if (url.pathname === '/api/reddit') {
+      const query = String(url.searchParams.get('q') || '').trim().slice(0, 300);
+      const limitRaw = Number.parseInt(url.searchParams.get('limit') || '10', 10);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(limitRaw, 25)) : 10;
+      if (!query) return json({docs: [], results: []}, 200);
+      const clientId = (env.REDDIT_CLIENT_ID || '').trim();
+      const clientSecret = (env.REDDIT_CLIENT_SECRET || '').trim();
+      if (!clientId || !clientSecret) {
+        return json({docs: [], results: []}, 200, {'Cache-Control': 'no-store'});
+      }
+      try {
+        const token = await redditAccessToken(clientId, clientSecret);
+        if (!token) return json({docs: [], results: []}, 200, {'Cache-Control': 'no-store'});
+        const searchUrl = 'https://oauth.reddit.com/search?q=' + encodeURIComponent(query)
+          + '&limit=' + limit + '&sort=relevance&raw_json=1';
+        const response = await fetch(searchUrl, {
+          headers: {
+            'Authorization': 'Bearer ' + token,
+            'User-Agent': 'PrismSearch/2.0 (by /u/prismsearch)',
+            'Accept': 'application/json',
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!response.ok) return json({docs: [], results: []}, 200, {'Cache-Control': 'no-store'});
+        const payload = await response.json();
+        const children = payload?.data?.children || [];
+        const docs = [];
+        for (const child of children) {
+          const data = child?.data;
+          if (!data || typeof data !== 'object') continue;
+          const permalink = String(data.permalink || '').trim();
+          const postUrl = permalink ? 'https://www.reddit.com' + permalink : String(data.url || '').trim();
+          if (!postUrl) continue;
+          const title = String(data.title || '').trim() || postUrl;
+          const description = String(data.selftext || title).trim();
+          const created = Number(data.created_utc);
+          const published = Number.isFinite(created) && created > 0
+            ? new Date(created * 1000).toISOString().slice(0, 10)
+            : '';
+          docs.push({
+            url: postUrl,
+            domain: 'reddit.com',
+            title: title.slice(0, 300),
+            description: description.slice(0, 700),
+            published,
+            provider: 'Reddit',
+          });
+        }
+        return json({docs, results: docs}, 200, {'Cache-Control': 'no-store'});
+      } catch {
+        return json({docs: [], results: []}, 200, {'Cache-Control': 'no-store'});
+      }
+    }
     if (url.pathname !== '/api/dictionary') return json({error: 'Not found.'}, 404);
 
     const word = cleanWord(url.searchParams.get('word'));

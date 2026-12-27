@@ -8,6 +8,7 @@ solved locally. The server uses only the Python standard library.
 from __future__ import annotations
 
 import ast
+import base64
 import html
 import json
 import math
@@ -371,12 +372,15 @@ def live_cache(key: str, loader, ttl: int = LIVE_CACHE_TTL):
     return value
 
 
-def live_get(url: str, accept: str = "text/html,application/json;q=0.9,*/*;q=0.5") -> str:
-    request = urllib.request.Request(url, headers={
+def live_get(url: str, accept: str = "text/html,application/json;q=0.9,*/*;q=0.5", headers: dict | None = None) -> str:
+    request_headers = {
         "User-Agent": LIVE_USER_AGENT,
         "Accept": accept,
         "Accept-Language": "en-US,en;q=0.9",
-    })
+    }
+    if headers:
+        request_headers.update(headers)
+    request = urllib.request.Request(url, headers=request_headers)
     with urllib.request.urlopen(request, timeout=LIVE_TIMEOUT) as response:
         raw = response.read(LIVE_MAX_BYTES + 1)
         if len(raw) > LIVE_MAX_BYTES:
@@ -914,6 +918,74 @@ def weather_live(query: str) -> dict:
                   "note": "Current conditions from wttr.in. Forecasts are estimates; check your local weather service for warnings."}
         return {"docs": [doc] if doc else [], "answer": answer, "called": True}
     return live_cache("weather:" + location.lower(), load)
+
+
+def _reddit_access_token(client_id: str, client_secret: str) -> str:
+    """Get a Reddit OAuth client-credentials token. Return '' on any failure."""
+    if not client_id or not client_secret:
+        return ""
+    data = urllib.parse.urlencode({"grant_type": "client_credentials"}).encode("utf-8")
+    request = urllib.request.Request(
+        "https://www.reddit.com/api/v1/access_token",
+        data=data,
+        headers={
+            "User-Agent": LIVE_USER_AGENT,
+            "Authorization": "Basic " + base64.b64encode((client_id + ":" + client_secret).encode("utf-8")).decode("ascii"),
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=LIVE_TIMEOUT) as response:
+            payload = json.loads(response.read(LIVE_MAX_BYTES + 1).decode("utf-8", "replace"))
+    except Exception:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("access_token") or "").strip()
+
+
+def reddit_live(query: str, limit: int = 10) -> dict:
+    """Live Reddit posts. Returns empty results without errors when credentials are missing."""
+    client_id = os.environ.get("REDDIT_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("REDDIT_CLIENT_SECRET", "").strip()
+    query = (query or "").strip()
+    if not client_id or not client_secret or not query:
+        return {"docs": [], "called": False}
+    limit = max(1, min(int(limit), 25))
+    token = _reddit_access_token(client_id, client_secret)
+    if not token:
+        return {"docs": [], "called": True}
+
+    def load():
+        url = ("https://oauth.reddit.com/search?q=" + urllib.parse.quote(query)
+               + "&limit=" + str(limit) + "&sort=relevance&raw_json=1")
+        payload = json.loads(live_get(url, "application/json", headers={"Authorization": "Bearer " + token}))
+        children = ((payload.get("data") or {}) if isinstance(payload, dict) else {}).get("children") or []
+        docs = []
+        for child in children:
+            data = child.get("data") if isinstance(child, dict) else None
+            if not isinstance(data, dict):
+                continue
+            permalink = str(data.get("permalink") or "").strip()
+            post_url = "https://www.reddit.com" + permalink if permalink else str(data.get("url") or "").strip()
+            title = str(data.get("title") or "").strip()
+            description = str(data.get("selftext") or title or "").strip()
+            created = data.get("created_utc")
+            published = ""
+            if isinstance(created, (int, float)):
+                try:
+                    published = datetime.fromtimestamp(created, tz=timezone.utc).date().isoformat()
+                except (OSError, ValueError, OverflowError):
+                    published = ""
+            doc = live_doc(post_url, title, description, published, "Reddit")
+            if doc:
+                doc["domain"] = "reddit.com"
+                docs.append(doc)
+        return {"docs": docs, "called": True}
+
+    cache_key = "reddit:" + query.lower() + f":{limit}"
+    return live_cache(cache_key, load)
 
 
 MATH_CONSTANTS = {"pi": math.pi, "e": math.e, "tau": math.tau}
@@ -1471,11 +1543,13 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     prism: dict = {}
     weather: dict = {}
     dictionary: dict = {}
+    reddit: dict = {}
     prism_query = dictionary_word(query) or query
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         prism_future = pool.submit(prism_live, prism_query, limit)
         weather_future = pool.submit(weather_live, query)
         dictionary_future = pool.submit(dictionary_live, query, lang)
+        reddit_future = pool.submit(reddit_live, query)
         try:
             prism = prism_future.result()
         except Exception as exc:
@@ -1494,6 +1568,12 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
             message = str(exc)[:180] or exc.__class__.__name__
             dictionary = {"docs": [], "answer": None, "called": True, "error": message}
             errors.append({"provider": "dictionary", "message": message})
+        try:
+            reddit = reddit_future.result()
+        except Exception as exc:
+            message = str(exc)[:180] or exc.__class__.__name__
+            reddit = {"docs": [], "called": True, "error": message}
+            errors.append({"provider": "reddit", "message": message})
 
     if "error" in prism:
         provider_status.append({"name": "Prism Index", "status": "error", "count": 0, "message": prism["error"]})
@@ -1509,15 +1589,36 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
             provider_status.append({"name": "Dictionary", "status": "error", "count": 0, "message": dictionary["error"]})
         elif dictionary.get("answer"):
             provider_status.append({"name": "Dictionary", "status": "ok", "count": 0})
+    if reddit.get("called"):
+        if "error" in reddit:
+            provider_status.append({"name": "Reddit", "status": "error", "count": 0, "message": reddit["error"]})
+        else:
+            provider_status.append({"name": "Reddit", "status": "ok", "count": len(reddit.get("docs") or [])})
 
+    seen_urls = set()
+    combined_results = []
+    def add_docs(docs):
+        for doc in docs or []:
+            url = (doc or {}).get("url")
+            if url and url in seen_urls:
+                continue
+            if url:
+                seen_urls.add(url)
+            combined_results.append(doc)
     if weather.get("answer"):
-        results = list(weather.get("docs") or [])[:limit]
+        add_docs(weather.get("docs") or [])
+        add_docs(reddit.get("docs") or [])
+        results = combined_results[:limit]
         answer, answer_source = weather["answer"], "Live weather"
     elif dictionary.get("answer"):
-        results = list(prism.get("docs") or [])[:limit]
+        add_docs(prism.get("docs") or [])
+        add_docs(reddit.get("docs") or [])
+        results = combined_results[:limit]
         answer, answer_source = dictionary["answer"], "Dictionary"
     else:
-        results = list(prism.get("docs") or [])[:limit]
+        add_docs(prism.get("docs") or [])
+        add_docs(reddit.get("docs") or [])
+        results = combined_results[:limit]
         answer = prism.get("answer") if results else None
         answer_source = "Prism Index" if answer else None
     suggestion = prism.get("suggestion") if (not weather.get("answer") and not dictionary.get("answer")) else None
@@ -1558,7 +1659,7 @@ class Handler(SimpleHTTPRequestHandler):
             index = prism_engine.load_index() or {}
             return self._send_json({
                 "status": "ok", "engine": "Prism Index",
-                "providers": ["Prism Index", "wttr.in", "Dictionary", "Local calculator", "prim"],
+                "providers": ["Prism Index", "wttr.in", "Dictionary", "Reddit", "Local calculator", "prim"],
                 "index": {
                     "name": index.get("name", "Prism Index"),
                     "version": index.get("version"),
