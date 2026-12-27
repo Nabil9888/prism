@@ -268,19 +268,18 @@ let autocompleteSeq = 0;
 function setAutocompleteActive(index) {
   const items = Array.from(autocompleteList.querySelectorAll('li'));
   items.forEach((item, i) => {
-    if (i === index) {
-      item.classList.add('active');
-      item.setAttribute('aria-selected', 'true');
-      item.id = 'autocomplete-option-' + i;
-      input.setAttribute('aria-activedescendant', item.id);
-    } else {
-      item.classList.remove('active');
-      item.setAttribute('aria-selected', 'false');
-      item.removeAttribute('id');
-    }
+    const active = i === index;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-selected', String(active));
+    if (active) input.setAttribute('aria-activedescendant', item.id);
   });
   autocompleteActive = index;
-  if (index < 0) input.removeAttribute('aria-activedescendant');
+  if (index >= 0) {
+    const activeItem = items[index];
+    if (activeItem) activeItem.scrollIntoView({ block: 'nearest' });
+  } else {
+    input.removeAttribute('aria-activedescendant');
+  }
 }
 
 function hideAutocomplete() {
@@ -313,7 +312,7 @@ async function updateAutocomplete() {
     hideAutocomplete();
     return;
   }
-  autocompleteList.innerHTML = items.map(item => `<li role="option" tabindex="-1" aria-selected="false">${escapeHTML(item)}</li>`).join('');
+  autocompleteList.innerHTML = items.map((item, i) => `<li id="autocomplete-option-${i}" role="option" tabindex="-1" aria-selected="false">${escapeHTML(item)}</li>`).join('');
   autocompleteList.hidden = false;
   input.setAttribute('aria-expanded', 'true');
   setAutocompleteActive(-1);

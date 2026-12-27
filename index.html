@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=1"></script>
-  <link rel="stylesheet" href="styles.css?v=39" />
+  <link rel="stylesheet" href="styles.css?v=40" />
 </head>
 <body>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
@@ -24,7 +24,7 @@
 
     <div class="search-wrap">
       <form id="search-form" class="search-box" role="search">
-        <input id="query-input" type="search" placeholder="Search…" autocomplete="off" aria-label="Search" aria-autocomplete="list" aria-controls="autocomplete-list" aria-expanded="false" />
+        <input id="query-input" type="search" placeholder="Search…" autocomplete="off" role="combobox" aria-label="Search" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="autocomplete-list" aria-expanded="false" />
         <button type="submit" class="search-button" aria-label="Search">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
         </button>
@@ -52,6 +52,6 @@
   </main>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=26"></script>
-  <script src="app.js?v=38"></script>
+  <script src="app.js?v=39"></script>
 </body>
 </html>
