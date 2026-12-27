@@ -166,7 +166,7 @@ button { color: inherit; }
 .history-star:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
 
 main { max-width: 720px; margin: 0 auto; padding: 28px 20px 84px; }
-body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; padding-bottom: 100px; }
+body:not(.searching) main { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; justify-content: center; padding-bottom: 100px; }
 
 .brand {
   font-weight: 800;
@@ -439,7 +439,7 @@ body.searching .motto { display: none; }
 
 @media (max-width: 600px) {
   main { padding: 20px 16px 88px; }
-  body:not(.searching) main { padding-bottom: 72px; }
+  body:not(.searching) main { justify-content: flex-start; padding-top: clamp(96px, 22svh, 180px); padding-bottom: 72px; }
   .theme-toggle { right: 12px; bottom: 12px; }
   .brand { font-size: 34px; }
   body.searching .brand { font-size: 22px; }
