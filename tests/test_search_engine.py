@@ -653,7 +653,7 @@ class GeminiDictionaryTests(unittest.TestCase):
         self.assertEqual(answer["meanings"][0]["definitions"][0]["example"],
                          "They met by pure serendipity.")
         self.assertIn("chance", answer["synonyms"])
-        self.assertEqual(answer["citations"][0]["domain"], "gemini.google.com")
+        self.assertEqual(answer["citations"], [])
         self.assertIn("Google Gemini", answer["note"])
 
     def test_gemini_dictionary_answer_returns_none_without_key_or_on_network_error(self):
@@ -988,7 +988,7 @@ function run(mode) {
     word: item.result.answer && item.result.answer.word,
     note: item.result.answer && item.result.answer.note,
     definition: item.result.answer && item.result.answer.meanings[0].definitions[0].definition,
-    domain: item.result.answer && item.result.answer.citations[0].domain,
+    domain: item.result.answer && item.result.answer.citations && item.result.answer.citations.length ? item.result.answer.citations[0].domain : null,
     calls: item.calls
   });
   process.stdout.write(JSON.stringify({ai: summarize(ai), fallback: summarize(fallback), capped: summarize(capped)}));
@@ -1002,7 +1002,7 @@ function run(mode) {
         payload = json.loads(completed.stdout)
         self.assertEqual(payload["ai"]["word"], "hello")
         self.assertIn("Google Gemini", payload["ai"]["note"])
-        self.assertEqual(payload["ai"]["domain"], "gemini.google.com")
+        self.assertIsNone(payload["ai"]["domain"])
         self.assertEqual(payload["ai"]["definition"], "A friendly greeting.")
         ai_url = next(url for url in payload["ai"]["calls"] if "/api/dictionary" in url)
         self.assertIn("prism-dict.arefin-nabil-988.workers.dev", ai_url)

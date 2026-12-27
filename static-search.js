@@ -1181,7 +1181,7 @@
       const entry = await response.json();
       const answer = buildDictionaryAnswer(word, [entry], language);
       if (!answer) return null;
-      answer.citations = [{title: 'Google Gemini', url: 'https://gemini.google.com/', domain: 'gemini.google.com'}];
+      answer.citations = [];
       answer.note = 'AI-assisted definitions from Google Gemini. Check a trusted dictionary or source for exact meanings.';
       return answer;
     } catch {
