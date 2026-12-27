@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prism-static-v33';
+const CACHE_NAME = 'prism-static-v34';
 const ASSETS = ['./', './index.html', './styles.css', './theme.js', './app.js', './static-search.js', './logo.svg', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 self.addEventListener('install', event => {
@@ -38,16 +38,20 @@ self.addEventListener('fetch', event => {
     );
     return;
   }
-  event.respondWith(
-    caches.match(request).then(cached => {
-      const network = fetch(request).then(response => {
-        if (response && response.status === 200 && response.type === 'basic') {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
-        }
-        return response;
-      });
-      return network.catch(() => cached || caches.match('./index.html'));
-    })
-  );
+  event.respondWith((async () => {
+    const cached = await caches.match(request);
+    const networkPromise = fetch(request).then(response => {
+      if (response && response.status === 200 && response.type === 'basic') {
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
+      }
+      return response;
+    }).catch(() => null);
+    if (cached) {
+      event.waitUntil(networkPromise);
+      return cached;
+    }
+    const response = await networkPromise;
+    return response || (await caches.match('./index.html'));
+  })());
 });
