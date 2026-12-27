@@ -246,13 +246,6 @@ IDIOM_DEFINITIONS = {
         "phonetic": "",
         "text": "on the same page (idiom): agree.",
         "meanings": [{"part_of_speech": "idiom", "definitions": [{"definition": "Agree."}], "synonyms": [], "antonyms": []}],
-        "synonyms": [], "antonyms": [], "language_code": "en", "note": "Idiom. Bengali: সাহস করে মোকাবিলা করা.",
-    },
-    "once in a blue moon": {
-        "word": "once in a blue moon",
-        "phonetic": "",
-        "text": "once in a blue moon (idiom): very rarely.",
-        "meanings": [{"part_of_speech": "idiom", "definitions": [{"definition": "Very rarely."}], "synonyms": [], "antonyms": []}],
         "synonyms": [], "antonyms": [], "language_code": "en", "note": "Idiom.",
     },
     "pull someone's leg": {

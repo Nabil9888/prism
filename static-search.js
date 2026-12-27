@@ -202,12 +202,6 @@
       meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Agree.'}], synonyms: [], antonyms: []}],
       synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
     },
-    'once in a blue moon': {
-      word: 'once in a blue moon', phonetic: '',
-      text: 'once in a blue moon (idiom): very rarely.',
-      meanings: [{part_of_speech: 'idiom', definitions: [{definition: 'Very rarely.'}], synonyms: [], antonyms: []}],
-      synonyms: [], antonyms: [], language: {code: 'en', name: 'English', native: 'English'}, note: 'Idiom.'
-    },
     'pull someone\'s leg': {
       word: 'pull someone\'s leg', phonetic: '',
       text: 'pull someone\'s leg (idiom): joke with someone.',
