@@ -165,7 +165,17 @@ function renderResults(data) {
 
   const list = document.getElementById('source-list');
   if (docs.length) {
-    list.innerHTML = docs.map(doc => renderSource(doc, data.query)).join('');
+    const initialCount = 10;
+    const renderDoc = doc => renderSource(doc, data.query);
+    if (docs.length <= initialCount) {
+      list.innerHTML = docs.map(renderDoc).join('');
+    } else {
+      list.innerHTML = docs.slice(0, initialCount).map(renderDoc).join('') +
+        '<button type="button" class="show-more-button" id="show-more-results">Show more results</button>';
+      document.getElementById('show-more-results')?.addEventListener('click', () => {
+        list.innerHTML = docs.map(renderDoc).join('');
+      });
+    }
     return;
   }
   if (data.answer && data.answer.kind === 'calculation') {
