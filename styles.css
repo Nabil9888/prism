@@ -2,7 +2,7 @@
 :root {
   color-scheme: light;
   --paper: #F8FAFC;
-  --surface: #FFFFFF;
+  --surface: #F1F5F9;
   --ink: #0F172A;
   --text: #0F172A;
   --strong: #0F172A;
@@ -16,8 +16,8 @@
   --accent: #0284C7;
   --accent-text: #0369A1;
   --accent-soft: #E0F2FE;
-  --glass-bg: rgba(255, 255, 255, 0.62);
-  --glass-border: rgba(255, 255, 255, 0.45);
+  --glass-bg: rgba(241, 245, 249, 0.72);
+  --glass-border: rgba(203, 213, 225, 0.6);
   --accent-border: #BAE6FD;
   --answer-border: #BAE6FD;
   --mark: rgba(2, 132, 199, 0.28);
