@@ -15,7 +15,7 @@ concurrency:
 jobs:
   rebuild:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     env:
       CRAWL4AI_NO_CLOUD_NOTICE: "1"
@@ -36,7 +36,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Rebuild index
-        run: python indexer.py --seeds seeds.txt --depth 1 --delay 1.0 --rebuild-model
+        run: python indexer.py --seeds seeds.txt --depth 1 --delay 1.0 --max-pages 1200 --time-limit 6600 --rebuild-model
 
       - name: Commit and push index
         run: |
