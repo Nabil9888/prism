@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=1"></script>
-  <link rel="stylesheet" href="styles.css?v=33" />
+  <link rel="stylesheet" href="styles.css?v=34" />
 </head>
 <body>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
@@ -25,7 +25,9 @@
     <div class="search-wrap">
       <form id="search-form" class="search-box" role="search">
         <input id="query-input" type="search" placeholder="Search…" autocomplete="off" aria-label="Search" aria-autocomplete="list" aria-controls="autocomplete-list" aria-expanded="false" />
-        <button type="submit" class="search-button">Search</button>
+        <button type="submit" class="search-button" aria-label="Search">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        </button>
       </form>
       <ul id="autocomplete-list" class="autocomplete-list" role="listbox" hidden></ul>
     </div>

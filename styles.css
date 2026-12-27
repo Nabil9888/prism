@@ -227,14 +227,19 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
 .autocomplete-list li:hover, .autocomplete-list li.active { background: var(--accent-soft); }
 .search-button {
   min-height: 44px;
+  width: 44px;
   border: 0;
   border-radius: 8px;
   background: var(--button-bg);
   color: var(--button-text);
   font-weight: 600;
-  padding: 0 18px;
+  padding: 0;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
+.search-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .search-button:hover { background: var(--button-hover); }
 
 .results { margin-top: 28px; }
