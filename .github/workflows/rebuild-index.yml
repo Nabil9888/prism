@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: rebuild-index
@@ -50,3 +51,16 @@ jobs:
           git add prism-index.json
           git commit -m "Rebuild prism-index.json"
           git push
+
+      - name: Alert on failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: 'Rebuild search index failed',
+              body: 'The scheduled index rebuild failed. Check the workflow run: ' + context.runId,
+              labels: ['automation', 'index']
+            });

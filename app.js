@@ -192,6 +192,7 @@ async function runSearch(raw, options = {}) {
       history[options.replaceHistory ? 'replaceState' : 'pushState']({q: query}, '', url.toString());
     }
   }
+  addHistory(query);
   const seq = ++searchSeq;
   input.value = query;
   document.body.classList.add('searching');
@@ -326,10 +327,79 @@ async function updateAutocomplete() {
     li.addEventListener('mouseenter', () => setAutocompleteActive(index));
   });
 }
+const HISTORY_KEY = 'prism-search-history';
+const SAVED_KEY = 'prism-saved-searches';
+let searchHistory = [];
+let savedSearches = [];
+try { searchHistory = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch {}
+try { savedSearches = JSON.parse(localStorage.getItem(SAVED_KEY) || '[]'); } catch {}
+if (!Array.isArray(searchHistory)) searchHistory = [];
+if (!Array.isArray(savedSearches)) savedSearches = [];
+
+function persistHistory() {
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory)); } catch {}
+}
+function persistSaved() {
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedSearches)); } catch {}
+}
+function isSaved(query) {
+  return savedSearches.some(item => item.toLowerCase() === query.toLowerCase());
+}
+function addHistory(query) {
+  const value = String(query || '').trim();
+  if (!value) return;
+  searchHistory = [value, ...searchHistory.filter(item => item.toLowerCase() !== value.toLowerCase())].slice(0, 8);
+  persistHistory();
+}
+function toggleSaved(query) {
+  const value = String(query || '').trim();
+  if (!value) return;
+  if (isSaved(value)) savedSearches = savedSearches.filter(item => item.toLowerCase() !== value.toLowerCase());
+  else savedSearches = [value, ...savedSearches].slice(0, 20);
+  persistSaved();
+}
+function showHistory() {
+  const items = [...savedSearches, ...searchHistory.filter(item => !isSaved(item))];
+  if (!items.length) { hideAutocomplete(); return; }
+  autocompleteList.innerHTML = items.map(item => {
+    const saved = isSaved(item);
+    return `<li role="option" tabindex="-1" aria-selected="false" data-query="${escapeHTML(item)}">` +
+      `<span class="history-text">${escapeHTML(item)}</span>` +
+      `<button type="button" class="history-star" aria-label="${saved ? 'Unsave' : 'Save'} search" data-query="${escapeHTML(item)}">${saved ? '★' : '☆'}</button>` +
+      `</li>`;
+  }).join('');
+  autocompleteList.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+  setAutocompleteActive(-1);
+  autocompleteList.querySelectorAll('li').forEach(li => {
+    li.addEventListener('mousedown', event => {
+      if (event.target.classList.contains('history-star')) return;
+      event.preventDefault();
+      const query = li.dataset.query || '';
+      input.value = query;
+      hideAutocomplete();
+      runSearch(query);
+    });
+  });
+  autocompleteList.querySelectorAll('.history-star').forEach(button => {
+    button.addEventListener('mousedown', event => { event.preventDefault(); event.stopPropagation(); });
+    button.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleSaved(button.dataset.query || '');
+      showHistory();
+    });
+  });
+}
+
 input.addEventListener('input', () => {
   autocompleteSeq++;
   clearTimeout(autocompleteTimer);
+  if (!input.value.trim()) { showHistory(); return; }
   autocompleteTimer = setTimeout(updateAutocomplete, 150);
+});
+input.addEventListener('focus', () => {
+  if (!input.value.trim()) showHistory();
 });
 input.addEventListener('blur', () => {
   setTimeout(hideAutocomplete, 120);

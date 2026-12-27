@@ -224,6 +224,10 @@ body:not(.searching) main { min-height: 100vh; display: flex; flex-direction: co
   font-size: 14px;
 }
 .autocomplete-list li:hover, .autocomplete-list li.active { background: var(--accent-soft); }
+.autocomplete-list li { justify-content: space-between; gap: 8px; }
+.history-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-star { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 4px; }
+.history-star:hover { color: var(--accent); }
 .search-button {
   min-height: 44px;
   width: 44px;
