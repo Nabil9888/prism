@@ -12,6 +12,7 @@ import base64
 import html
 import json
 import math
+import datetime
 import os
 import re
 import sqlite3
@@ -22,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from fractions import Fraction
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -1811,7 +1812,7 @@ def _tz_offset(name: str):
     # IANA not available without tzdata; try zoneinfo
     try:
         from zoneinfo import ZoneInfo
-        from datetime import datetime, timezone
+        from datetime import date, datetime, timedelta, timezone
         now = datetime.now(ZoneInfo(name))
         return int(now.utcoffset().total_seconds() // 60)
     except Exception:
@@ -1838,7 +1839,7 @@ def timezone_live(query: str) -> dict | None:
         off_a = _tz_offset(a)
         off_b = _tz_offset(b)
         if off_a is not None and off_b is not None:
-            from datetime import datetime, timezone
+            from datetime import date, datetime, timedelta, timezone
             now = datetime.now(timezone.utc)
             ta = _time_for_offset(off_a, now)
             tb = _time_for_offset(off_b, now)
@@ -2069,6 +2070,117 @@ def _click_db_path() -> Path:
 
 def _click_learning_disabled() -> bool:
     return os.environ.get("DISABLE_CLICK_LEARNING", "").strip() == "1"
+
+def _metrics_db_path() -> Path:
+    return Path(os.environ.get("METRICS_DB_PATH", str(ROOT / "metrics.sqlite")))
+
+def _analytics_disabled() -> bool:
+    return os.environ.get("DISABLE_ANALYTICS", "").strip() == "1"
+
+def _scrub_query_term(term: str) -> str | None:
+    text = str(term or "").strip().lower()
+    if not text:
+        return None
+    text = re.sub(r"\S+@\S+\.\S+", " ", text)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b", " ", text)
+    text = re.sub(r"\b\d{6,}\b", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return None
+    return text[:80]
+
+def _latency_bucket(latency_ms) -> str:
+    try:
+        value = float(latency_ms)
+    except (TypeError, ValueError):
+        return "<10ms"
+    if value < 10:
+        return "<10ms"
+    if value < 50:
+        return "10-50ms"
+    if value < 200:
+        return "50-200ms"
+    return "200ms+"
+
+def _metrics_ensure_schema(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS metrics (
+        day TEXT NOT NULL,
+        event TEXT NOT NULL,
+        key TEXT NOT NULL,
+        latency_bucket TEXT NOT NULL DEFAULT '',
+        count INTEGER NOT NULL,
+        PRIMARY KEY (day, event, key, latency_bucket)
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_day ON metrics(day)")
+
+def _purge_old_metrics(conn):
+    cutoff = (date.today() - timedelta(days=90)).isoformat()
+    conn.execute("DELETE FROM metrics WHERE day < ?", (cutoff,))
+
+def record_metric(event: str, key: str = "", latency_ms=None) -> bool:
+    if _analytics_disabled():
+        return False
+    allowed = {"search", "zero_result", "instant_answer", "click_domain", "trending_click"}
+    if event not in allowed:
+        return False
+    day = date.today().isoformat()
+    if event == "search":
+        key = _scrub_query_term(key) or ""
+    elif event == "zero_result":
+        key = _scrub_query_term(key) or ""
+    elif event == "instant_answer":
+        key = str(key or "").strip()[:40]
+    elif event == "click_domain":
+        key = str(key or "").strip().lower()[:80]
+    elif event == "trending_click":
+        key = str(key or "").strip()[:80]
+    bucket = _latency_bucket(latency_ms) if event == "search" else ""
+    try:
+        conn = sqlite3.connect(str(_metrics_db_path()))
+        _metrics_ensure_schema(conn)
+        _purge_old_metrics(conn)
+        conn.execute("INSERT INTO metrics (day, event, key, latency_bucket, count) VALUES (?, ?, ?, ?, 1) "
+                     "ON CONFLICT(day, event, key, latency_bucket) DO UPDATE SET count = count + 1",
+                     (day, event, key, bucket))
+        conn.commit()
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+def metrics_summary(admin_token: str | None = None, remote_addr: str | None = None) -> dict:
+    if _analytics_disabled():
+        return {"ok": False, "message": "Analytics disabled."}
+    try:
+        conn = sqlite3.connect(str(_metrics_db_path()))
+        _metrics_ensure_schema(conn)
+        _purge_old_metrics(conn)
+        # top queries thresholded
+        rows = conn.execute("SELECT key, SUM(count) FROM metrics WHERE event='search' AND key<>'' GROUP BY key").fetchall()
+        top_queries = [{"query": r[0], "count": r[1]} for r in rows if r[1] >= 3]
+        top_queries.sort(key=lambda x: -x["count"])
+        zero_rows = conn.execute("SELECT key, SUM(count) FROM metrics WHERE event='zero_result' AND key<>'' GROUP BY key").fetchall()
+        zero_queries = [{"query": r[0], "count": r[1]} for r in zero_rows if r[1] >= 3]
+        zero_queries.sort(key=lambda x: -x["count"])
+        instant_rows = conn.execute("SELECT key, SUM(count) FROM metrics WHERE event='instant_answer' GROUP BY key").fetchall()
+        instant = [{"kind": r[0], "count": r[1]} for r in instant_rows]
+        domain_rows = conn.execute("SELECT key, SUM(count) FROM metrics WHERE event='click_domain' GROUP BY key").fetchall()
+        domains = [{"domain": r[0], "count": r[1]} for r in domain_rows if r[0]]
+        domains.sort(key=lambda x: -x["count"])
+        latency_rows = conn.execute("SELECT latency_bucket, SUM(count) FROM metrics WHERE event='search' GROUP BY latency_bucket").fetchall()
+        latency = {r[0]: r[1] for r in latency_rows}
+        conn.close()
+        return {
+            "ok": True,
+            "top_queries": top_queries[:20],
+            "zero_result_queries": zero_queries[:20],
+            "instant_answers": instant,
+            "top_clicked_domains": domains[:20],
+            "latency_buckets": latency,
+        }
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
 
 def record_click(query: str, doc_id: int) -> bool:
     if _click_learning_disabled():
@@ -2331,6 +2443,18 @@ class Handler(SimpleHTTPRequestHandler):
             if data:
                 return self._send_json({"symbol": symbol, "data": data, "ok": True})
             return self._send_json({"symbol": symbol, "ok": False, "message": "No stock data available. Configure STOCK_API_KEY and STOCK_PROVIDER, or use a proxy."}, 200)
+        if parsed.path == "/api/metrics/summary":
+            token = os.environ.get("ADMIN_TOKEN", "").strip()
+            remote = self.client_address[0] if self.client_address else ""
+            auth = self.headers.get("Authorization", "")
+            provided = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+            if token:
+                if provided != token:
+                    return self._send_json({"error": "Unauthorized."}, 401)
+            else:
+                if remote not in ("127.0.0.1", "::1", "localhost"):
+                    return self._send_json({"error": "Forbidden."}, 403)
+            return self._send_json(metrics_summary())
         if parsed.path == "/api/ask":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
@@ -2376,6 +2500,26 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/metrics":
+            if _analytics_disabled():
+                return self._send_json({"ok": False, "message": "Analytics disabled."}, 204)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            length = max(0, min(length, 4096))
+            raw = self.rfile.read(length) if length else b""
+            try:
+                payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+            except json.JSONDecodeError:
+                return self._send_json({"ok": False, "message": "Invalid JSON."}, 400)
+            if not isinstance(payload, dict):
+                return self._send_json({"ok": False, "message": "Invalid payload."}, 400)
+            event = str(payload.get("event") or "").strip()
+            key = payload.get("key", "")
+            latency = payload.get("latency_ms")
+            ok = record_metric(event, key, latency)
+            return self._send_json({"ok": ok})
         if parsed.path != "/api/click":
             return self._send_json({"error": "API endpoint not found."}, 404)
         if _click_learning_disabled():

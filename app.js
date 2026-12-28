@@ -1273,3 +1273,31 @@ function applyDeepLinkHighlight() {
     if (visits >= 2) markEngaged();
   } catch {}
 })();
+
+// Optional static-host analytics (off by default).
+(function setupStaticAnalytics() {
+  const config = window.ANALYTICS_CONFIG || null;
+  function optedOut() {
+    try { if (localStorage.getItem('prism-analytics-disabled') === '1') return true; } catch {}
+    if (navigator.globalPrivacyControl) return true;
+    if (navigator.doNotTrack === '1') return true;
+    return false;
+  }
+  window.prismAnalyticsEnabled = function () { return !!config && !optedOut(); };
+  window.prismTrack = function (event, key, latencyMs) {
+    if (!config || optedOut()) return;
+    if (config.endpoint) {
+      fetch(config.endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({event, key, latency_ms: latencyMs})
+      }).catch(() => {});
+    }
+    if (config.umami && window.umami && typeof window.umami.track === 'function') {
+      window.umami.track(event, {key});
+    }
+    if (config.goatcounter && window.goatcounter && typeof window.goatcounter.count === 'function') {
+      window.goatcounter.count({path: location.pathname + '?event=' + encodeURIComponent(event)});
+    }
+  };
+})();
