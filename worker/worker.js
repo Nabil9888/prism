@@ -28,6 +28,18 @@ function buildPrompt(word, language) {
   );
 }
 
+function parseGeminiJson(text) {
+  const cleaned = String(text || '').trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '');
+  try {
+    const value = JSON.parse(cleaned);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 async function askGemini(prompt, env, image = null) {
   const key = (env.GEMINI_API_KEY || '').trim();
   if (!key) return null;
@@ -37,25 +49,38 @@ async function askGemini(prompt, env, image = null) {
     contentParts.push({inline_data: {mime_type: image.mimeType, data: image.data}});
   }
   contentParts.push({text: prompt});
-  const response = await fetch(GEMINI_API_URL + encodeURIComponent(model) + ':generateContent', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
-    body: JSON.stringify({
-      contents: [{parts: contentParts}],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.2,
-        maxOutputTokens: 800,
-        thinkingConfig: {thinkingBudget: 0},
-      },
-    }),
-    signal: AbortSignal.timeout(25000),
+  const body = JSON.stringify({
+    contents: [{parts: contentParts}],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.2,
+      maxOutputTokens: 800,
+      thinkingConfig: {thinkingBudget: 0},
+    },
   });
-  if (!response.ok) return null;
-  const payload = await response.json();
-  const parts = payload?.candidates?.[0]?.content?.parts || [];
-  const entry = JSON.parse(parts.map(part => part?.text || '').join(''));
-  return entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(GEMINI_API_URL + encodeURIComponent(model) + ':generateContent', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+        body,
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!response.ok) {
+        const retryable = response.status === 429 || response.status >= 500;
+        if (!retryable) return null;
+      } else {
+        const payload = await response.json();
+        const parts = payload?.candidates?.[0]?.content?.parts || [];
+        const entry = parseGeminiJson(parts.map(part => part?.text || '').join(''));
+        if (entry) return entry;
+      }
+    } catch {
+      // Timeout, network error, or bad JSON: retry once below.
+    }
+    if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 600));
+  }
+  return null;
 }
 
 const IMAGE_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/;
