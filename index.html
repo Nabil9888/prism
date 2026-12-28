@@ -56,8 +56,19 @@
       <p class="results-footer" id="results-footer">Answers are copied or condensed from sources. Check the links.</p>
     </section>
   </main>
+  <div class="offline-badge" id="offline-badge" hidden>Offline mode · searching local index</div>
+  <section class="offline-panel" id="offline-panel" hidden>
+    <h2>Offline storage</h2>
+    <p id="offline-index-info">Index: unknown</p>
+    <p id="offline-pages-info">Saved pages: 0</p>
+    <p id="offline-storage-info">Storage: unknown</p>
+    <button type="button" id="offline-refresh">Refresh index now</button>
+    <button type="button" id="offline-clear">Clear offline cache</button>
+  </section>
+  <button type="button" class="offline-toggle" id="offline-toggle">Offline storage</button>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=28"></script>
+  <script src="offline-store.js"></script>
   <script src="app.js?v=47"></script>
 </body>
 </html>

@@ -2341,6 +2341,19 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"query": query, "answer": answer})
             except Exception as exc:
                 return self._send_json({"error": f"prim failed: {exc}"}, 500)
+        if parsed.path == "/sw.js":
+            candidate = Path(self.translate_path(parsed.path))
+            if not candidate.is_file():
+                return self._send_json({"error": "Not found."}, 404)
+            raw = candidate.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Service-Worker-Allowed", "/")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(raw)
+            return None
         if parsed.path.startswith("/api/"):
             return self._send_json({"error": "API endpoint not found."}, 404)
         self.path = urllib.parse.unquote(parsed.path)
@@ -2437,9 +2450,6 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
         return True
-
-    def do_POST(self):
-        return self._send_json({"error": "API endpoint not found."}, 404)
 
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")

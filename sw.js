@@ -5,6 +5,8 @@ const ASSET_PATHS = [
   './theme.js',
   './app.js',
   './static-search.js',
+  './offline-store.js',
+  './offline.html',
   './logo.svg',
   './icon-192.png',
   './icon-512.png',

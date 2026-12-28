@@ -136,10 +136,13 @@ function renderSource(doc, query) {
   } else if (doc.domain) {
     favicon = `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" onerror="this.style.display='none'" />`;
   }
+  const offlineButton = STATIC_HOST ? `<button type="button" class="save-offline-button" data-url="${escapeHTML(doc.url)}" data-title="${escapeHTML(doc.title || doc.url)}">Save for offline</button>` : '';
   return `<article class="source" data-doc-id="${doc.doc_id !== undefined ? doc.doc_id : ''}">
     <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer" data-doc-id="${doc.doc_id !== undefined ? doc.doc_id : ''}">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
     <p class="source-desc">${highlightTerms(snippet, query)}</p>
     <div class="source-meta">${meta}</div>
+    ${offlineButton}
+    <a class="cached-copy-link" href="#" data-url="${escapeHTML(doc.url)}" hidden>Cached copy</a>
   </article>`;
 }
 
@@ -585,3 +588,116 @@ window.addEventListener('popstate', () => {
 
 const initialQuery = (new URLSearchParams(location.search).get('q') || '').trim();
 if (initialQuery) runSearch(initialQuery, {updateUrl: false});
+
+// Offline badge and storage panel.
+(function setupOfflineUI() {
+  const badge = document.getElementById('offline-badge');
+  const panel = document.getElementById('offline-panel');
+  const toggle = document.getElementById('offline-toggle');
+  const refresh = document.getElementById('offline-refresh');
+  const clear = document.getElementById('offline-clear');
+  const indexInfo = document.getElementById('offline-index-info');
+  const pagesInfo = document.getElementById('offline-pages-info');
+  const storageInfo = document.getElementById('offline-storage-info');
+
+  function updateBadge() {
+    if (!badge) return;
+    badge.hidden = navigator.onLine;
+  }
+  window.addEventListener('online', updateBadge);
+  window.addEventListener('offline', updateBadge);
+  updateBadge();
+
+  async function refreshPanel() {
+    if (!window.PrismOfflineStore) return;
+    try {
+      const cached = await window.PrismOfflineStore.getIndex();
+      indexInfo.textContent = 'Index: ' + (cached && cached.saved_at ? new Date(cached.saved_at).toLocaleString() : 'not cached');
+      const pages = await window.PrismOfflineStore.listPages();
+      pagesInfo.textContent = 'Saved pages: ' + pages.length;
+      const est = await window.PrismOfflineStore.estimateStorage();
+      storageInfo.textContent = 'Storage: ' + (est && est.usage ? Math.round(est.usage / 1024) + ' KB used' : 'unknown');
+    } catch {}
+  }
+
+  if (toggle && panel) {
+    toggle.addEventListener('click', () => {
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) refreshPanel();
+    });
+  }
+  if (refresh) {
+    refresh.addEventListener('click', async () => {
+      if (!window.PrismOfflineStore) return;
+      try {
+        const res = await fetch('prism-index.json?v=4');
+        const index = await res.json();
+        await window.PrismOfflineStore.saveIndex(index);
+        toast('Index refreshed.');
+        refreshPanel();
+      } catch {
+        toast('Unable to refresh index.');
+      }
+    });
+  }
+  if (clear) {
+    clear.addEventListener('click', async () => {
+      if (!window.PrismOfflineStore) return;
+      await window.PrismOfflineStore.clearAll();
+      toast('Offline cache cleared.');
+      refreshPanel();
+    });
+  }
+
+  // Save for offline and cached copy.
+  document.addEventListener('click', async event => {
+    const saveButton = event.target.closest && event.target.closest('.save-offline-button');
+    if (saveButton) {
+      event.preventDefault();
+      if (!window.PrismOfflineStore) return;
+      const url = saveButton.getAttribute('data-url');
+      const title = saveButton.getAttribute('data-title') || url;
+      const article = saveButton.closest('article');
+      const desc = article ? (article.querySelector('.source-desc')?.textContent || '') : '';
+      try {
+        await window.PrismOfflineStore.savePage({ url, title, text: desc, headings: '' });
+        toast('Saved for offline.');
+        const link = article && article.querySelector('.cached-copy-link');
+        if (link) link.hidden = false;
+      } catch {
+        toast('Could not save page.');
+      }
+      return;
+    }
+    const cachedLink = event.target.closest && event.target.closest('.cached-copy-link');
+    if (cachedLink) {
+      event.preventDefault();
+      if (!window.PrismOfflineStore) return;
+      const url = cachedLink.getAttribute('data-url');
+      try {
+        const page = await window.PrismOfflineStore.getPage(url);
+        if (!page) { toast('No cached copy.'); return; }
+        const modal = document.createElement('div');
+        modal.className = 'reader-modal';
+        const card = document.createElement('div');
+        card.className = 'reader-modal-card';
+        const h = document.createElement('h2');
+        h.textContent = page.title || url;
+        const p = document.createElement('p');
+        p.textContent = page.text || 'No text available.';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = 'Close';
+        close.addEventListener('click', () => modal.remove());
+        card.appendChild(h);
+        card.appendChild(p);
+        card.appendChild(close);
+        modal.appendChild(card);
+        document.body.appendChild(modal);
+        modal.addEventListener('click', e => { if (e.target === modal) modal.remove(); });
+      } catch {
+        toast('Could not open cached copy.');
+      }
+    }
+  });
+})();
