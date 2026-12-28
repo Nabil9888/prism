@@ -696,3 +696,50 @@ body.searching .trending { display: none; }
   outline: 2px solid #2563eb;
   outline-offset: 2px;
 }
+
+.share-button {
+  margin-left: 0.5rem;
+  font-size: 0.8rem;
+  border: 1px solid #d1d5db;
+  background: transparent;
+  border-radius: 0.25rem;
+  padding: 0.15rem 0.4rem;
+  cursor: pointer;
+}
+.share-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem;
+  border: 1px solid #d8d0c2;
+  border-radius: 0.5rem;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.share-popover button {
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 0.35rem 0.5rem;
+  cursor: pointer;
+  border-radius: 0.25rem;
+}
+.share-popover button:hover { background: #f3f4f6; }
+.deep-link-highlight {
+  animation: prism-highlight 2s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .deep-link-highlight { animation: none; }
+}
+@keyframes prism-highlight {
+  0% { background-color: #fef3c7; }
+  100% { background-color: transparent; }
+}
+.copy-search-link {
+  margin-left: 0.75rem;
+  font-size: 0.8rem;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: #2563eb;
+}

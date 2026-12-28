@@ -137,11 +137,14 @@ function renderSource(doc, query) {
     favicon = `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" onerror="this.style.display='none'" />`;
   }
   const offlineButton = STATIC_HOST ? `<button type="button" class="save-offline-button" data-url="${escapeHTML(doc.url)}" data-title="${escapeHTML(doc.title || doc.url)}">Save for offline</button>` : '';
-  return `<article class="source" data-doc-id="${doc.doc_id !== undefined ? doc.doc_id : ''}">
-    <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer" data-doc-id="${doc.doc_id !== undefined ? doc.doc_id : ''}">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
+  const docId = doc.doc_id !== undefined ? doc.doc_id : '';
+  const shareButton = `<button type="button" class="share-button" data-url="${escapeHTML(doc.url)}" data-title="${escapeHTML(doc.title || doc.url)}" data-snippet="${escapeHTML(snippet || '')}" data-query="${escapeHTML(query || '')}" data-docid="${escapeHTML(String(docId))}" aria-label="Share result">Share</button>`;
+  return `<article class="source" data-doc-id="${docId}">
+    <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer" data-doc-id="${docId}">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
     <p class="source-desc">${highlightTerms(snippet, query)}</p>
     <div class="source-meta">${meta}</div>
     ${offlineButton}
+    ${shareButton}
     <a class="cached-copy-link" href="#" data-url="${escapeHTML(doc.url)}" hidden>Cached copy</a>
   </article>`;
 }
@@ -172,6 +175,9 @@ function renderResults(data) {
   }
   showAnswer(data);
   document.getElementById('results-footer').hidden = !docs.length;
+  const copySearchLink = document.getElementById('copy-search-link');
+  if (copySearchLink) copySearchLink.hidden = !docs.length;
+  requestAnimationFrame(() => applyDeepLinkHighlight());
   const listNode = document.getElementById('source-list');
   if (listNode && !listNode.dataset.clickBound) {
     listNode.dataset.clickBound = '1';
@@ -1043,5 +1049,134 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
         return;
       }
     }
+  });
+})();
+
+// Result sharing.
+(function setupResultSharing() {
+  function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+  function fallbackCopy(text) {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try { document.execCommand('copy'); } catch {}
+    document.body.removeChild(textarea);
+    return true;
+  }
+  function cleanUrl(url) {
+    try {
+      const parsed = new URL(url, location.href);
+      const params = new URLSearchParams(parsed.search);
+      for (const key of Array.from(params.keys())) {
+        if (key.startsWith('utm_') || key === 'fbclid' || key === 'gclid') params.delete(key);
+      }
+      parsed.search = params.toString();
+      return parsed.toString();
+    } catch {
+      return url;
+    }
+  }
+  function showToast(message) {
+    if (typeof toast === 'function') toast(message);
+  }
+
+  let activePopover = null;
+  function closePopover() {
+    if (activePopover) { activePopover.remove(); activePopover = null; }
+  }
+  document.addEventListener('click', event => {
+    if (activePopover && !activePopover.contains(event.target)) closePopover();
+  });
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest && event.target.closest('.share-button');
+    if (!button) return;
+    event.preventDefault();
+    closePopover();
+    const url = button.getAttribute('data-url') || '';
+    const title = button.getAttribute('data-title') || '';
+    const snippet = button.getAttribute('data-snippet') || '';
+    const query = button.getAttribute('data-query') || '';
+    const docId = button.getAttribute('data-docid') || '';
+
+    const popover = document.createElement('div');
+    popover.className = 'share-popover';
+    popover.style.position = 'absolute';
+    popover.style.zIndex = '70';
+    const rect = button.getBoundingClientRect();
+    popover.style.top = (window.scrollY + rect.bottom + 4) + 'px';
+    popover.style.left = (window.scrollX + rect.left) + 'px';
+
+    function makeItem(label, handler) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.textContent = label;
+      item.addEventListener('click', async () => {
+        await handler();
+        showToast('Link copied');
+        const original = button.textContent;
+        button.textContent = '✓';
+        setTimeout(() => { button.textContent = original; }, 1200);
+        closePopover();
+      });
+      return item;
+    }
+
+    popover.appendChild(makeItem('Copy result URL', () => copyText(cleanUrl(url))));
+    popover.appendChild(makeItem('Copy Prism link', () => copyText(location.origin + location.pathname + '?q=' + encodeURIComponent(query) + '#result-' + encodeURIComponent(docId))));
+    popover.appendChild(makeItem('Copy citation', () => copyText(title + ' — ' + url + (snippet ? '\n' + snippet : ''))));
+
+    if (navigator.share) {
+      const shareItem = document.createElement('button');
+      shareItem.type = 'button';
+      shareItem.textContent = 'Share…';
+      shareItem.addEventListener('click', async () => {
+        try { await navigator.share({ title, text: snippet, url }); } catch {}
+        closePopover();
+      });
+      popover.appendChild(shareItem);
+    }
+
+    document.body.appendChild(popover);
+    activePopover = popover;
+  });
+})();
+
+// Deep-link highlight.
+function applyDeepLinkHighlight() {
+  const hash = location.hash || '';
+  let docId = '';
+  if (hash.startsWith('#result-')) docId = hash.slice('#result-'.length);
+  else if (hash.startsWith('#r=')) docId = hash.slice('#r='.length);
+  if (!docId) return;
+  const card = document.querySelector(`#source-list .source[data-doc-id="${CSS.escape(docId)}"]`);
+  if (!card) return;
+  card.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  card.classList.add('deep-link-highlight');
+  setTimeout(() => card.classList.remove('deep-link-highlight'), 2000);
+}
+
+// Copy search link button.
+(function setupCopySearchLink() {
+  const button = document.getElementById('copy-search-link');
+  if (!button) return;
+  button.addEventListener('click', async () => {
+    const url = location.origin + location.pathname + '?q=' + encodeURIComponent(document.getElementById('results-title').textContent || '');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(url);
+      else {
+        const t = document.createElement('textarea'); t.value = url; document.body.appendChild(t); t.select(); document.execCommand('copy'); document.body.removeChild(t);
+      }
+      if (typeof toast === 'function') toast('Link copied');
+    } catch {}
   });
 })();
