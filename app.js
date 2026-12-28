@@ -672,20 +672,23 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   function renderProviderLinks() {
     if (!links) return;
     links.textContent = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'image-provider-links';
     const providers = [
       ['https://lens.google.com/', 'Google Lens'],
       ['https://tineye.com/', 'TinEye'],
       ['https://www.bing.com/visualsearch', 'Bing Visual Search']
     ];
-    providers.forEach(([href, label], index) => {
-      if (index) links.appendChild(document.createTextNode(' · '));
+    providers.forEach(([href, label]) => {
       const anchor = document.createElement('a');
+      anchor.className = 'image-provider-chip';
       anchor.href = href;
       anchor.target = '_blank';
       anchor.rel = 'noopener noreferrer';
       anchor.textContent = label;
-      links.appendChild(anchor);
+      wrap.appendChild(anchor);
     });
+    links.appendChild(wrap);
   }
 
   function safeHttpUrl(value) {
@@ -713,34 +716,78 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
         card.target = '_blank';
         card.rel = 'noopener noreferrer';
       }
+      const media = document.createElement('div');
+      media.className = 'image-result-media';
       const img = document.createElement('img');
       img.src = imageUrl;
       img.alt = String(item.title || 'Image result');
       img.loading = 'lazy';
       img.addEventListener('error', () => card.remove());
-      const caption = document.createElement('span');
-      caption.className = 'image-result-title';
-      caption.textContent = String(item.title || item.source || 'Image');
-      card.appendChild(img);
-      card.appendChild(caption);
+      media.appendChild(img);
+      const overlay = document.createElement('div');
+      overlay.className = 'image-result-overlay';
+      const source = document.createElement('span');
+      source.className = 'image-result-source';
+      source.textContent = String(item.source || '').trim() || hostnameOf(pageUrl || imageUrl);
+      overlay.appendChild(source);
+      if (item.resolution) {
+        const res = document.createElement('span');
+        res.className = 'image-result-resolution';
+        res.textContent = String(item.resolution);
+        overlay.appendChild(res);
+      }
+      media.appendChild(overlay);
+      const body = document.createElement('div');
+      body.className = 'image-result-body';
+      const title = document.createElement('span');
+      title.className = 'image-result-title';
+      title.textContent = String(item.title || item.source || 'Image');
+      body.appendChild(title);
+      if (item.source) {
+        const meta = document.createElement('span');
+        meta.className = 'image-result-meta';
+        meta.textContent = String(item.source);
+        body.appendChild(meta);
+      }
+      card.appendChild(media);
+      card.appendChild(body);
       grid.appendChild(card);
     });
     if (grid.children.length) links.appendChild(grid);
   }
 
+  function hostnameOf(value) {
+    try { return new URL(value).hostname.replace(/^www\./, ''); } catch { return ''; }
+  }
+
   function renderImageAnswer(answer) {
     if (!links) return;
     links.textContent = '';
+    const header = document.createElement('div');
+    header.className = 'image-answer-header';
     const description = document.createElement('p');
     description.className = 'image-description';
     description.textContent = answer.text || '';
-    links.appendChild(description);
+    header.appendChild(description);
+    const tags = Array.isArray(answer.tags) ? answer.tags : [];
+    if (tags.length) {
+      const tagWrap = document.createElement('div');
+      tagWrap.className = 'image-tags';
+      tags.forEach(tag => {
+        const chip = document.createElement('span');
+        chip.className = 'image-tag';
+        chip.textContent = String(tag);
+        tagWrap.appendChild(chip);
+      });
+      header.appendChild(tagWrap);
+    }
+    links.appendChild(header);
     const query = String(answer.query || '').trim();
     if (query) {
       const searchBtn = document.createElement('button');
       searchBtn.type = 'button';
       searchBtn.className = 'image-query-button';
-      searchBtn.textContent = 'Search: ' + query;
+      searchBtn.textContent = 'Search the web for \u201c' + query + '\u201d';
       searchBtn.addEventListener('click', () => {
         input.value = query;
         runSearch(query);
