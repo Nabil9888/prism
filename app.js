@@ -707,48 +707,84 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   const button = document.getElementById('voice-button');
   const status = document.getElementById('voice-status');
   const input = document.getElementById('query-input');
+  const langSelect = document.getElementById('language-select');
   if (!button || !input) return;
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    button.disabled = true;
-    button.title = 'Voice search not supported';
+    button.hidden = true;
     return;
   }
   let recognition = null;
   let listening = false;
+  const ERROR_MESSAGES = {
+    'not-allowed': 'Microphone permission denied.',
+    'no-speech': 'No speech detected.',
+    'audio-capture': 'No microphone found.',
+    'network': 'Network error during voice search.'
+  };
   function setStatus(text) {
     if (!status) return;
     status.hidden = !text;
     status.textContent = text || '';
   }
+  function selectedLang() {
+    const value = langSelect && langSelect.value;
+    if (value) return value;
+    return navigator.language || 'en-US';
+  }
+  function stop() {
+    if (recognition && listening) {
+      try { recognition.stop(); } catch {}
+    }
+    listening = false;
+    button.classList.remove('listening');
+    button.setAttribute('aria-pressed', 'false');
+  }
   function start() {
-    if (listening) return;
+    if (listening) { stop(); return; }
     recognition = new SpeechRecognition();
-    recognition.lang = navigator.language || 'en-US';
+    recognition.lang = selectedLang();
+    recognition.continuous = false;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
-    recognition.onstart = () => { listening = true; button.classList.add('listening'); setStatus('Listening…'); };
+    if (typeof recognition.processLocally === 'function') {
+      try { recognition.processLocally = true; } catch {}
+    }
+    recognition.onstart = () => {
+      listening = true;
+      button.classList.add('listening');
+      button.setAttribute('aria-pressed', 'true');
+      setStatus('Listening…');
+    };
     recognition.onresult = event => {
-      let transcript = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) transcript += event.results[i][0].transcript;
-      input.value = transcript;
-      setStatus(transcript || 'Listening…');
-      if (event.results[event.results.length - 1].isFinal) {
-        setStatus('Heard: ' + transcript);
-        runSearch(transcript);
+      let interim = '';
+      let finalText = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalText += transcript;
+        else interim += transcript;
+      }
+      input.value = finalText || interim;
+      setStatus(finalText ? 'Heard: ' + finalText : (interim || 'Listening…'));
+      if (finalText) {
+        stop();
+        runSearch(finalText);
       }
     };
-    recognition.onerror = event => { setStatus('Voice error: ' + (event.error || 'unknown')); };
-    recognition.onend = () => { listening = false; button.classList.remove('listening'); };
+    recognition.onerror = event => {
+      const message = ERROR_MESSAGES[event.error] || ('Voice error: ' + (event.error || 'unknown'));
+      setStatus(message);
+      stop();
+    };
+    recognition.onend = () => {
+      listening = false;
+      button.classList.remove('listening');
+      button.setAttribute('aria-pressed', 'false');
+    };
     try { recognition.start(); } catch { setStatus('Could not start voice search.'); }
   }
   button.addEventListener('click', start);
-  document.addEventListener('keydown', event => {
-    if (event.ctrlKey && event.shiftKey && (event.key === 'V' || event.key === 'v')) {
-      event.preventDefault();
-      start();
-    }
-  });
+  button.title = 'Voice search (uses browser speech engine; local on Firefox 160+ desktop or Chrome with language pack; cloud-processed in Safari/default Chrome)';
 })();
 
 // Image search (client-side preview + provider links).
@@ -868,6 +904,144 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
       addMessage((answer && (answer.text || answer)) || 'No answer available.', 'assistant');
     } catch {
       addMessage('prim is unavailable right now.', 'assistant');
+    }
+  });
+})();
+
+// Keyboard shortcuts.
+(function setupKeyboardShortcuts() {
+  const input = document.getElementById('query-input');
+  const autocompleteList = document.getElementById('autocomplete-list');
+  const shortcutsModal = document.getElementById('shortcuts-modal');
+  const shortcutsClose = document.getElementById('shortcuts-close');
+  let resultIndex = -1;
+  let resultCards = [];
+
+  function isTypingTarget(element) {
+    if (!element) return false;
+    const tag = element.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (element.isContentEditable) return true;
+    return false;
+  }
+
+  function updateResultHighlight() {
+    resultCards.forEach((card, index) => {
+      card.classList.toggle('result-card-active', index === resultIndex);
+      card.setAttribute('aria-selected', String(index === resultIndex));
+    });
+  }
+
+  function refreshResultCards() {
+    resultCards = Array.from(document.querySelectorAll('#source-list .source'));
+    if (resultIndex >= resultCards.length) resultIndex = resultCards.length - 1;
+    updateResultHighlight();
+  }
+
+  const observer = new MutationObserver(refreshResultCards);
+  const sourceList = document.getElementById('source-list');
+  if (sourceList) observer.observe(sourceList, { childList: true, subtree: true });
+
+  function openResult(card, newTab) {
+    const link = card && card.querySelector('a.source-title');
+    if (!link) return;
+    if (newTab) window.open(link.href, '_blank', 'noopener');
+    else link.click();
+  }
+
+  function closeModal() {
+    if (shortcutsModal) shortcutsModal.hidden = true;
+  }
+
+  if (shortcutsClose) shortcutsClose.addEventListener('click', closeModal);
+  if (shortcutsModal) {
+    shortcutsModal.addEventListener('click', event => {
+      if (event.target === shortcutsModal) closeModal();
+    });
+  }
+
+  document.addEventListener('keydown', event => {
+    const typing = isTypingTarget(document.activeElement);
+
+    // Ctrl/Cmd+K or / to focus search (not while typing for /).
+    if ((event.ctrlKey || event.metaKey) && (event.key === 'k' || event.key === 'K')) {
+      event.preventDefault();
+      if (input) { input.focus(); input.select(); }
+      return;
+    }
+    if (event.key === '/' && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      if (input) { input.focus(); input.select(); }
+      return;
+    }
+
+    // Escape handling.
+    if (event.key === 'Escape') {
+      // stop voice if listening
+      const mic = document.getElementById('voice-button');
+      if (mic && mic.getAttribute('aria-pressed') === 'true') {
+        mic.click();
+      }
+      if (shortcutsModal && !shortcutsModal.hidden) { closeModal(); return; }
+      if (autocompleteList && !autocompleteList.hidden) { autocompleteList.hidden = true; return; }
+      if (document.activeElement === input) input.blur();
+      return;
+    }
+
+    // ? toggle shortcuts modal (Shift+/).
+    if (event.key === '?' && !typing) {
+      event.preventDefault();
+      if (shortcutsModal) shortcutsModal.hidden = !shortcutsModal.hidden;
+      return;
+    }
+
+    // T toggle theme (outside inputs).
+    if ((event.key === 't' || event.key === 'T') && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      if (window.prismTheme && typeof window.prismTheme.toggle === 'function') window.prismTheme.toggle();
+      return;
+    }
+
+    // Arrow navigation.
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      // autocomplete first
+      if (autocompleteList && !autocompleteList.hidden) {
+        const items = Array.from(autocompleteList.querySelectorAll('li'));
+        if (items.length) {
+          event.preventDefault();
+          const current = autocompleteActive;
+          let next = current;
+          if (event.key === 'ArrowDown') next = current < items.length - 1 ? current + 1 : 0;
+          else next = current > 0 ? current - 1 : items.length - 1;
+          setAutocompleteActive(next);
+          return;
+        }
+      }
+      // result cards
+      if (resultCards.length) {
+        if (typing) return;
+        event.preventDefault();
+        if (event.key === 'ArrowDown') resultIndex = resultIndex < resultCards.length - 1 ? resultIndex + 1 : 0;
+        else resultIndex = resultIndex > 0 ? resultIndex - 1 : resultCards.length - 1;
+        updateResultHighlight();
+        const card = resultCards[resultIndex];
+        if (card) card.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+    }
+
+    // Enter handling.
+    if (event.key === 'Enter') {
+      const newTab = event.ctrlKey || event.metaKey;
+      if (autocompleteList && !autocompleteList.hidden && autocompleteActive >= 0) {
+        // let existing handler deal
+        return;
+      }
+      if (resultIndex >= 0 && resultCards[resultIndex]) {
+        event.preventDefault();
+        openResult(resultCards[resultIndex], newTab);
+        return;
+      }
     }
   });
 })();

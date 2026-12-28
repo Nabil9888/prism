@@ -633,3 +633,66 @@ body.searching .trending { display: none; }
 .chat-form input {
   flex: 1;
 }
+
+.mic-button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 0.25rem 0.4rem;
+  border-radius: 999px;
+  font-size: 1rem;
+}
+.mic-button[aria-pressed="true"] {
+  color: #dc2626;
+  animation: prism-pulse 1.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mic-button[aria-pressed="true"] { animation: none; }
+}
+@keyframes prism-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.15); }
+}
+.keycap-hint {
+  display: none;
+  margin-right: 0.25rem;
+  padding: 0.1rem 0.35rem;
+  border: 1px solid #d1d5db;
+  border-radius: 0.25rem;
+  font-size: 0.75rem;
+  color: #6b7280;
+}
+@media (min-width: 768px) and (pointer: fine) {
+  .keycap-hint { display: inline-block; }
+}
+.shortcuts-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.shortcuts-modal[hidden] { display: none; }
+.shortcuts-card {
+  width: min(24rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border-radius: 0.75rem;
+  background: #fff;
+  border: 1px solid #d8d0c2;
+}
+.shortcuts-card ul { list-style: none; padding: 0; margin: 0.75rem 0; }
+.shortcuts-card li { margin: 0.35rem 0; }
+.shortcuts-card kbd {
+  display: inline-block;
+  padding: 0.1rem 0.35rem;
+  border: 1px solid #d1d5db;
+  border-radius: 0.25rem;
+  font-size: 0.8rem;
+  background: #f3f4f6;
+}
+.result-card-active, .source.result-card-active {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}

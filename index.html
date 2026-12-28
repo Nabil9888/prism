@@ -33,15 +33,14 @@
     <div class="search-wrap">
       <form id="search-form" class="search-box" role="search">
         <input id="query-input" type="search" placeholder="Search…" autocomplete="off" role="combobox" aria-label="Search" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="autocomplete-list" aria-expanded="false" />
+        <span class="keycap-hint" aria-hidden="true">/</span>
+        <button type="button" id="voice-button" class="mic-button" aria-label="Voice search" aria-pressed="false" title="Voice search (uses browser speech engine)">🎤</button>
         <button type="submit" class="search-button" aria-label="Search">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
         </button>
       </form>
       <ul id="autocomplete-list" class="autocomplete-list" role="listbox" hidden></ul>
-      <div class="voice-wrap">
-        <button type="button" id="voice-button" class="voice-button" aria-label="Voice search">🎤</button>
-        <span id="voice-status" class="voice-status" hidden></span>
-      </div>
+      <span id="voice-status" class="voice-status" hidden></span>
       <div class="image-search" id="image-search">
         <input type="file" id="image-input" accept="image/*" hidden />
         <div class="image-drop" id="image-drop">Drop image or click to search by image</div>
@@ -103,6 +102,21 @@
     </form>
   </section>
   <button type="button" class="chat-toggle" id="chat-toggle">Chat with prim</button>
+  <div class="shortcuts-modal" id="shortcuts-modal" hidden>
+    <div class="shortcuts-card" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+      <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+      <ul>
+        <li><kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>K</kbd> Focus search</li>
+        <li><kbd>Esc</kbd> Stop voice / close</li>
+        <li><kbd>↑</kbd> <kbd>↓</kbd> Navigate suggestions/results</li>
+        <li><kbd>Enter</kbd> Submit / open</li>
+        <li><kbd>Ctrl</kbd>+<kbd>Enter</kbd> Open in new tab</li>
+        <li><kbd>?</kbd> Toggle this help</li>
+        <li><kbd>T</kbd> Toggle theme</li>
+      </ul>
+      <button type="button" id="shortcuts-close">Close</button>
+    </div>
+  </div>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=28"></script>
   <script src="offline-store.js"></script>
