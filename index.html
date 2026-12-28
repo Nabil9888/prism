@@ -25,9 +25,42 @@
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=2"></script>
-  <link rel="stylesheet" href="styles.css?v=67" />
+  <link rel="stylesheet" href="styles.css?v=68" />
 </head>
 <body>
+  <svg class="prim-logo-sprite" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="fp-top" x1="20" y1="16" x2="52" y2="16" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#38BDF8" />
+        <stop offset="100%" stop-color="#0284C7" />
+      </linearGradient>
+      <linearGradient id="fp-side" x1="52" y1="16" x2="52" y2="44" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#0284C7" />
+        <stop offset="100%" stop-color="#0369A1" />
+      </linearGradient>
+      <linearGradient id="fp-base" x1="52" y1="44" x2="20" y2="44" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#0369A1" />
+        <stop offset="100%" stop-color="#0C4A6E" />
+      </linearGradient>
+      <linearGradient id="fp-tail" x1="20" y1="16" x2="20" y2="64" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#38BDF8" />
+        <stop offset="100%" stop-color="#0284C7" />
+      </linearGradient>
+    </defs>
+    <symbol id="prim-logo" viewBox="0 0 80 80" fill="none">
+      <g stroke-linejoin="round" stroke-linecap="round">
+        <polygon points="20,16 31,16 31,52 15,63 20,50" fill="url(#fp-tail)" />
+        <polygon points="31,16 52,16 42,30 31,30" fill="url(#fp-top)" />
+        <polygon points="52,16 62,30 52,44 42,30" fill="url(#fp-side)" />
+        <polygon points="52,44 31,44 31,30 42,30" fill="url(#fp-base)" />
+        <path d="M20 16 L52 16 L62 30 L52 44 L31 44 L31 52 L15 63 L20 50 Z" stroke="currentColor" stroke-width="1.5" fill="none" />
+        <line x1="31" y1="30" x2="42" y2="30" stroke="currentColor" stroke-width="1.5" />
+        <line x1="42" y1="30" x2="52" y2="16" stroke="currentColor" stroke-width="1.5" />
+        <line x1="42" y1="30" x2="52" y2="44" stroke="currentColor" stroke-width="1.5" />
+        <line x1="31" y1="16" x2="31" y2="52" stroke="currentColor" stroke-width="1.5" />
+      </g>
+    </symbol>
+  </svg>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
     <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
     <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
@@ -83,7 +116,7 @@
   </main>
   <section class="chat-panel" id="chat-panel" hidden aria-label="prim chat">
     <div class="chat-head">
-      <span class="chat-avatar" aria-hidden="true">p</span>
+      <span class="chat-avatar" aria-hidden="true"><svg viewBox="0 0 80 80" focusable="false"><use href="#prim-logo" /></svg></span>
       <div class="chat-title-group">
         <h2 class="chat-title">prim</h2>
         <span class="chat-subtitle">Search assistant</span>
@@ -104,7 +137,7 @@
     </form>
   </section>
   <button type="button" class="chat-toggle" id="chat-toggle">
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/></svg>
+    <svg class="prim-logo" viewBox="0 0 80 80" aria-hidden="true" focusable="false"><use href="#prim-logo" /></svg>
     <span>Chat with prim</span>
   </button>
   <div class="shortcuts-modal" id="shortcuts-modal" hidden>

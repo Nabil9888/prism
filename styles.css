@@ -858,14 +858,11 @@ body {
   transition: background-color .15s ease, transform .15s ease, box-shadow .15s ease;
 }
 .chat-toggle svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.9;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  width: 22px;
+  height: 22px;
+  flex: none;
 }
+.prim-logo-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .chat-toggle:hover { background: var(--button-hover); transform: translateY(-1px); }
 .chat-toggle:active { transform: scale(.97); }
 .chat-toggle:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
@@ -912,13 +909,13 @@ body {
   width: 34px;
   height: 34px;
   flex: none;
+  border: 1px solid #1E293B;
   border-radius: 12px;
-  background: linear-gradient(135deg, var(--accent), #7c3aed);
-  color: #fff;
-  font-weight: 800;
-  font-size: 15px;
+  background: #0F172A;
+  color: #F8FAFC;
   box-shadow: var(--small-shadow);
 }
+.chat-avatar svg { width: 30px; height: 30px; display: block; }
 .chat-title-group { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .chat-title { margin: 0; font-size: 14px; font-weight: 700; color: var(--strong); }
 .chat-subtitle { font-size: 11px; color: var(--muted); }
