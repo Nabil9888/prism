@@ -1294,6 +1294,138 @@
     }
   }
 
+  const CURRENCY_NAMES_JS = {
+    dollar: 'USD', dollars: 'USD', usd: 'USD', '$': 'USD',
+    euro: 'EUR', euros: 'EUR', eur: 'EUR', '€': 'EUR',
+    pound: 'GBP', pounds: 'GBP', gbp: 'GBP', '£': 'GBP',
+    taka: 'BDT', bdt: 'BDT', '৳': 'BDT',
+    rupee: 'INR', rupees: 'INR', inr: 'INR', '₹': 'INR',
+    yen: 'JPY', jpy: 'JPY', '¥': 'JPY',
+    cad: 'CAD', aud: 'AUD', sgd: 'SGD', hkd: 'HKD', nzd: 'NZD',
+    eur: 'EUR', gbp: 'GBP', usd: 'USD'
+  };
+  function currencyCodeJs(token) {
+    const t = String(token || '').trim().toLowerCase();
+    if (CURRENCY_NAMES_JS[t]) return CURRENCY_NAMES_JS[t];
+    const up = String(token || '').trim().toUpperCase();
+    if (up.length === 3 && /^[A-Z]+$/.test(up)) return up;
+    return '';
+  }
+  async function currencyFallback(query) {
+    const text = String(query || '').trim().replace(/[?]+$/g, '').trim();
+    const match = text.match(/^(-?\d+(?:\.\d+)?)\s*(.+?)\s+(?:to|in|into)\s+(.+)$/i) ||
+      text.match(/^convert\s+(-?\d+(?:\.\d+)?)\s*(.+?)\s+(?:to|in|into)\s+(.+)$/i);
+    if (!match) return {docs: [], answer: null, called: false};
+    const amount = parseFloat(match[1]);
+    const src = currencyCodeJs(match[2]);
+    const dst = currencyCodeJs(match[3]);
+    if (!src || !dst) return {docs: [], answer: null, called: false};
+    if (src === dst) {
+      return {docs: [], answer: {text: amount + ' ' + src + ' = ' + amount + ' ' + dst + '.', citations: [], kind: 'currency', label: 'Currency conversion', note: 'Same currency.', date: ''}, called: true};
+    }
+    const cacheKey = 'prism-currency-' + src + '-' + dst;
+    let cached = null;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.expires && Date.now() < parsed.expires) cached = parsed.data;
+      }
+    } catch {}
+    if (!cached) {
+      try {
+        const response = await fetch('https://api.frankfurter.dev/v2/rate/' + src + '/' + dst, {headers: {'Accept': 'application/json'}});
+        if (!response.ok) throw new Error('Currency request failed.');
+        const payload = await response.json();
+        let rate = payload && payload.rate;
+        let date = payload && payload.date;
+        if (rate === undefined || rate === null) {
+          const r2 = await fetch('https://api.frankfurter.dev/v2/rates?base=' + src + '&quotes=' + dst, {headers: {'Accept': 'application/json'}});
+          const p2 = await r2.json();
+          const item = Array.isArray(p2) ? p2[0] : p2;
+          rate = item && item.rate;
+          date = (item && item.date) || date;
+        }
+        if (rate === null || rate === undefined) throw new Error('No rate.');
+        cached = {rate: Number(rate), date: String(date || '')};
+        try { localStorage.setItem(cacheKey, JSON.stringify({data: cached, expires: Date.now() + 8 * 60 * 60 * 1000})); } catch {}
+      } catch (error) {
+        return {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)};
+      }
+    }
+    const result = amount * cached.rate;
+    const answer = {
+      text: amount + ' ' + src + ' = ' + result + ' ' + dst + ' (rate ' + cached.rate + ').',
+      citations: [{title: 'Frankfurter', url: 'https://www.frankfurter.app/', domain: 'frankfurter.dev'}],
+      kind: 'currency',
+      label: 'Currency conversion',
+      note: 'Daily central-bank reference rate from Frankfurter (ECB data). Not a live tick quote.',
+      rate: cached.rate,
+      date: cached.date,
+      amount: amount,
+      from: src,
+      to: dst
+    };
+    return {docs: [], answer, called: true};
+  }
+
+  async function timeZoneFallback(query) {
+    const text = String(query || '').trim();
+    const lower = text.toLowerCase();
+    const CITY_TO_IANA = {
+      tokyo: 'Asia/Tokyo', dhaka: 'Asia/Dhaka', london: 'Europe/London', paris: 'Europe/Paris',
+      berlin: 'Europe/Berlin', dubai: 'Asia/Dubai', singapore: 'Asia/Singapore', sydney: 'Australia/Sydney',
+      mumbai: 'Asia/Kolkata', delhi: 'Asia/Kolkata', kolkata: 'Asia/Kolkata', beijing: 'Asia/Shanghai',
+      shanghai: 'Asia/Shanghai', seoul: 'Asia/Seoul', moscow: 'Europe/Moscow', 'new york': 'America/New_York',
+      chicago: 'America/Chicago', 'los angeles': 'America/Los_Angeles', toronto: 'America/Toronto'
+    };
+    let match = lower.match(/\b(?:time (?:in|at|for)|current time (?:in|at|for)|what time is it in|clock in)\s+(.+)$/);
+    if (!match && lower.endsWith(' time')) match = lower.match(/^(.+?)\s+time$/);
+    if (!match) return {docs: [], answer: null, called: false};
+    const place = match[1].trim().replace(/[.,]/g, '');
+    const iana = CITY_TO_IANA[place] || place.replace(/ /g, '_');
+    let formatter;
+    try { formatter = new Intl.DateTimeFormat('en-US', {timeZone: iana, weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true}); }
+    catch (e) { return {docs: [], answer: null, called: false}; }
+    const now = new Date();
+    const formatted12 = formatter.format(now);
+    const formatted24 = new Intl.DateTimeFormat('en-US', {timeZone: iana, hour: '2-digit', minute: '2-digit', hour12: false}).format(now);
+    const offsetMinutes = -new Date(new Intl.DateTimeFormat('en-US', {timeZone: iana, timeZoneName: 'shortOffset'}).format(now)).getTimezoneOffset();
+    // fallback offset via formatToParts
+    let offsetLabel = '';
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {timeZone: iana, timeZoneName: 'shortOffset'}).formatToParts(now);
+      const tzPart = parts.find(p => p.type === 'timeZoneName');
+      offsetLabel = tzPart ? tzPart.value : '';
+    } catch {}
+    const answer = {text: 'Current time in ' + place.replace(/\b\w/g, c => c.toUpperCase()) + ': ' + formatted12 + ' (' + formatted24 + '), ' + offsetLabel + '.', citations: [], kind: 'time', label: 'Time zone', note: 'Time from your browser clock. 12-hour and 24-hour formats shown.'};
+    return {docs: [], answer, called: true};
+  }
+
+  async function stockFallback(query) {
+    const symbolMatch = String(query || '').match(/\$([A-Za-z][A-Za-z0-9.]{0,9})/) ||
+      String(query || '').toLowerCase().match(/\b(?:stock|share|price of|quote for)\s+([a-z][a-z0-9.]{0,9})\b/) ||
+      String(query || '').toLowerCase().match(/^([a-z][a-z0-9.]{0,9})\s+stock$/);
+    const symbol = symbolMatch ? symbolMatch[1].toUpperCase() : '';
+    if (!symbol) return {docs: [], answer: null, called: false};
+    const proxy = (typeof window !== 'undefined' && window.STOCK_PROXY_URL) ? window.STOCK_PROXY_URL : '';
+    if (proxy) {
+      try {
+        const response = await fetch(proxy + (proxy.includes('?') ? '&' : '?') + 'symbol=' + encodeURIComponent(symbol), {headers: {'Accept': 'application/json'}});
+        if (response.ok) {
+          const payload = await response.json();
+          const data = payload && (payload.data || payload);
+          if (data && data.price !== undefined) {
+            const answer = {text: (data.name || symbol) + ' (' + symbol + '): ' + data.price + ' ' + (data.currency || '') + '.', citations: [], kind: 'stock', label: 'Stock quote', note: data.disclaimer || 'Delayed quote.', data: data};
+            return {docs: [], answer, called: true};
+          }
+        }
+      } catch {}
+    }
+    const answer = {text: 'Open a ticker page for ' + symbol + '.', citations: [{title: symbol, url: 'https://finance.yahoo.com/quote/' + symbol, domain: 'finance.yahoo.com'}], kind: 'stock', label: 'Stock lookup', note: 'No stock API key configured. Showing a ticker link instead.', symbol: symbol};
+    return {docs: [], answer, called: true};
+  }
+
   async function redditFallback(query, rawLimit = 20) {
     const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 10, 25));
     try {
@@ -2075,7 +2207,7 @@
 
   /* ---------- Search orchestration ---------- */
 
-  function staticResult(query, limit, dictionary, prism, weather, reddit, movie, errors) {
+  function staticResult(query, limit, dictionary, prism, weather, reddit, movie, currency, time, stock, errors) {
     let answer = null;
     let answerSource = null;
     if (weather.answer) {
@@ -2084,6 +2216,15 @@
     } else if (movie && movie.answer) {
       answer = movie.answer;
       answerSource = 'Movie info';
+    } else if (currency && currency.answer) {
+      answer = currency.answer;
+      answerSource = 'Currency conversion';
+    } else if (time && time.answer) {
+      answer = time.answer;
+      answerSource = 'Time zone';
+    } else if (stock && stock.answer) {
+      answer = stock.answer;
+      answerSource = stock.answer.label || 'Stock lookup';
     } else if (dictionary.answer) {
       answer = dictionary.answer;
       answerSource = 'Dictionary';
@@ -2109,7 +2250,7 @@
       }
     }
     const results = docs.slice(0, limit);
-    if (!results.length && !(answer && answer.kind === 'dictionary') && !(answer && answer.kind === 'weather') && !(answer && answer.kind === 'movie')) {
+    if (!results.length && !(answer && answer.kind === 'dictionary') && !(answer && answer.kind === 'weather') && !(answer && answer.kind === 'movie') && !(answer && answer.kind === 'currency') && !(answer && answer.kind === 'time') && !(answer && answer.kind === 'stock') && !(answer && answer.kind === 'conversion')) {
       answer = null;
       answerSource = null;
     }
@@ -2148,24 +2289,30 @@
       .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
     const moviePromise = movieFallback(query)
       .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
+    const currencyPromise = currencyFallback(query)
+      .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
+    const timePromise = Promise.resolve().then(() => timeZoneFallback(query))
+      .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
+    const stockPromise = stockFallback(query)
+      .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
     const redditPromise = redditFallback(query, limit)
       .catch(error => ({docs: [], called: true, error: String(error && error.message || error).slice(0, 180)}));
 
-    const [prism, weather, movie, reddit] = await Promise.all([prismPromise, weatherPromise, moviePromise, redditPromise]);
+    const [prism, weather, movie, currency, time, stock, reddit] = await Promise.all([prismPromise, weatherPromise, moviePromise, currencyPromise, timePromise, stockPromise, redditPromise]);
     const prismErrors = prism.error ? [{provider: 'Prism Index', message: prism.error}] : [];
     const weatherErrors = weather.error ? [{provider: 'wttr.in', message: weather.error}] : [];
     const movieErrors = movie.error ? [{provider: 'TMDB', message: movie.error}] : [];
     const redditErrors = reddit.error ? [{provider: 'Reddit', message: reddit.error}] : [];
     if (typeof onPartial === 'function' && !dictionaryDone && ((prism.docs && prism.docs.length) || weather.answer || (movie && movie.answer) || (reddit.docs && reddit.docs.length))) {
       try {
-        onPartial(staticResult(query, limit, {docs: [], answer: null, called: false}, prism, weather, reddit, movie, [...prismErrors, ...weatherErrors, ...movieErrors, ...redditErrors]));
+        onPartial(staticResult(query, limit, {docs: [], answer: null, called: false}, prism, weather, reddit, movie, currency, time, stock, [...prismErrors, ...weatherErrors, ...movieErrors, ...redditErrors]));
       } catch {}
     }
     const dictionary = await dictionaryPromise;
     const errors = [];
     if (dictionary.error) errors.push({provider: 'Dictionary', message: dictionary.error});
     errors.push(...prismErrors, ...weatherErrors, ...movieErrors, ...redditErrors);
-    return staticResult(query, limit, dictionary, prism, weather, reddit, movie, errors);
+    return staticResult(query, limit, dictionary, prism, weather, reddit, movie, currency, time, stock, errors);
   }
 
   async function prismStaticSuggest(rawQuery, rawLimit = 8) {
