@@ -28,7 +28,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=2"></script>
-  <link rel="stylesheet" href="styles.css?v=82" />
+  <link rel="stylesheet" href="styles.css?v=83" />
 </head>
 <body>
   <svg class="prim-logo-sprite" width="0" height="0" aria-hidden="true" focusable="false">
@@ -75,6 +75,7 @@
     <div class="search-wrap">
       <form id="search-form" class="search-box" role="search">
         <input id="query-input" type="search" placeholder="Search…" autocomplete="off" role="combobox" aria-label="Search" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="autocomplete-list" aria-expanded="false" />
+        <img id="image-preview" class="image-preview" hidden alt="Preview" />
         <button type="button" id="voice-button" class="mic-button" aria-label="Voice search" aria-pressed="false" title="Voice search (uses browser speech engine)">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3"/></svg>
         </button>
@@ -89,7 +90,6 @@
       <span id="voice-status" class="voice-status" hidden></span>
       <div class="image-search" id="image-search">
         <input type="file" id="image-input" accept="image/*" hidden />
-        <img id="image-preview" class="image-preview" hidden alt="Preview" />
         <div id="image-links" class="image-links" hidden></div>
       </div>
     </div>

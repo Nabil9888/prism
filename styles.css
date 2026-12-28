@@ -718,10 +718,13 @@ body {
   margin: 10px 0 4px;
 }
 .image-preview {
-  max-width: 120px;
-  max-height: 120px;
-  border-radius: 8px;
+  height: 32px;
+  width: auto;
+  max-width: 48px;
+  border-radius: 6px;
   border: 1px solid var(--glass-border);
+  object-fit: cover;
+  flex: none;
 }
 .image-links {
   font-size: 13px;
