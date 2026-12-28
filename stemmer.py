@@ -247,7 +247,7 @@ class PorterStemmer:
 
     def stem(self, word: str) -> str:
         word = (word or "").lower()
-        if len(word) <= 2:
+        if len(word) <= 3:
             return word
         self.b = word
         self.k = len(word) - 1

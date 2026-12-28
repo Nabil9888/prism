@@ -475,7 +475,7 @@
     }
     stem(word) {
       const lower = String(word || '').toLowerCase();
-      if (lower.length <= 2) return lower;
+      if (lower.length <= 3) return lower;
       this.b = lower;
       this.k = lower.length - 1;
       this.j = 0;
