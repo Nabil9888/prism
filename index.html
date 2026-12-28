@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=2"></script>
-  <link rel="stylesheet" href="styles.css?v=47" />
+  <link rel="stylesheet" href="styles.css?v=48" />
 </head>
 <body>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
@@ -32,6 +32,16 @@
       </form>
       <ul id="autocomplete-list" class="autocomplete-list" role="listbox" hidden></ul>
     </div>
+
+    <section class="recommendations" id="recommendations" aria-label="Search recommendations">
+      <h2 class="recommendations-label">Try a search</h2>
+      <ul class="recommendation-list">
+        <li><button type="button" class="recommendation-chip" data-query="&quot;machine learning&quot; AND python">&quot;machine learning&quot; AND python</button></li>
+        <li><button type="button" class="recommendation-chip" data-query="photosynthesis">photosynthesis</button></li>
+        <li><button type="button" class="recommendation-chip" data-query="5 km to miles">5 km to miles</button></li>
+        <li><button type="button" class="recommendation-chip" data-query="weather in Paris">weather in Paris</button></li>
+      </ul>
+    </section>
 
     <section class="results" id="results" aria-live="polite" hidden tabindex="-1">
       <div class="results-head">
@@ -53,6 +63,6 @@
   </main>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=26"></script>
-  <script src="app.js?v=41"></script>
+  <script src="app.js?v=42"></script>
 </body>
 </html>

@@ -442,6 +442,15 @@ document.getElementById('search-form').addEventListener('submit', event => {
   runSearch(input.value);
 });
 
+document.querySelectorAll('.recommendation-chip').forEach(chip => {
+  chip.addEventListener('click', () => {
+    const query = chip.dataset.query || chip.textContent.trim();
+    input.value = query;
+    hideAutocomplete();
+    runSearch(query);
+  });
+});
+
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch(() => {});

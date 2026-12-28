@@ -263,6 +263,51 @@ body.searching .motto { display: none; }
 .search-button:hover { background: var(--button-hover); }
 .search-button:active { transform: scale(.96); }
 
+.recommendations { margin: -8px auto 0; text-align: center; animation: fadeUp .3s ease both; }
+body.searching .recommendations { display: none; }
+.recommendations-label {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: .4px;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 10px;
+}
+.recommendation-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.recommendation-chip {
+  min-height: 40px;
+  padding: 8px 15px;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.3;
+  cursor: pointer;
+  box-shadow: var(--small-shadow);
+  transition: transform .15s ease, border-color .15s ease, background-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.recommendation-chip:hover {
+  border-color: var(--focus-line);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow);
+}
+.recommendation-chip:active { transform: scale(.97); }
+.recommendation-chip:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
+
 .results { margin-top: 28px; }
 .results:focus { outline: none; }
 .results-head {
@@ -444,6 +489,7 @@ body.searching .motto { display: none; }
   .brand { font-size: 34px; }
   body.searching .brand { font-size: 22px; }
   .search-box input { font-size: 16px; }
+  .recommendation-chip { min-height: 44px; padding: 10px 16px; }
   .answer-citations a { min-height: 44px; padding: 10px 12px; }
   .source-title { padding: 8px 0; }
   .results-head h2 { font-size: 18px; }
