@@ -486,6 +486,9 @@ trendingList?.addEventListener('click', event => {
 function trendingDay() {
   return new Date().toISOString().slice(0, 10);
 }
+function trendingHour() {
+  return new Date().toISOString().slice(0, 13).replace('T', '-');
+}
 
 async function buildFallbackTrending(day) {
   const stamp = Date.parse(day + 'T00:00:00Z');
@@ -521,8 +524,9 @@ async function buildFallbackTrending(day) {
 async function loadTrending() {
   if (!trendingSection || !trendingList) return;
   const day = trendingDay();
+  const hour = trendingHour();
   try {
-    const response = await fetch('trending.json?v=' + day, {headers: {'Accept': 'application/json'}});
+    const response = await fetch('trending.json?v=' + encodeURIComponent(hour), {headers: {'Accept': 'application/json'}});
     if (!response.ok) throw new Error('Trending request failed.');
     const data = await response.json();
     const topics = (data && Array.isArray(data.topics)) ? data.topics : [];
@@ -535,6 +539,7 @@ async function loadTrending() {
 }
 
 loadTrending();
+setInterval(loadTrending, 60 * 60 * 1000);
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
