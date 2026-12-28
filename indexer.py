@@ -176,7 +176,6 @@ def main() -> int:
     ap.add_argument("--state", default=None, help="Checkpoint file for resumable crawls.")
     ap.add_argument("--resume", action="store_true", help="Resume from --state.")
     ap.add_argument("--incremental", action="store_true", help="Merge new pages into an existing crawl-data file.")
-    ap.add_argument("--rebuild-model", action="store_true", help="Rebuild prim-model.json after indexing.")
     args = ap.parse_args()
 
     if args.seeds:
@@ -221,9 +220,6 @@ def main() -> int:
     out = Path(args.out)
     out.write_text(json.dumps(index, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"Indexed {index['doc_count']} pages, {index['term_count']} terms → {out} ({out.stat().st_size / 1024:.0f} KB)")
-    if args.rebuild_model:
-        import prim
-        prim.train(Path(args.out))
     return 0
 
 

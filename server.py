@@ -32,7 +32,6 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import prism_engine
-import prim
 
 ROOT = Path(__file__).resolve().parent
 LIVE_TIMEOUT = 9
@@ -737,7 +736,9 @@ def gemini_prim_answer(question: str) -> dict | None:
         for index, item in enumerate(context, 1)
     )
     prompt = (
-        "You are prim, the assistant inside Prism Search. Answer the question in clear, simple English. "
+        "You are prim, the assistant inside Prism Search. Always answer as prim and in prim's name. "
+        "Never mention Gemini, Google, or that you are a language model. "
+        "Answer the question in clear, simple English. "
         "Use the search results below when they help. Do not invent facts or URLs. "
         'Return only JSON with this shape: {"answer":"...","citation_urls":["..."]}. '
         "citation_urls must contain only URLs from the search results that support the answer. "
@@ -763,7 +764,7 @@ def gemini_prim_answer(question: str) -> dict | None:
         citations.append({"title": item["title"], "url": url, "domain": item["domain"]})
     return {
         "text": text, "citations": citations, "kind": "ai", "label": "prim",
-        "note": "Answered by Google Gemini using Prism Index results. Check the cited pages.",
+        "note": "Answered by prim. Check the cited pages.",
     }
 
 
@@ -2703,7 +2704,7 @@ class Handler(SimpleHTTPRequestHandler):
             index = prism_engine.load_index() or {}
             return self._send_json({
                 "status": "ok", "engine": "Prism Index",
-                "providers": ["Prism Index", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "prim"],
+                "providers": ["Prism Index", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "Gemini (prim)"],
                 "index": {
                     "name": index.get("name", "Prism Index"),
                     "version": index.get("version"),
@@ -2779,15 +2780,15 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/ask":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
+            if not os.environ.get("GEMINI_API_KEY", "").strip():
+                return self._send_json({"error": "prim needs GEMINI_API_KEY. Set it in .env or in Worker secrets."}, 503)
             try:
                 answer = gemini_prim_answer(query)
                 if not answer:
-                    text = prim.answer(query)
-                    answer = {"text": text, "citations": [], "kind": "ai", "label": "prim",
-                              "note": "Answered by prim, a small neural model built from scratch."}
+                    return self._send_json({"error": "prim is unavailable right now."}, 502)
                 return self._send_json({"query": query, "answer": answer})
-            except Exception as exc:
-                return self._send_json({"error": f"prim failed: {exc}"}, 500)
+            except Exception:
+                return self._send_json({"error": "prim is unavailable right now."}, 502)
         if parsed.path == "/manifest.webmanifest" or parsed.path.endswith(".webmanifest"):
             candidate = Path(self.translate_path(parsed.path))
             if not candidate.is_file():

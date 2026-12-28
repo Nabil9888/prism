@@ -815,6 +815,7 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   const input = document.getElementById('chat-input');
   const messages = document.getElementById('chat-messages');
   const micButton = document.getElementById('chat-mic');
+  const closeButton = document.getElementById('chat-close');
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const canSpeak = 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
   if (!panel || !toggle || !form || !input || !messages) return;
@@ -858,10 +859,30 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     stopSpeaking();
   }
 
+  function closePanel() {
+    panel.hidden = true;
+    closePanelActions();
+  }
+
   toggle.addEventListener('click', () => {
-    panel.hidden = !panel.hidden;
-    if (panel.hidden) closePanelActions();
+    if (panel.hidden) {
+      panel.hidden = false;
+      input.focus();
+    } else {
+      closePanel();
+    }
   });
+  if (closeButton) closeButton.addEventListener('click', closePanel);
+
+  function showTyping() {
+    const typing = document.createElement('div');
+    typing.className = 'chat-typing';
+    typing.setAttribute('aria-label', 'prim is thinking');
+    for (let i = 0; i < 3; i += 1) typing.appendChild(document.createElement('span'));
+    messages.appendChild(typing);
+    messages.scrollTop = messages.scrollHeight;
+    return typing;
+  }
 
   function addMessage(text, role) {
     const div = document.createElement('div');
@@ -937,18 +958,40 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     stopSpeaking();
     input.value = '';
     addMessage(query, 'user');
+    const typing = showTyping();
     try {
       let answer = null;
-      if (STATIC_HOST && typeof window.prismStaticAsk === 'function') {
-        answer = await window.prismStaticAsk(query);
+      if (STATIC_HOST) {
+        let docs = [];
+        if (typeof window.prismStaticSearch === 'function') {
+          const result = await window.prismStaticSearch(query, 8);
+          docs = (result && (result.results || result.docs)) || [];
+        }
+        const context = docs.slice(0, 6).map(doc => ({
+          title: String(doc.title || doc.url || ''),
+          url: String(doc.url || ''),
+          domain: String(doc.domain || ''),
+          text: ((doc.snippet || doc.description || '') + ' ' + (doc.text || '')).trim().slice(0, 700)
+        })).filter(item => /^https?:\/\//i.test(item.url));
+        const response = await fetch('https://prism-dict.arefin-nabil-988.workers.dev/api/prim', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({q: query, context})
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data || !data.answer) throw new Error((data && data.error) || 'prim is unavailable right now.');
+        answer = data.answer;
       } else {
         const response = await fetch('/api/ask?q=' + encodeURIComponent(query));
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data || !data.answer) throw new Error((data && data.error) || 'prim is unavailable right now.');
         answer = data.answer;
       }
-      addMessage((answer && (answer.text || answer)) || 'No answer available.', 'assistant');
-    } catch {
-      addMessage('prim is unavailable right now.', 'assistant');
+      typing.remove();
+      addMessage((answer && answer.text) || 'No answer available.', 'assistant');
+    } catch (error) {
+      typing.remove();
+      addMessage((error && error.message) || 'prim is unavailable right now.', 'assistant');
     }
   });
 })();

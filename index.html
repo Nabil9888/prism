@@ -25,7 +25,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=2"></script>
-  <link rel="stylesheet" href="styles.css?v=63" />
+  <link rel="stylesheet" href="styles.css?v=65" />
 </head>
 <body>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
@@ -39,7 +39,6 @@
     <div class="search-wrap">
       <form id="search-form" class="search-box" role="search">
         <input id="query-input" type="search" placeholder="Search…" autocomplete="off" role="combobox" aria-label="Search" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="autocomplete-list" aria-expanded="false" />
-        <span class="keycap-hint" aria-hidden="true">/</span>
         <button type="button" id="voice-button" class="mic-button" aria-label="Voice search" aria-pressed="false" title="Voice search (uses browser speech engine)">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3"/></svg>
         </button>
@@ -83,18 +82,32 @@
       <p class="results-footer" id="results-footer">Answers are copied or condensed from sources. Check the links.</p>
     </section>
   </main>
-  <section class="chat-panel" id="chat-panel" hidden>
-    <h2>prim chat</h2>
-    <div id="chat-messages" class="chat-messages"></div>
+  <section class="chat-panel" id="chat-panel" hidden aria-label="prim chat">
+    <div class="chat-head">
+      <span class="chat-avatar" aria-hidden="true">p</span>
+      <div class="chat-title-group">
+        <h2 class="chat-title">prim</h2>
+        <span class="chat-subtitle">Search assistant</span>
+      </div>
+      <button type="button" class="chat-close" id="chat-close" aria-label="Close chat" title="Close chat">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
     <form id="chat-form" class="chat-form">
-      <input id="chat-input" type="text" placeholder="Ask prim…" aria-label="Ask prim" />
+      <input id="chat-input" type="text" placeholder="Ask prim…" aria-label="Ask prim" autocomplete="off" />
       <button type="button" id="chat-mic" class="chat-mic" aria-label="Ask by voice" aria-pressed="false" title="Ask by voice">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3"/></svg>
       </button>
-      <button type="submit">Send</button>
+      <button type="submit" class="chat-send" aria-label="Send" title="Send">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
     </form>
   </section>
-  <button type="button" class="chat-toggle" id="chat-toggle">Chat with prim</button>
+  <button type="button" class="chat-toggle" id="chat-toggle">
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/></svg>
+    <span>Chat with prim</span>
+  </button>
   <div class="shortcuts-modal" id="shortcuts-modal" hidden>
     <div class="shortcuts-card" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
       <h2 id="shortcuts-title">Keyboard shortcuts</h2>
@@ -112,7 +125,6 @@
   </div>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=29"></script>
-  <script src="prim-static.js?v=2"></script>
-  <script src="app.js?v=58"></script>
+  <script src="app.js?v=60"></script>
 </body>
 </html>

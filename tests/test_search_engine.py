@@ -703,7 +703,10 @@ class GeminiPrimTests(unittest.TestCase):
         self.assertEqual(answer["label"], "prim")
         self.assertEqual(len(answer["citations"]), 1)
         self.assertEqual(answer["citations"][0]["url"], "https://example.org/p")
-        self.assertIn("Google Gemini", answer["note"])
+        self.assertIn("prim", answer["note"])
+        self.assertNotIn("Gemini", answer["note"])
+        self.assertIn("as prim", prompt)
+        self.assertIn("Never mention Gemini", prompt)
 
     def test_gemini_prim_answer_returns_none_for_bad_or_missing_reply(self):
         with patch.object(server.prism_engine, "search", return_value={"results": []}), \

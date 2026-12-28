@@ -160,7 +160,9 @@ function buildPrimPrompt(question, context) {
     `[${index + 1}] ${item.title}\nURL: ${item.url}\n${item.text}`
   ).join('\n\n');
   return (
-    'You are prim, the assistant inside Prism Search. Answer the question in clear, simple English. ' +
+    'You are prim, the assistant inside Prism Search. Always answer as prim and in prim\'s name. ' +
+    'Never mention Gemini, Google, or that you are a language model. ' +
+    'Answer the question in clear, simple English. ' +
     'Use the search results below when they help. Do not invent facts or URLs. ' +
     'Return only JSON with this shape: {"answer":"...","citation_urls":["..."]}. ' +
     'citation_urls must contain only URLs from the search results that support the answer. ' +
@@ -190,7 +192,7 @@ function buildPrimAnswer(entry, context) {
     citations,
     kind: 'ai',
     label: 'prim',
-    note: 'Answered by Google Gemini using Prism Index results. Check the cited pages.',
+    note: 'Answered by prim. Check the cited pages.',
   };
 }
 
