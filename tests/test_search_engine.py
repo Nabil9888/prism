@@ -707,6 +707,8 @@ class GeminiPrimTests(unittest.TestCase):
         self.assertIn("prim", answer["note"])
         self.assertNotIn("Gemini", answer["note"])
         self.assertIn("as prim", prompt)
+        self.assertIn("neat, precise, and proper", prompt)
+        self.assertIn("small search engine", prompt)
         self.assertIn("Do not introduce yourself", prompt)
         self.assertIn("Never mention Gemini", prompt)
 
