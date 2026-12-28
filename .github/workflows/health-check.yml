@@ -1,0 +1,72 @@
+name: Health check
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run health check
+        env:
+          BASE_URL: ${{ vars.BASE_URL || 'https://nabil9888.github.io/prism/' }}
+          WORKER_URL: ${{ vars.WORKER_URL || '' }}
+        run: python3 scripts/health_check.py --json > health-report.json
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-report
+          path: health-report.json
+
+      - name: Alert Discord
+        if: failure() && secrets.DISCORD_WEBHOOK_URL != ''
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          curl -sS -H 'Content-Type: application/json' -d "{\"content\":\"Prism health check failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" "$DISCORD_WEBHOOK_URL"
+
+      - name: Alert Telegram
+        if: failure() && secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" -d "chat_id=${TELEGRAM_CHAT_ID}" -d "text=Prism health check failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Alert ntfy
+        if: failure() && secrets.NTFY_TOPIC_URL != ''
+        env:
+          NTFY_TOPIC_URL: ${{ secrets.NTFY_TOPIC_URL }}
+        run: |
+          curl -sS -H 'Title: Prism health check failed' -d "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" "$NTFY_TOPIC_URL"
+
+      - name: Fallback issue
+        if: failure() && secrets.DISCORD_WEBHOOK_URL == '' && secrets.TELEGRAM_BOT_TOKEN == '' && secrets.NTFY_TOPIC_URL == ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = 'health-alert: Prism health check failed';
+            const body = 'Automated health check failed. Run: ' + context.payload.repository.html_url + '/actions/runs/' + context.runId;
+            const issues = await github.rest.issues.listForRepo({owner: context.repo.owner, repo: context.repo.repo, state: 'open', labels: 'health-alert'});
+            if (issues.data.length) {
+              await github.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: issues.data[0].number, body});
+            } else {
+              await github.rest.issues.create({owner: context.repo.owner, repo: context.repo.repo, title, body, labels: ['health-alert']});
+            }

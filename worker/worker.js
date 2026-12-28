@@ -183,6 +183,9 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers: CORS_HEADERS});
     if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
     const url = new URL(request.url);
+    if (url.pathname === '/health') {
+      return json({status: 'ok', timestamp: new Date().toISOString(), version: '1'}, 200, {'Cache-Control': 'no-store'});
+    }
     if (url.pathname === '/api/reddit') {
       const query = String(url.searchParams.get('q') || '').trim().slice(0, 300);
       const limitRaw = Number.parseInt(url.searchParams.get('limit') || '10', 10);
@@ -362,6 +365,18 @@ export default {
       return response;
     } catch {
       return json({error: 'AI dictionary unavailable.'}, 502);
+    }
+  },
+  async scheduled(event, env, ctx) {
+    try {
+      // placeholder for cron tasks
+    } catch (error) {
+      const webhook = (env.ALERT_WEBHOOK_URL || '').trim();
+      if (webhook) {
+        try {
+          await fetch(webhook, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: 'Prism worker cron failed: ' + String(error)})});
+        } catch {}
+      }
     }
   },
 };

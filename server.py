@@ -2344,6 +2344,56 @@ def merge_saved_items(local, remote):
             merged[item["id"]] = item
     return list(merged.values())
 
+def health_status() -> tuple[dict, int]:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    timestamp = now.isoformat()
+    # index
+    index_pages = 0
+    index_terms = 0
+    index_age_hours = None
+    index_path = ROOT / "prism-index.json"
+    try:
+        stat = index_path.stat()
+        index_age_hours = (now - datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.timezone.utc)).total_seconds() / 3600.0
+        data = json.loads(index_path.read_text(encoding="utf-8"))
+        index_pages = int(data.get("doc_count") or len(data.get("docs") or []))
+        index_terms = int(data.get("term_count") or len(data.get("postings") or {}))
+        if index_pages <= 0 or index_terms <= 0:
+            raise ValueError("empty index")
+    except Exception:
+        return {"status": "error", "timestamp": timestamp, "index_pages": index_pages,
+                "index_terms": index_terms, "index_age_hours": index_age_hours,
+                "trends_newest_date": None, "trends_age_hours": None}, 503
+    # trends
+    trends_newest_date = None
+    trends_age_hours = None
+    trend_files = list((ROOT / "trends").glob("*.json")) if (ROOT / "trends").exists() else []
+    # also root trending.json
+    candidates = [ROOT / "trending.json"] + trend_files
+    newest_mtime = None
+    for candidate in candidates:
+        if candidate.is_file():
+            try:
+                mtime = candidate.stat().st_mtime
+                if newest_mtime is None or mtime > newest_mtime:
+                    newest_mtime = mtime
+                payload = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(payload, dict) and payload.get("updated_at"):
+                    trends_newest_date = payload.get("updated_at")
+            except Exception:
+                pass
+    if newest_mtime is not None:
+        trends_age_hours = (now - datetime.datetime.fromtimestamp(newest_mtime, tz=datetime.timezone.utc)).total_seconds() / 3600.0
+    status = "ok"
+    if trends_age_hours is not None and trends_age_hours > 36:
+        status = "degraded"
+    if index_age_hours is not None and index_age_hours > 168:
+        status = "degraded"
+    return {"status": status, "timestamp": timestamp, "index_pages": index_pages,
+            "index_terms": index_terms, "index_age_hours": round(index_age_hours, 2) if index_age_hours is not None else None,
+            "trends_newest_date": trends_newest_date,
+            "trends_age_hours": round(trends_age_hours, 2) if trends_age_hours is not None else None}, 200
+
 def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     """Answer from Prism Index, plus weather and dictionary answers when asked. Math runs first."""
     limit = max(1, min(int(limit), 100))
@@ -2564,6 +2614,9 @@ class Handler(SimpleHTTPRequestHandler):
             auth = self.headers.get("Authorization", "")
             token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
             return self._send_json(sync_get_blob(token))
+        if parsed.path == "/health":
+            result, status_code = health_status()
+            return self._send_json(result, status_code)
         if parsed.path == "/api/metrics/summary":
             token = os.environ.get("ADMIN_TOKEN", "").strip()
             remote = self.client_address[0] if self.client_address else ""
