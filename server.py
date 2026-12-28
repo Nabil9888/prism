@@ -2345,7 +2345,7 @@ def merge_saved_items(local, remote):
     return list(merged.values())
 
 def health_status() -> tuple[dict, int]:
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.now(timezone.utc)
     timestamp = now.isoformat()
     # index
     index_pages = 0
@@ -2354,7 +2354,7 @@ def health_status() -> tuple[dict, int]:
     index_path = ROOT / "prism-index.json"
     try:
         stat = index_path.stat()
-        index_age_hours = (now - datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.timezone.utc)).total_seconds() / 3600.0
+        index_age_hours = (now - datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)).total_seconds() / 3600.0
         data = json.loads(index_path.read_text(encoding="utf-8"))
         index_pages = int(data.get("doc_count") or len(data.get("docs") or []))
         index_terms = int(data.get("term_count") or len(data.get("postings") or {}))
@@ -2383,7 +2383,7 @@ def health_status() -> tuple[dict, int]:
             except Exception:
                 pass
     if newest_mtime is not None:
-        trends_age_hours = (now - datetime.datetime.fromtimestamp(newest_mtime, tz=datetime.timezone.utc)).total_seconds() / 3600.0
+        trends_age_hours = (now - datetime.fromtimestamp(newest_mtime, tz=timezone.utc)).total_seconds() / 3600.0
     status = "ok"
     if trends_age_hours is not None and trends_age_hours > 36:
         status = "degraded"
@@ -2671,6 +2671,28 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     _CLICK_RATE: dict[str, float] = {}
+
+    def do_PUT(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/api/sync":
+            return self._send_json({"error": "API endpoint not found."}, 404)
+        auth = self.headers.get("Authorization", "")
+        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        length = max(0, min(length, 1024 * 1024))
+        raw = self.rfile.read(length) if length else b""
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+        except json.JSONDecodeError:
+            return self._send_json({"ok": False, "message": "Invalid JSON."}, 400)
+        if not isinstance(payload, dict):
+            return self._send_json({"ok": False, "message": "Invalid payload."}, 400)
+        result = sync_put_blob(token, payload.get("blob", ""), payload.get("updated_at", ""))
+        status = 200 if result.get("ok") else 401
+        return self._send_json(result, status)
 
     def do_DELETE(self):
         parsed = urllib.parse.urlsplit(self.path)

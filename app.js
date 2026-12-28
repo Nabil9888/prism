@@ -131,10 +131,10 @@ function renderSource(doc, query) {
   let favicon = '';
   if (STATIC_HOST) {
     if (/^https?:\/\//i.test(String(doc.favicon || ''))) {
-      favicon = `<img class="source-favicon" src="${escapeHTML(safeLink(doc.favicon))}" alt="" loading="lazy" onerror="this.style.display='none'" />`;
+      favicon = `<img class="source-favicon" src="${escapeHTML(safeLink(doc.favicon))}" alt="" loading="lazy" />`;
     }
   } else if (doc.domain) {
-    favicon = `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" onerror="this.style.display='none'" />`;
+    favicon = `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" />`;
   }
   const offlineButton = STATIC_HOST ? `<button type="button" class="save-offline-button" data-url="${escapeHTML(doc.url)}" data-title="${escapeHTML(doc.title || doc.url)}">Save for offline</button>` : '';
   const docId = doc.doc_id !== undefined ? doc.doc_id : '';
@@ -1553,4 +1553,14 @@ function applyDeepLinkHighlight() {
       if (typeof toast === 'function') toast('Signed out');
     });
   }
+})();
+
+// Hide broken favicons without inline handlers (CSP-safe).
+(function setupFaviconErrorHandling() {
+  document.addEventListener('error', event => {
+    const target = event.target;
+    if (target && target.classList && target.classList.contains('source-favicon')) {
+      target.style.display = 'none';
+    }
+  }, true);
 })();

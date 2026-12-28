@@ -804,3 +804,25 @@ body {
 body {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Bengali", "Noto Sans Devanagari", "Noto Sans Arabic", "Noto Sans Hebrew", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
+
+.saved-toggle {
+  position: fixed;
+  right: 1rem;
+  bottom: 8rem;
+  z-index: 40;
+}
+.saved-drawer {
+  position: fixed;
+  right: 1rem;
+  bottom: 11.5rem;
+  z-index: 42;
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: 50vh;
+  overflow: auto;
+  padding: 1rem;
+  border: 1px solid #d8d0c2;
+  border-radius: 0.75rem;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+}
+.saved-drawer[hidden] { display: none; }
