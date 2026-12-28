@@ -263,6 +263,11 @@ body.searching .motto { display: none; }
 .search-button:hover { background: var(--button-hover); }
 .search-button:active { transform: scale(.96); }
 
+.trending { margin: 12px auto 0; text-align: center; animation: fadeUp .3s ease both; }
+body.searching .trending { display: none; }
+.trending-label { display: inline-flex; align-items: center; gap: 6px; }
+.trending-label::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.trending:not([hidden]) + .recommendations { margin-top: 18px; }
 .recommendations { margin: -8px auto 0; text-align: center; animation: fadeUp .3s ease both; }
 body.searching .recommendations { display: none; }
 .recommendations-label {
@@ -496,6 +501,8 @@ body.searching .recommendations { display: none; }
   .search-box input { font-size: 16px; }
   .recommendation-toggle-item { display: block; }
   .recommendations:not(.expanded) .recommendation-extra { display: none; }
+  .trending { margin-top: 8px; }
+  .trending:not([hidden]) + .recommendations { margin-top: 14px; }
   .recommendation-chip,
   .recommendation-toggle { min-height: 44px; padding: 10px 16px; }
   .answer-citations a { min-height: 44px; padding: 10px 12px; }

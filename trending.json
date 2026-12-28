@@ -1,0 +1,36 @@
+{
+  "updated_at": "2026-12-28T13:08:26+00:00",
+  "date": "2026-12-28",
+  "topics": [
+    {
+      "query": "death",
+      "label": "death",
+      "source": "google"
+    },
+    {
+      "query": "King 2026 film",
+      "label": "King 2026 film",
+      "source": "wikipedia"
+    },
+    {
+      "query": "rwanda",
+      "label": "rwanda",
+      "source": "google"
+    },
+    {
+      "query": "netflix 2026 show cancellations",
+      "label": "netflix 2026 show cancellations",
+      "source": "google"
+    },
+    {
+      "query": "US tells Americans Cuba",
+      "label": "US tells Americans Cuba",
+      "source": "bluesky"
+    },
+    {
+      "query": "First Snow Day Movie",
+      "label": "First Snow Day Movie",
+      "source": "mastodon"
+    }
+  ]
+}

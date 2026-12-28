@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=2"></script>
-  <link rel="stylesheet" href="styles.css?v=49" />
+  <link rel="stylesheet" href="styles.css?v=50" />
 </head>
 <body>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
@@ -32,6 +32,11 @@
       </form>
       <ul id="autocomplete-list" class="autocomplete-list" role="listbox" hidden></ul>
     </div>
+
+    <section class="trending" id="trending" aria-label="Trending today" hidden>
+      <h2 class="recommendations-label trending-label">Trending today</h2>
+      <ul class="recommendation-list trending-list" id="trending-list"></ul>
+    </section>
 
     <section class="recommendations" id="recommendations" aria-label="Search recommendations">
       <h2 class="recommendations-label">Try a search</h2>
@@ -68,6 +73,6 @@
   </main>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=26"></script>
-  <script src="app.js?v=43"></script>
+  <script src="app.js?v=44"></script>
 </body>
 </html>

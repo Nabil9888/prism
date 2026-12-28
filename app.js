@@ -451,6 +451,100 @@ document.querySelectorAll('.recommendation-chip').forEach(chip => {
   });
 });
 
+const TRENDING_FALLBACK = [
+  {query: 'photosynthesis', label: 'photosynthesis'},
+  {query: 'machine learning', label: 'machine learning'},
+  {query: 'climate change', label: 'climate change'},
+  {query: 'quantum computing', label: 'quantum computing'},
+  {query: 'artificial intelligence', label: 'artificial intelligence'},
+  {query: 'space exploration', label: 'space exploration'},
+  {query: 'renewable energy', label: 'renewable energy'},
+  {query: 'web development', label: 'web development'},
+];
+
+const trendingSection = document.getElementById('trending');
+const trendingList = document.getElementById('trending-list');
+
+function renderTrending(topics) {
+  if (!trendingSection || !trendingList) return;
+  const seen = new Set();
+  const items = [];
+  (Array.isArray(topics) ? topics : []).forEach(topic => {
+    const query = String((topic && (topic.query || topic.label)) || '').trim();
+    const label = String((topic && (topic.label || topic.query)) || query).trim();
+    if (!query || seen.has(query.toLowerCase())) return;
+    seen.add(query.toLowerCase());
+    items.push({query, label});
+  });
+  if (!items.length) return;
+  trendingList.innerHTML = items.slice(0, 6).map(item =>
+    `<li><button type="button" class="recommendation-chip trending-chip" data-query="${escapeHTML(item.query)}">${escapeHTML(item.label)}</button></li>`
+  ).join('');
+  trendingSection.hidden = false;
+}
+
+trendingList?.addEventListener('click', event => {
+  const chip = event.target.closest('.trending-chip');
+  if (!chip) return;
+  const query = chip.dataset.query || chip.textContent.trim();
+  input.value = query;
+  hideAutocomplete();
+  runSearch(query);
+});
+
+function trendingDay() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function buildFallbackTrending(day) {
+  const stamp = Date.parse(day + 'T00:00:00Z');
+  const offset = Number.isNaN(stamp) ? 0 : Math.floor(stamp / 86400000);
+  const items = [];
+  const seen = new Set();
+  const add = (query, label) => {
+    const clean = String(query || '').trim();
+    if (!clean || seen.has(clean.toLowerCase())) return;
+    seen.add(clean.toLowerCase());
+    items.push({query: clean, label: String(label || clean).trim()});
+  };
+  try {
+    const response = await fetch('prism-index.json?v=4', {headers: {'Accept': 'application/json'}});
+    if (response.ok) {
+      const index = await response.json();
+      const docs = (Array.isArray(index.docs) ? index.docs : []).slice()
+        .sort((a, b) => (Number(b.authority) || 0) - (Number(a.authority) || 0));
+      const titles = docs.map(doc => String((doc && doc.title) || '').trim()).filter(title => title && title.length <= 40);
+      for (let i = 0; i < titles.length && items.length < 6; i += 1) {
+        const title = titles[(i + offset) % titles.length];
+        add(title, title);
+      }
+    }
+  } catch {}
+  for (let i = 0; i < TRENDING_FALLBACK.length && items.length < 6; i += 1) {
+    const item = TRENDING_FALLBACK[(i + offset) % TRENDING_FALLBACK.length];
+    add(item.query, item.label);
+  }
+  return items;
+}
+
+async function loadTrending() {
+  if (!trendingSection || !trendingList) return;
+  const day = trendingDay();
+  try {
+    const response = await fetch('trending.json?v=' + day, {headers: {'Accept': 'application/json'}});
+    if (!response.ok) throw new Error('Trending request failed.');
+    const data = await response.json();
+    const topics = (data && Array.isArray(data.topics)) ? data.topics : [];
+    if (!topics.length) throw new Error('No trending topics.');
+    trendingSection.dataset.date = String(data.date || day);
+    renderTrending(topics);
+    return;
+  } catch {}
+  renderTrending(await buildFallbackTrending(day));
+}
+
+loadTrending();
+
 const recommendations = document.getElementById('recommendations');
 const recommendationsToggle = document.getElementById('recommendations-toggle');
 if (recommendations && recommendationsToggle) {
