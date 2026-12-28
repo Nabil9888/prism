@@ -12,13 +12,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
+
+import prism_engine
+import stemmer
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = ROOT / "trending.json"
@@ -34,6 +39,10 @@ MASTODON_URL = "https://mastodon.social/api/v1/trends/tags?limit=10"
 WIKIPEDIA_URL = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/{day}"
 
 SOURCES = ("x", "google", "bluesky", "mastodon", "wikipedia")
+
+MIN_TOPIC_SCORE = 5.0
+MIN_TOPIC_COVERAGE = 0.65
+MAX_TOPICS_PER_SOURCE = 2
 
 STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "for", "from",
@@ -266,7 +275,7 @@ def load_index(path: str | Path | None) -> dict | None:
         if isinstance(doc, dict):
             for word in INDEX_WORD_RE.findall(str(doc.get("title") or "").lower()):
                 vocabulary.add(word)
-    return {"vocabulary": vocabulary, "docs": data["docs"]}
+    return {"vocabulary": vocabulary, "docs": data["docs"], "engine_index": data}
 
 
 def _word_in_vocabulary(word: str, vocabulary: set[str]) -> bool:
@@ -293,6 +302,109 @@ def index_matches(query: str, index: dict | None) -> bool:
     if not words:
         return False
     return all(_word_in_vocabulary(word, vocabulary) for word in words)
+
+
+_STEM_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+@lru_cache(maxsize=200000)
+def _stem_word(word: str) -> str:
+    return stemmer.stem(word)
+
+
+def _stem_set(text: str) -> set[str]:
+    return {_stem_word(word) for word in _STEM_WORD_RE.findall((text or "").lower())}
+
+
+def _prepare_scoring(index: dict | None) -> dict | None:
+    """Build stem sets for the index once so topic scoring stays fast."""
+    if not index:
+        return None
+    if "_score_prep" in index:
+        return index["_score_prep"]
+    data = index.get("engine_index")
+    postings = data.get("postings") if isinstance(data, dict) else None
+    docs = data.get("docs") if isinstance(data, dict) else None
+    if not isinstance(postings, dict) or not postings or not isinstance(docs, list) or not docs:
+        index["_score_prep"] = None
+        return None
+    doc_sets: dict[str, tuple[set[str], set[str], set[str]]] = {}
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        url = str(doc.get("url") or "")
+        doc_sets[url] = (
+            _stem_set(str(doc.get("title") or "")),
+            _stem_set(str(doc.get("headings") or "") + " " + str(doc.get("description") or "")),
+            _stem_set(str(doc.get("text") or "")[:5000]),
+        )
+    prep = {
+        "data": data,
+        "doc_sets": doc_sets,
+        "total_docs": max(len(docs), 1),
+        "postings": postings,
+        "weights": {},
+    }
+    index["_score_prep"] = prep
+    return prep
+
+
+def _term_weight(prep: dict, term: str) -> float:
+    weights = prep["weights"]
+    if term not in weights:
+        df = len(prep["postings"].get(term) or [])
+        weights[term] = math.log((prep["total_docs"] + 1) / (df + 1)) + 0.1
+    return weights[term]
+
+
+def _score_match(terms: dict[str, float], total_weight: float,
+                 title: set[str], desc: set[str], body: set[str], rank: int = 0) -> tuple[float, float]:
+    """Score how well one page matches a query. Returns (score, weighted coverage)."""
+    if not terms or total_weight <= 0:
+        return 0.0, 0.0
+    term_set = set(terms)
+    matched = term_set & (title | desc | body)
+    coverage = sum(terms[t] for t in matched) / total_weight
+    title_cov = sum(terms[t] for t in (term_set & title)) / total_weight
+    desc_cov = sum(terms[t] for t in (term_set & desc)) / total_weight
+    body_cov = sum(terms[t] for t in (term_set & body)) / total_weight
+    score = 4.0 * title_cov + 3.0 * desc_cov + 0.5 * body_cov + 1.0 * coverage + 0.3 / (rank + 1)
+    if coverage < 0.5:
+        score *= 0.2
+    return round(score, 3), coverage
+
+
+def score_topic(query: str, index: dict | None) -> tuple[float, str]:
+    """Return (quality score, best result URL) for a topic, or (0, '') if it is weak."""
+    if not index or not index_matches(query, index):
+        return 0.0, ""
+    prep = _prepare_scoring(index)
+    if prep is None:
+        return 1.0, ""
+    terms = set(prism_engine.tokenize(query))
+    if not terms:
+        return 0.0, ""
+    weights = {term: _term_weight(prep, term) for term in terms}
+    total_weight = sum(weights.values())
+    if total_weight <= 0:
+        return 0.0, ""
+    results = prism_engine.search_index(query, 5, index=prep["data"])
+    best_score, best_url = 0.0, ""
+    for rank, doc in enumerate(results[:5]):
+        url = str(doc.get("url") or "")
+        parts = prep["doc_sets"].get(url)
+        if parts is None:
+            parts = (
+                _stem_set(str(doc.get("title") or "")),
+                _stem_set(str(doc.get("headings") or "") + " " + str(doc.get("description") or "")),
+                _stem_set(str(doc.get("text") or "")[:5000]),
+            )
+        score, coverage = _score_match(weights, total_weight, parts[0], parts[1], parts[2], rank)
+        if coverage >= MIN_TOPIC_COVERAGE and score > best_score:
+            best_score, best_url = score, url
+    if best_score < MIN_TOPIC_SCORE:
+        return 0.0, ""
+    return best_score, best_url
 
 
 def index_topics(index: dict | None, limit: int = 6, skip: set[str] | None = None) -> list[dict]:
@@ -331,41 +443,87 @@ def fill_fallback(topics: list[dict], index: dict | None, limit: int, minimum: i
     return topics[:limit]
 
 
+def _public(topic: dict) -> dict:
+    return {key: topic[key] for key in ("query", "label", "source")}
+
+
 def select_topics(groups: dict, mode: str = "hybrid", index: dict | None = None, limit: int = 6) -> list[dict]:
-    """Clean, de-duplicate, and pick the final topics for one mode."""
+    """Clean, de-duplicate, score, and pick the final topics for one mode."""
     candidates: list[dict] = []
     seen: set[str] = set()
+    source_ranks: dict[str, int] = {}
     for raw, source in interleave(groups):
         query = clean_query(raw)
         key = query.lower()
         if not query or key in seen:
             continue
         seen.add(key)
-        candidates.append({"query": query, "label": query, "source": source})
+        rank = source_ranks.get(source, 0)
+        source_ranks[source] = rank + 1
+        candidates.append({"query": query, "label": query, "source": source, "rank": rank})
 
     if mode == "global":
-        chosen = candidates[:limit]
-        return fill_fallback(chosen, index, limit)
+        return fill_fallback([_public(candidate) for candidate in candidates[:limit]], index, limit)
 
+    prep = _prepare_scoring(index) if index else None
+    if prep is not None and mode in ("index-matched", "hybrid"):
+        scored: list[tuple[float, dict, str]] = []
+        for candidate in candidates:
+            relevance, result_url = score_topic(candidate["query"], index)
+            if relevance <= 0:
+                continue
+            # Slight boost for higher trend positions within a source.
+            rank_bonus = 0.6 / (1 + 0.5 * candidate["rank"])
+            scored.append((relevance + rank_bonus, candidate, result_url))
+        scored.sort(key=lambda item: (-item[0], item[1]["rank"]))
+        chosen: list[dict] = []
+        chosen_keys: set[str] = set()
+        chosen_urls: set[str] = set()
+        per_source: dict[str, int] = {}
+
+        def add(candidate: dict, result_url: str) -> bool:
+            key = candidate["query"].lower()
+            if key in chosen_keys or (result_url and result_url in chosen_urls):
+                return False
+            chosen.append(candidate)
+            chosen_keys.add(key)
+            if result_url:
+                chosen_urls.add(result_url)
+            per_source[candidate["source"]] = per_source.get(candidate["source"], 0) + 1
+            return True
+
+        # First pass mixes sources; second pass fills any open slots.
+        for _combined, candidate, result_url in scored:
+            if len(chosen) >= limit:
+                break
+            if per_source.get(candidate["source"], 0) >= MAX_TOPICS_PER_SOURCE:
+                continue
+            add(candidate, result_url)
+        for _combined, candidate, result_url in scored:
+            if len(chosen) >= limit:
+                break
+            add(candidate, result_url)
+        return fill_fallback([_public(candidate) for candidate in chosen], index, limit)
+
+    # Legacy path when the index has no postings to score against.
     matched = [candidate for candidate in candidates if index_matches(candidate["query"], index)]
     if mode == "index-matched":
-        chosen = matched[:limit]
-        return fill_fallback(chosen, index, limit)
+        return fill_fallback([_public(candidate) for candidate in matched[:limit]], index, limit)
 
     # Hybrid: mix index-matched trends with the top global trends.
     chosen = []
-    chosen_keys: set[str] = set()
+    chosen_keys = set()
     for candidate in matched[: max(2, limit // 2)]:
         key = candidate["query"].lower()
         if key not in chosen_keys:
             chosen_keys.add(key)
-            chosen.append(candidate)
+            chosen.append(_public(candidate))
     for candidate in candidates:
         key = candidate["query"].lower()
         if key in chosen_keys:
             continue
         chosen_keys.add(key)
-        chosen.append(candidate)
+        chosen.append(_public(candidate))
         if len(chosen) >= limit:
             break
     return fill_fallback(chosen, index, limit)

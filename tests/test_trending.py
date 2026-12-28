@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,6 +43,39 @@ class TrendingTests(unittest.TestCase):
         self.assertFalse(update_trending.index_matches("Solar eclipse", index))
         self.assertFalse(update_trending.index_matches("Havana", index))
         self.assertFalse(update_trending.index_matches("Solar storm", None))
+
+    def test_score_match_requires_strong_title_or_description_match(self):
+        weights = {"harri": 2.0, "potter": 2.0}
+        score, coverage = update_trending._score_match(
+            weights, 4.0, {"harri", "potter"}, set(), set(), 0,
+        )
+        self.assertGreaterEqual(score, update_trending.MIN_TOPIC_SCORE)
+        self.assertEqual(coverage, 1.0)
+
+        weak = {"king": 3.0, "2026": 1.0, "film": 1.0}
+        weak_score, weak_coverage = update_trending._score_match(
+            weak, 5.0, set(), {"2026", "film"}, {"2026", "film"}, 0,
+        )
+        self.assertLess(weak_score, update_trending.MIN_TOPIC_SCORE)
+        self.assertLess(weak_coverage, 1.0)
+
+    def test_scored_selection_drops_weak_topics_and_same_result_duplicates(self):
+        groups = {"x": ["Alpha topic", "Weak topic"], "wikipedia": ["Beta topic", "Alpha copy"]}
+        index = {"vocabulary": {"alpha", "topic", "weak", "beta", "copy"}, "docs": []}
+        scores = {
+            "Alpha topic": (6.0, "https://example.org/alpha"),
+            "Weak topic": (0.0, ""),
+            "Beta topic": (5.5, "https://example.org/beta"),
+            "Alpha copy": (7.0, "https://example.org/alpha"),
+        }
+        with unittest.mock.patch.object(update_trending, "_prepare_scoring", return_value={}), \
+             unittest.mock.patch.object(update_trending, "score_topic",
+                                       side_effect=lambda query, _index: scores[query]):
+            topics = update_trending.select_topics(groups, mode="index-matched", index=index, limit=2)
+        queries = [topic["query"] for topic in topics]
+        self.assertIn("Beta topic", queries)
+        self.assertEqual(sum(query in queries for query in ("Alpha topic", "Alpha copy")), 1)
+        self.assertNotIn("Weak topic", queries)
 
     def test_select_topics_deduplicates_and_keeps_six(self):
         groups = {
