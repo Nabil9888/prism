@@ -160,7 +160,8 @@ function buildPrimPrompt(question, context) {
     `[${index + 1}] ${item.title}\nURL: ${item.url}\n${item.text}`
   ).join('\n\n');
   return (
-    'You are prim, the assistant inside Prism Search. Always answer as prim and in prim\'s name. ' +
+    'You are prim, the assistant inside Prism Search. Answer as prim. ' +
+    'Do not introduce yourself and do not start the answer with "I am prim" or "As prim". ' +
     'Never mention Gemini, Google, or that you are a language model. ' +
     'Answer the question in clear, simple English. ' +
     'Use the search results below when they help. Do not invent facts or URLs. ' +
@@ -176,9 +177,19 @@ function primifyText(text) {
   return String(text || '').replace(/\b(?:google\s+gemini|gemini)\b/gi, 'prim');
 }
 
+function stripPrimIntro(text) {
+  let value = String(text || '').trim();
+  const re = /^(?:i\s*(?:'m|am)\s+prim\b(?:\s+here)?\s*[.,:;!\-–—]*\s*|(?:this\s+is\s+prim|as\s+prim|prim\s+here)\b\s*[.,:;!\-–—]+\s*)/i;
+  while (true) {
+    const cleaned = value.replace(re, '').trim();
+    if (cleaned === value) return value;
+    value = cleaned;
+  }
+}
+
 function buildPrimAnswer(entry, context) {
   if (!entry || typeof entry !== 'object' || typeof entry.answer !== 'string') return null;
-  const text = primifyText(entry.answer.trim()).slice(0, 4000);
+  const text = stripPrimIntro(primifyText(entry.answer.trim())).slice(0, 4000);
   if (!text) return null;
   const byUrl = new Map(context.map(item => [item.url, item]));
   const citations = [];

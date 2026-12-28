@@ -690,7 +690,7 @@ class GeminiPrimTests(unittest.TestCase):
     def test_gemini_prim_answer_uses_search_context_and_keeps_only_known_citations(self):
         doc = {"title": "Photosynthesis", "url": "https://example.org/p",
                "domain": "example.org", "snippet": "Plants use sunlight to make food."}
-        entry = {"answer": "Google Gemini says plants use sunlight to make food.",
+        entry = {"answer": "I am Prim. Google Gemini says plants use sunlight to make food.",
                  "citation_urls": ["https://example.org/p", "https://evil.example/x"]}
         with patch.object(server.prism_engine, "search", return_value={"results": [doc]}), \
              patch.object(server, "_gemini_json", return_value=entry) as gemini:
@@ -707,6 +707,7 @@ class GeminiPrimTests(unittest.TestCase):
         self.assertIn("prim", answer["note"])
         self.assertNotIn("Gemini", answer["note"])
         self.assertIn("as prim", prompt)
+        self.assertIn("Do not introduce yourself", prompt)
         self.assertIn("Never mention Gemini", prompt)
 
     def test_gemini_prim_answer_returns_none_for_bad_or_missing_reply(self):
@@ -917,7 +918,7 @@ process.stdout.write(JSON.stringify({
     def test_cloudflare_worker_prim_endpoint_uses_gemini_and_rate_limits(self):
         script = r"""
 import worker from './worker/worker.js';
-const entry = {answer: 'Gemini says plants use sunlight to make food.',
+const entry = {answer: 'I am Prim. Gemini says plants use sunlight to make food.',
   citation_urls: ['https://example.org/p', 'https://evil.example/x']};
 const calls = [];
 globalThis.fetch = async (url, options) => {

@@ -702,11 +702,26 @@ def searxng_image_search(query: str, limit: int = 12) -> list[dict]:
 
 
 PRIMIFY_RE = re.compile(r"\b(?:google\s+gemini|gemini)\b", re.IGNORECASE)
+PRIM_INTRO_RE = re.compile(
+    r"^\s*(?:i\s*(?:'m|am)\s+prim\b(?:\s+here)?\s*[.,:;!\-–—]*\s*"
+    r"|(?:this\s+is\s+prim|as\s+prim|prim\s+here)\b\s*[.,:;!\-–—]+\s*)",
+    re.IGNORECASE,
+)
 
 
 def primify_text(text: str) -> str:
     """Replace Gemini mentions with prim so answers stay in prim's name."""
     return PRIMIFY_RE.sub("prim", str(text or ""))
+
+
+def strip_prim_intro(text: str) -> str:
+    """Remove a leading self-introduction so answers start with the content."""
+    value = str(text or "").strip()
+    while True:
+        cleaned = PRIM_INTRO_RE.sub("", value, count=1).strip()
+        if cleaned == value:
+            return value
+        value = cleaned
 
 
 def _prim_context(query: str) -> tuple[list[dict], dict]:
@@ -744,7 +759,8 @@ def gemini_prim_answer(question: str) -> dict | None:
         for index, item in enumerate(context, 1)
     )
     prompt = (
-        "You are prim, the assistant inside Prism Search. Always answer as prim and in prim's name. "
+        "You are prim, the assistant inside Prism Search. Answer as prim. "
+        "Do not introduce yourself and do not start the answer with 'I am prim' or 'As prim'. "
         "Never mention Gemini, Google, or that you are a language model. "
         "Answer the question in clear, simple English. "
         "Use the search results below when they help. Do not invent facts or URLs. "
@@ -757,7 +773,7 @@ def gemini_prim_answer(question: str) -> dict | None:
     entry = _gemini_json(prompt)
     if not isinstance(entry, dict):
         return None
-    text = primify_text(str(entry.get("answer") or "").strip())[:4000]
+    text = strip_prim_intro(primify_text(str(entry.get("answer") or "").strip()))[:4000]
     if not text:
         return None
     by_url = {item["url"]: item for item in context}
