@@ -49,7 +49,7 @@ async function askGemini(prompt, env, image = null) {
         thinkingConfig: {thinkingBudget: 0},
       },
     }),
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(25000),
   });
   if (!response.ok) return null;
   const payload = await response.json();
@@ -99,6 +99,24 @@ function buildImageAnswer(entry) {
   };
 }
 
+function resolveHttpUrl(value, base) {
+  try {
+    const url = new URL(String(value || '').trim(), base);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function thumbPriority(value) {
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    return /(^|\.)((?:ts\d+\.)?mm\.bing\.net|bing\.(?:net|com)|pinimg\.com|staticflickr\.com|wikimedia\.org)$/.test(host) ? 0 : 1;
+  } catch {
+    return 1;
+  }
+}
+
 async function searxngImageSearch(query, env, limit = 12) {
   const base = String(env.SEARXNG_URL || '').trim().replace(/\/+$/, '');
   const cleanQuery = String(query || '').trim().slice(0, 120);
@@ -109,29 +127,28 @@ async function searxngImageSearch(query, env, limit = 12) {
     }).toString();
     const response = await fetch(url, {
       headers: {'Accept': 'application/json', 'User-Agent': 'PrismSearch/2.0'},
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) return [];
     const payload = await response.json();
     const results = Array.isArray(payload && payload.results) ? payload.results : [];
     const images = [];
     for (const item of results) {
-      if (!item || typeof item !== 'object' || images.length >= limit) continue;
-      const page = String(item.url || '').trim();
-      const image = String(item.img_src || item.thumbnail_src || '').trim();
-      let thumb = String(item.thumbnail_src || image).trim();
-      if (!/^https?:\/\//i.test(page) || !/^https?:\/\//i.test(image)) continue;
-      if (!/^https?:\/\//i.test(thumb)) thumb = image;
+      if (!item || typeof item !== 'object' || images.length >= 80) continue;
+      const origin = resolveHttpUrl(item.url || '', base);
+      const image = resolveHttpUrl(item.img_src || item.thumbnail_src || '', base);
+      if (!origin || !image) continue;
+      const thumb = resolveHttpUrl(item.thumbnail_src || '', base) || image;
       images.push({
         title: String(item.title || '').trim().slice(0, 200),
-        url: page.slice(0, 500),
+        url: origin.slice(0, 500),
         image: image.slice(0, 500),
         thumbnail: thumb.slice(0, 500),
         source: String(item.source || '').trim().slice(0, 120),
         resolution: String(item.resolution || '').trim().slice(0, 40),
       });
     }
-    return images;
+    return images.sort((a, b) => thumbPriority(a.thumbnail) - thumbPriority(b.thumbnail)).slice(0, limit);
   } catch {
     return [];
   }
