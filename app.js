@@ -951,6 +951,14 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     }
   }
 
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', {cancelable: true, bubbles: true}));
+    }
+  });
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const query = input.value.trim();
