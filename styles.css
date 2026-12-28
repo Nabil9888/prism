@@ -34,8 +34,12 @@ html { scroll-behavior: smooth; }
   --button-muted-text: #0F172A;
   --toast-bg: #0F172A;
   --toast-text: #F8FAFC;
-  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --font-sans: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+  --font-display: "Space Grotesk", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-ui: var(--font-sans);
+  --sans: var(--font-sans);
+  --mono: var(--font-mono);
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -132,6 +136,20 @@ body {
 }
 button, input { font: inherit; }
 button { color: inherit; }
+
+/* Search + result typography */
+body,
+.search-box input,
+.source-title,
+.source-desc {
+  font-family: var(--font-ui);
+}
+
+.source-meta,
+.shortcuts-card kbd {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+}
 ::selection { background: var(--mark); color: var(--ink); }
 
 .theme-toggle {
@@ -702,7 +720,7 @@ body {
 
 /* System font stacks for scripts */
 body {
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Bengali", "Noto Sans Devanagari", "Noto Sans Arabic", "Noto Sans Hebrew", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Bengali", "Noto Sans Devanagari", "Noto Sans Arabic", "Noto Sans Hebrew", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 /* Image search dropzone */
@@ -1167,4 +1185,31 @@ body {
     height: 38px;
     min-height: 38px;
   }
+}
+
+/* Final font overrides for search UI */
+.search-box input,
+.source-title,
+.source-desc {
+  font-family: var(--font-ui);
+}
+
+.source-meta,
+.shortcuts-card kbd {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+}
+
+/* Font roles */
+body {
+  font-family: var(--font-sans);
+}
+
+h1, h2, .brand, .brand-title {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+code, pre, .token-badge {
+  font-family: var(--font-mono);
 }
