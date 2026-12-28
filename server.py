@@ -1636,6 +1636,7 @@ UNIT_FACTORS = {
     "ft": 0.3048, "foot": 0.3048, "feet": 0.3048,
     "yd": 0.9144, "yard": 0.9144, "yards": 0.9144,
     "mi": 1609.344, "mile": 1609.344, "miles": 1609.344,
+    "nm": 1852.0, "nautical mile": 1852.0, "nautical miles": 1852.0,
     # weight in grams
     "mg": 0.001, "milligram": 0.001, "milligrams": 0.001,
     "g": 1.0, "gram": 1.0, "grams": 1.0,
@@ -1643,6 +1644,7 @@ UNIT_FACTORS = {
     "oz": 28.349523125, "ounce": 28.349523125, "ounces": 28.349523125,
     "lb": 453.59237, "pound": 453.59237, "pounds": 453.59237,
     "ton": 1000000.0, "tons": 1000000.0, "tonne": 1000000.0, "tonnes": 1000000.0,
+    "st": 6350.29318, "stone": 6350.29318, "stones": 6350.29318,
     # volume in liters
     "ml": 0.001, "milliliter": 0.001, "milliliters": 0.001, "millilitre": 0.001, "millilitres": 0.001,
     "l": 1.0, "liter": 1.0, "liters": 1.0, "litre": 1.0, "litres": 1.0,
@@ -1651,18 +1653,65 @@ UNIT_FACTORS = {
     "pt": 0.473176473, "pint": 0.473176473, "pints": 0.473176473,
     "cup": 0.2365882365, "cups": 0.2365882365,
     "floz": 0.0295735295625, "fl oz": 0.0295735295625,
+    "tbsp": 0.01478676478125, "tablespoon": 0.01478676478125, "tablespoons": 0.01478676478125,
+    "tsp": 0.00492892159375, "teaspoon": 0.00492892159375, "teaspoons": 0.00492892159375,
+    # area in square meters
+    "m2": 1.0, "sqm": 1.0, "square meter": 1.0, "square meters": 1.0, "square metre": 1.0, "square metres": 1.0,
+    "km2": 1e6, "sqkm": 1e6, "square km": 1e6, "square kilometer": 1e6, "square kilometers": 1e6,
+    "ft2": 0.09290304, "sqft": 0.09290304, "square foot": 0.09290304, "square feet": 0.09290304,
+    "in2": 0.00064516, "sqin": 0.00064516, "square inch": 0.00064516, "square inches": 0.00064516,
+    "acre": 4046.8564224, "acres": 4046.8564224,
+    "hectare": 10000.0, "hectares": 10000.0, "ha": 10000.0,
+    # speed in meters per second
+    "m/s": 1.0, "mps": 1.0, "meter per second": 1.0, "meters per second": 1.0,
+    "km/h": 1000.0 / 3600.0, "kmh": 1000.0 / 3600.0, "kph": 1000.0 / 3600.0,
+    "mph": 0.44704, "mile per hour": 0.44704, "miles per hour": 0.44704,
+    "knot": 0.514444, "knots": 0.514444,
+    "ft/s": 0.3048, "fps": 0.3048,
     # data in bytes
     "b": 1.0, "byte": 1.0, "bytes": 1.0,
-    "kb": 1024.0, "kilobyte": 1024.0, "kilobytes": 1024.0,
-    "mb": 1024.0 ** 2, "megabyte": 1024.0 ** 2, "megabytes": 1024.0 ** 2,
-    "gb": 1024.0 ** 3, "gigabyte": 1024.0 ** 3, "gigabytes": 1024.0 ** 3,
-    "tb": 1024.0 ** 4, "terabyte": 1024.0 ** 4, "terabytes": 1024.0 ** 4,
+    "kb": 1000.0, "kilobyte": 1000.0, "kilobytes": 1000.0,
+    "mb": 1000.0 ** 2, "megabyte": 1000.0 ** 2, "megabytes": 1000.0 ** 2,
+    "gb": 1000.0 ** 3, "gigabyte": 1000.0 ** 3, "gigabytes": 1000.0 ** 3,
+    "tb": 1000.0 ** 4, "terabyte": 1000.0 ** 4, "terabytes": 1000.0 ** 4,
+    "kib": 1024.0, "kibibyte": 1024.0, "kibibytes": 1024.0,
+    "mib": 1024.0 ** 2, "mebibyte": 1024.0 ** 2, "mebibytes": 1024.0 ** 2,
+    "gib": 1024.0 ** 3, "gibibyte": 1024.0 ** 3, "gibibytes": 1024.0 ** 3,
+    "tib": 1024.0 ** 4, "tebibyte": 1024.0 ** 4, "tebibytes": 1024.0 ** 4,
+    # energy in joules
+    "j": 1.0, "joule": 1.0, "joules": 1.0,
+    "kj": 1000.0, "kilojoule": 1000.0, "kilojoules": 1000.0,
+    "cal": 4.184, "calorie": 4.184, "calories": 4.184,
+    "kcal": 4184.0, "kilocalorie": 4184.0, "kilocalories": 4184.0,
+    "wh": 3600.0, "watt hour": 3600.0, "watt hours": 3600.0,
+    "kwh": 3.6e6, "kilowatt hour": 3.6e6, "kilowatt hours": 3.6e6,
+    "btu": 1055.05585262,
+    # pressure in pascals
+    "pa": 1.0, "pascal": 1.0, "pascals": 1.0,
+    "kpa": 1000.0, "kilopascal": 1000.0, "kilopascals": 1000.0,
+    "bar": 100000.0, "bars": 100000.0,
+    "atm": 101325.0, "atmosphere": 101325.0, "atmospheres": 101325.0,
+    "psi": 6894.757293168,
+    "mmhg": 133.322387415, "torr": 133.322387415,
+    # time in seconds
+    "s": 1.0, "sec": 1.0, "second": 1.0, "seconds": 1.0,
+    "min": 60.0, "minute": 60.0, "minutes": 60.0,
+    "h": 3600.0, "hr": 3600.0, "hour": 3600.0, "hours": 3600.0,
+    "day": 86400.0, "days": 86400.0,
+    "week": 604800.0, "weeks": 604800.0,
+    "month": 2.6298e6, "months": 2.6298e6,
+    "year": 3.15576e7, "years": 3.15576e7,
 }
 UNIT_GROUPS = {
-    "length": {"mm", "cm", "m", "km", "in", "ft", "yd", "mi", "millimeter", "millimeters", "centimeter", "centimeters", "meter", "meters", "metre", "metres", "kilometer", "kilometers", "kilometre", "kilometres", "inch", "inches", "foot", "feet", "yard", "yards", "mile", "miles"},
-    "weight": {"mg", "g", "kg", "oz", "lb", "ton", "tons", "tonne", "tonnes", "milligram", "milligrams", "gram", "grams", "kilogram", "kilograms", "ounce", "ounces", "pound", "pounds"},
-    "volume": {"ml", "l", "gal", "qt", "pt", "cup", "cups", "floz", "milliliter", "milliliters", "millilitre", "millilitres", "liter", "liters", "litre", "litres", "gallon", "gallons", "quart", "quarts", "pint", "pints"},
-    "data": {"b", "kb", "mb", "gb", "tb", "byte", "bytes", "kilobyte", "kilobytes", "megabyte", "megabytes", "gigabyte", "gigabytes", "terabyte", "terabytes"},
+    "length": {"mm", "cm", "m", "km", "in", "ft", "yd", "mi", "nm", "millimeter", "millimeters", "centimeter", "centimeters", "meter", "meters", "metre", "metres", "kilometer", "kilometers", "kilometre", "kilometres", "inch", "inches", "foot", "feet", "yard", "yards", "mile", "miles", "nautical mile", "nautical miles"},
+    "weight": {"mg", "g", "kg", "oz", "lb", "ton", "tons", "tonne", "tonnes", "st", "stone", "stones", "milligram", "milligrams", "gram", "grams", "kilogram", "kilograms", "ounce", "ounces", "pound", "pounds"},
+    "volume": {"ml", "l", "gal", "qt", "pt", "cup", "cups", "floz", "fl oz", "tbsp", "tablespoon", "tablespoons", "tsp", "teaspoon", "teaspoons", "milliliter", "milliliters", "millilitre", "millilitres", "liter", "liters", "litre", "litres", "gallon", "gallons", "quart", "quarts", "pint", "pints"},
+    "area": {"m2", "sqm", "square meter", "square meters", "square metre", "square metres", "km2", "sqkm", "square km", "square kilometer", "square kilometers", "ft2", "sqft", "square foot", "square feet", "in2", "sqin", "square inch", "square inches", "acre", "acres", "hectare", "hectares", "ha"},
+    "speed": {"m/s", "mps", "meter per second", "meters per second", "km/h", "kmh", "kph", "mph", "mile per hour", "miles per hour", "knot", "knots", "ft/s", "fps"},
+    "data": {"b", "kb", "mb", "gb", "tb", "byte", "bytes", "kilobyte", "kilobytes", "megabyte", "megabytes", "gigabyte", "gigabytes", "terabyte", "terabytes", "kib", "kibibyte", "kibibytes", "mib", "mebibyte", "mebibytes", "gib", "gibibyte", "gibibytes", "tib", "tebibyte", "tebibytes"},
+    "energy": {"j", "joule", "joules", "kj", "kilojoule", "kilojoules", "cal", "calorie", "calories", "kcal", "kilocalorie", "kilocalories", "wh", "watt hour", "watt hours", "kwh", "kilowatt hour", "kilowatt hours", "btu"},
+    "pressure": {"pa", "pascal", "pascals", "kpa", "kilopascal", "kilopascals", "bar", "bars", "atm", "atmosphere", "atmospheres", "psi", "mmhg", "torr"},
+    "time": {"s", "sec", "second", "seconds", "min", "minute", "minutes", "h", "hr", "hour", "hours", "day", "days", "week", "weeks", "month", "months", "year", "years"},
 }
 
 def _unit_group(unit: str) -> str:
@@ -1731,9 +1780,91 @@ CITY_TIMEZONES = {
     "sao paulo": "America/Sao_Paulo", "cairo": "Africa/Cairo", "johannesburg": "Africa/Johannesburg",
 }
 
+TZ_OFFSETS = {
+    "Europe/London": 60, "Europe/Paris": 120, "Europe/Berlin": 120, "Europe/Moscow": 180,
+    "Asia/Tokyo": 540, "Asia/Dubai": 240, "Asia/Singapore": 480, "Asia/Kolkata": 330,
+    "Asia/Dhaka": 360, "Asia/Shanghai": 480, "Asia/Hong_Kong": 480, "Asia/Seoul": 540,
+    "America/New_York": -240, "America/Los_Angeles": -420, "America/Chicago": -300,
+    "America/Toronto": -240, "America/Vancouver": -420, "America/Sao_Paulo": -180,
+    "Australia/Sydney": 600, "Africa/Cairo": 120, "Africa/Johannesburg": 120,
+    "EST": -300, "EDT": -240, "CST": -360, "CDT": -300, "PST": -480, "PDT": -420,
+    "MST": -420, "MDT": -360, "BST": 60, "CET": 60, "CEST": 120, "IST": 330,
+    "JST": 540, "GST": 240, "AEST": 600, "AEDT": 660,
+}
+
+def _tz_offset(name: str):
+    key = (name or "").strip().lower()
+    if key in CITY_TIMEZONES:
+        name = CITY_TIMEZONES[key]
+    # try city map case-insensitive
+    for city, tz in CITY_TIMEZONES.items():
+        if city == key:
+            name = tz
+            break
+    if name in TZ_OFFSETS:
+        return TZ_OFFSETS[name]
+    # abbreviation case-insensitive
+    up = (name or "").strip().upper()
+    if up in TZ_OFFSETS:
+        return TZ_OFFSETS[up]
+    # IANA not available without tzdata; try zoneinfo
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime, timezone
+        now = datetime.now(ZoneInfo(name))
+        return int(now.utcoffset().total_seconds() // 60)
+    except Exception:
+        return None
+
+def _format_offset(minutes: int) -> str:
+    sign = "+" if minutes >= 0 else "-"
+    h, m = divmod(abs(minutes), 60)
+    return f"UTC{sign}{h}" + (f":{m:02d}" if m else "")
+
+def _time_for_offset(minutes: int, now_utc=None):
+    from datetime import datetime, timedelta, timezone
+    if now_utc is None:
+        now_utc = datetime.now(timezone.utc)
+    return now_utc + timedelta(minutes=minutes)
+
 def timezone_live(query: str) -> dict | None:
     text = (query or "").strip().rstrip("?").strip()
     lower = text.lower()
+    # X vs Y time
+    m = re.search(r"^(.+?)\s+(?:vs|versus)\s+(.+?)(?:\s+time)?$", lower)
+    if m and "time" in lower:
+        a, b = m.group(1).strip(), m.group(2).strip()
+        off_a = _tz_offset(a)
+        off_b = _tz_offset(b)
+        if off_a is not None and off_b is not None:
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
+            ta = _time_for_offset(off_a, now)
+            tb = _time_for_offset(off_b, now)
+            diff = off_a - off_b
+            return {"text": f"{a.title()}: {ta.strftime('%I:%M %p')} ({_format_offset(off_a)}). {b.title()}: {tb.strftime('%I:%M %p')} ({_format_offset(off_b)}). Difference: {abs(diff)} minutes.",
+                    "citations": [], "kind": "time", "label": "Time zone", "note": "Times from this server's clock."}
+    # convert a clock time from one zone to another: 3pm EST to BST
+    m = re.search(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([A-Za-z]{2,4})\s+(?:to|in|into)\s+([A-Za-z]{2,4})", lower)
+    if m:
+        hour = int(m.group(1))
+        minute = int(m.group(2) or 0)
+        ampm = m.group(3)
+        if ampm == "pm" and hour < 12:
+            hour += 12
+        if ampm == "am" and hour == 12:
+            hour = 0
+        src_off = _tz_offset(m.group(4))
+        dst_off = _tz_offset(m.group(5))
+        if src_off is not None and dst_off is not None:
+            from datetime import datetime, timedelta, timezone
+            base = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            # construct source local as UTC offset
+            src_dt = base + timedelta(hours=hour, minutes=minute) - timedelta(minutes=src_off)
+            dst_dt = src_dt + timedelta(minutes=dst_off)
+            return {"text": f"{m.group(1)}{(':'+m.group(2)) if m.group(2) else ''} {m.group(4).upper()} = {dst_dt.strftime('%I:%M %p')} {m.group(5).upper()} ({_format_offset(dst_off)}).",
+                    "citations": [], "kind": "time", "label": "Time zone", "note": "Converted using fixed offsets."}
+    # current time in X
     match = re.search(r"\b(?:time (?:in|at|for)|current time (?:in|at|for)|what time is it in|clock in)\s+(.+)$", lower)
     if not match and lower.endswith(" time"):
         match = re.match(r"^(.+?)\s+time$", lower)
@@ -1742,105 +1873,195 @@ def timezone_live(query: str) -> dict | None:
     place = match.group(1).strip(" .,")
     if not place:
         return None
-    tz_name = CITY_TIMEZONES.get(place)
-    if tz_name is None:
-        # try IANA name directly
-        candidate = place.replace(" ", "_")
-        try:
-            from zoneinfo import ZoneInfo
-            ZoneInfo(candidate)
-            tz_name = candidate
-        except Exception:
-            return None
-    from datetime import datetime, timedelta, timezone
-    offsets = {
-        "Europe/London": 60, "Europe/Paris": 120, "Europe/Berlin": 120, "Europe/Moscow": 180,
-        "Asia/Tokyo": 540, "Asia/Dubai": 240, "Asia/Singapore": 480, "Asia/Kolkata": 330,
-        "Asia/Dhaka": 360, "Asia/Shanghai": 480, "Asia/Hong_Kong": 480, "Asia/Seoul": 540,
-        "America/New_York": -240, "America/Los_Angeles": -420, "America/Chicago": -300,
-        "America/Toronto": -240, "America/Vancouver": -420, "America/Sao_Paulo": -180,
-        "Australia/Sydney": 600, "Africa/Cairo": 120, "Africa/Johannesburg": 120,
-    }
-    minutes = offsets.get(tz_name)
-    if minutes is None:
-        try:
-            from zoneinfo import ZoneInfo
-            now = datetime.now(ZoneInfo(tz_name))
-            formatted = now.strftime("%A, %B %d, %Y, %I:%M %p %Z")
-            return {"text": f"Current time in {place.title()}: {formatted}.", "citations": [], "kind": "time", "label": "Time zone", "note": "Time from this server's clock."}
-        except Exception:
-            return None
-    now = datetime.now(timezone.utc) + timedelta(minutes=minutes)
-    formatted = now.strftime("%A, %B %d, %Y, %I:%M %p UTC" + ("+" if minutes >= 0 else "") + str(minutes // 60) + (":" + str(abs(minutes) % 60).zfill(2) if minutes % 60 else ""))
-    # simplify offset label
-    off_h = minutes // 60
-    off_m = abs(minutes) % 60
-    label_off = f"UTC{'+' if off_h >= 0 else ''}{off_h}" + (f":{off_m:02d}" if off_m else "")
-    formatted = now.strftime("%A, %B %d, %Y, %I:%M %p") + " " + label_off
-    label = place.title()
-    formatted = now.strftime("%A, %B %d, %Y, %I:%M %p") + " " + label_off
-    return {"text": f"Current time in {label}: {formatted}.", "citations": [], "kind": "time", "label": "Time zone", "note": "Time from this server's clock."}
+    off = _tz_offset(place)
+    if off is None:
+        return None
+    from datetime import datetime
+    now = _time_for_offset(off)
+    formatted12 = now.strftime("%I:%M %p")
+    formatted24 = now.strftime("%H:%M")
+    return {"text": f"Current time in {place.title()}: {formatted12} ({formatted24}), {_format_offset(off)}.",
+            "citations": [], "kind": "time", "label": "Time zone",
+            "note": "Time from this server's clock. 12-hour and 24-hour formats shown."}
+
+CURRENCY_NAMES = {
+    "dollar": "USD", "dollars": "USD", "usd": "USD", "$": "USD",
+    "euro": "EUR", "euros": "EUR", "eur": "EUR", "€": "EUR",
+    "pound": "GBP", "pounds": "GBP", "gbp": "GBP", "£": "GBP",
+    "taka": "BDT", "takas": "BDT", "bdt": "BDT", "৳": "BDT", "tk": "BDT",
+    "rupee": "INR", "rupees": "INR", "inr": "INR", "₹": "INR",
+    "yen": "JPY", "yens": "JPY", "jpy": "JPY", "¥": "JPY",
+    "yuan": "CNY", "yuans": "CNY", "cny": "CNY", "rmb": "CNY",
+    "franc": "CHF", "francs": "CHF", "chf": "CHF",
+    "won": "KRW", "wons": "KRW", "krw": "KRW",
+    "peso": "PHP", "pesos": "PHP", "php": "PHP",
+    "ringgit": "MYR", "myr": "MYR",
+    "baht": "THB", "thb": "THB",
+    "lira": "TRY", "try": "TRY",
+    "ruble": "RUB", "rub": "RUB",
+    "dinar": "KWD", "kwd": "KWD",
+    "dirham": "AED", "aed": "AED",
+    "riyal": "SAR", "sar": "SAR",
+    "dollar (canada)": "CAD", "cad": "CAD", "c$": "CAD",
+    "dollar (australia)": "AUD", "aud": "AUD", "a$": "AUD",
+    "dollar (singapore)": "SGD", "sgd": "SGD", "s$": "SGD",
+    "dollar (hong kong)": "HKD", "hkd": "HKD", "hk$": "HKD",
+    "dollar (new zealand)": "NZD", "nzd": "NZD", "nz$": "NZD",
+    "sek": "SEK", "nok": "NOK", "dkk": "DKK", "pln": "PLN", "czk": "CZK",
+    "huf": "HUF", "ron": "RON", "bgn": "BGN", "hrk": "HRK", "isk": "ISK",
+    "brl": "BRL", "mxn": "MXN", "ars": "ARS", "clp": "CLP", "cop": "COP",
+    "pen": "PEN", "zar": "ZAR", "egp": "EGP", "ngn": "NGN", "kes": "KES",
+    "ghs": "GHS", "mad": "MAD", "tnd": "TND", "ils": "ILS", "qar": "QAR",
+    "omr": "OMR", "bhd": "BHD", "jod": "JOD", "lbp": "LBP", "pkr": "PKR",
+    "lkr": "LKR", "npr": "NPR", "mmk": "MMK", "khr": "KHR", "vnd": "VND",
+    "idr": "IDR", "myr": "MYR", "sgd": "SGD", "twd": "TWD", "hkd": "HKD",
+}
+
+def _currency_code(token: str) -> str:
+    t = (token or "").strip().lower()
+    if t in CURRENCY_NAMES:
+        return CURRENCY_NAMES[t]
+    up = (token or "").strip().upper()
+    if len(up) == 3 and up.isalpha():
+        return up
+    return ""
 
 def currency_live(query: str) -> dict | None:
     text = (query or "").strip().rstrip("?").strip()
-    match = re.search(r"(-?\d+(?:\.\d+)?)\s*([A-Za-z]{3})\s*(?:to|in|into)\s*([A-Za-z]{3})", text, re.I)
+    # amount + currency to currency
+    match = re.search(r"(-?\d+(?:\.\d+)?)\s*(.+?)\s+(?:to|in|into)\s+(.+)$", text, re.I)
     if not match:
-        match = re.search(r"convert\s+(-?\d+(?:\.\d+)?)\s*([A-Za-z]{3})\s*(?:to|in|into)\s*([A-Za-z]{3})", text, re.I)
+        match = re.search(r"convert\s+(-?\d+(?:\.\d+)?)\s*(.+?)\s+(?:to|in|into)\s+(.+)$", text, re.I)
     if not match:
         return None
     amount = float(match.group(1))
-    src = match.group(2).upper()
-    dst = match.group(3).upper()
+    src = _currency_code(match.group(2).strip())
+    dst = _currency_code(match.group(3).strip())
+    if not src or not dst:
+        return None
     if src == dst:
-        return {"text": f"{amount} {src} = {format_number(amount)} {dst}.", "citations": [], "kind": "currency", "label": "Currency conversion", "note": "Same currency."}
-    try:
-        payload = json.loads(live_get("https://open.er-api.com/v6/latest/" + src, "application/json"))
-    except Exception:
+        return {"text": f"{amount} {src} = {format_number(amount)} {dst}.", "citations": [], "kind": "currency", "label": "Currency conversion", "note": "Same currency.", "date": ""}
+    cache_key = "currency:" + src + ":" + dst
+    def load():
+        url = "https://api.frankfurter.dev/v2/rate/" + src + "/" + dst
+        try:
+            payload = json.loads(live_get(url, "application/json"))
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        rate = payload.get("rate")
+        if rate is None:
+            # fallback to /v2/rates
+            try:
+                payload = json.loads(live_get("https://api.frankfurter.dev/v2/rates?base=" + src + "&quotes=" + dst, "application/json"))
+            except Exception:
+                return None
+            if isinstance(payload, list) and payload:
+                payload = payload[0]
+            if not isinstance(payload, dict):
+                return None
+            rate = payload.get("rate")
+        if rate is None:
+            return None
+        rate = float(rate)
+        date = str(payload.get("date") or "")
+        result = amount * rate
+        return {"text": f"{amount} {src} = {format_number(result)} {dst} (rate {format_number(rate)}).",
+                "citations": [{"title": "Frankfurter", "url": "https://www.frankfurter.app/", "domain": "frankfurter.dev"}],
+                "kind": "currency", "label": "Currency conversion",
+                "note": "Daily central-bank reference rate from Frankfurter (ECB data). Not a live tick quote.",
+                "rate": rate, "date": date, "amount": amount, "from": src, "to": dst}
+    cached = live_cache(cache_key, load, ttl=21600)
+    if cached is None:
         return None
-    if not isinstance(payload, dict) or payload.get("result") != "success":
-        return None
-    rates = payload.get("rates")
-    if not isinstance(rates, dict) or dst not in rates:
-        return None
-    rate = float(rates[dst])
-    result = amount * rate
-    return {"text": f"{amount} {src} = {format_number(result)} {dst} (rate {format_number(rate)}).",
-            "citations": [{"title": "ExchangeRate-API", "url": "https://www.exchangerate-api.com/", "domain": "exchangerate-api.com"}],
-            "kind": "currency", "label": "Currency conversion", "note": "Rates from open.er-api.com. Check your bank for exact rates."}
+    return cached
 
-def stock_live(query: str) -> dict | None:
+def _stock_symbol(query: str) -> str:
     text = (query or "").strip().rstrip("?").strip()
     lower = text.lower()
+    match = re.search(r"\$([A-Za-z][A-Za-z0-9.]{0,9})\b", text)
+    if match:
+        return match.group(1).upper()
     match = re.search(r"\b(?:stock|share|price of|quote for)\s+([A-Za-z][A-Za-z0-9.]{0,9})\b", lower)
-    if not match and re.fullmatch(r"[A-Za-z][A-Za-z0-9.]{0,9}\s+stock", lower):
+    if match:
+        return match.group(1).upper()
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9.]{0,9}\s+stock", lower):
         match = re.search(r"^([A-Za-z][A-Za-z0-9.]{0,9})\s+stock$", lower)
-    if not match:
+        if match:
+            return match.group(1).upper()
+    return ""
+
+def stock_provider_data(symbol: str) -> dict | None:
+    symbol = (symbol or "").strip().upper()
+    if not symbol:
         return None
-    symbol = match.group(1).upper()
-    try:
-        payload = json.loads(live_get("https://query1.finance.yahoo.com/v7/finance/quote?symbols=" + urllib.parse.quote(symbol), "application/json"))
-    except Exception:
+    provider = (os.environ.get("STOCK_PROVIDER") or "").strip().lower()
+    key = (os.environ.get("STOCK_API_KEY") or "").strip()
+    if not key or provider not in {"finnhub", "twelvedata"}:
         return None
-    result = {}
-    if isinstance(payload, dict):
-        qr = payload.get("quoteResponse")
-        if isinstance(qr, dict):
-            results = qr.get("result")
-            if isinstance(results, list) and results and isinstance(results[0], dict):
-                result = results[0]
-    if not result:
+    cache_key = "stock:" + provider + ":" + symbol
+    def load():
+        if provider == "finnhub":
+            url = "https://finnhub.io/api/v1/quote?symbol=" + urllib.parse.quote(symbol) + "&token=" + urllib.parse.quote(key)
+            try:
+                payload = json.loads(live_get(url, "application/json"))
+            except Exception:
+                return None
+            if not isinstance(payload, dict):
+                return None
+            price = payload.get("c")
+            if price is None:
+                return None
+            change = payload.get("d")
+            pct = payload.get("dp")
+            ts = payload.get("t")
+            return {"symbol": symbol, "name": symbol, "price": price, "change": change,
+                    "percent_change": pct, "currency": "", "timestamp": ts,
+                    "provider": "Finnhub", "disclaimer": "Delayed quote from Finnhub. Not for trading decisions."}
+        # twelvedata
+        url = "https://api.twelvedata.com/quote?symbol=" + urllib.parse.quote(symbol) + "&apikey=" + urllib.parse.quote(key)
+        try:
+            payload = json.loads(live_get(url, "application/json"))
+        except Exception:
+            return None
+        if not isinstance(payload, dict) or payload.get("status") == "error":
+            return None
+        price = payload.get("close") or payload.get("price")
+        if price is None:
+            return None
+        change = payload.get("change")
+        pct = payload.get("percent_change")
+        ts = payload.get("datetime")
+        name = payload.get("name") or symbol
+        currency = payload.get("currency") or ""
+        return {"symbol": symbol, "name": name, "price": price, "change": change,
+                "percent_change": pct, "currency": currency, "timestamp": ts,
+                "provider": "Twelve Data", "disclaimer": "Delayed quote from Twelve Data. Not for trading decisions."}
+    return live_cache(cache_key, load, ttl=300)
+
+def stock_live(query: str) -> dict | None:
+    symbol = _stock_symbol(query)
+    if not symbol:
         return None
-    price = result.get("regularMarketPrice")
-    if price is None:
-        return None
-    name = str(result.get("longName") or result.get("shortName") or symbol)
-    currency = str(result.get("currency") or "")
-    change = result.get("regularMarketChangePercent")
-    text_out = f"{name} ({symbol}): {price} {currency}."
-    if change is not None:
-        text_out += f" Change: {format_number(float(change))}%."
-    return {"text": text_out, "citations": [{"title": name, "url": "https://finance.yahoo.com/quote/" + symbol, "domain": "finance.yahoo.com"}],
-            "kind": "stock", "label": "Stock quote", "note": "Quote from Yahoo Finance. Prices may be delayed."}
+    data = stock_provider_data(symbol)
+    if data:
+        price = data.get("price")
+        change = data.get("change")
+        pct = data.get("percent_change")
+        parts = [f"{data.get('name') or symbol} ({symbol}): {price} {data.get('currency') or ''}".strip()]
+        if change is not None:
+            parts.append(f"Change: {format_number(float(change))}.")
+        if pct is not None:
+            parts.append(f"({format_number(float(pct))}%).")
+        if data.get("timestamp"):
+            parts.append(f"As of {data.get('timestamp')}.")
+        parts.append(data.get("disclaimer") or "")
+        return {"text": " ".join(parts), "citations": [], "kind": "stock", "label": "Stock quote",
+                "note": data.get("disclaimer") or "", "data": data}
+    # no key configured: graceful link card
+    return {"text": f"Open a ticker page for {symbol}.", "citations": [{"title": symbol, "url": "https://finance.yahoo.com/quote/" + symbol, "domain": "finance.yahoo.com"}],
+            "kind": "stock", "label": "Stock lookup", "note": "No stock API key configured. Showing a ticker link instead.", "symbol": symbol}
 
 def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     """Answer from Prism Index, plus weather and dictionary answers when asked. Math runs first."""
@@ -2048,6 +2269,16 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return None
+        if parsed.path == "/api/stock":
+            params = urllib.parse.parse_qs(parsed.query)
+            symbol = (params.get("symbol", [""])[0] or "").strip().upper()
+            if not symbol:
+                query = params.get("q", [""])[0]
+                symbol = _stock_symbol(query)
+            data = stock_provider_data(symbol) if symbol else None
+            if data:
+                return self._send_json({"symbol": symbol, "data": data, "ok": True})
+            return self._send_json({"symbol": symbol, "ok": False, "message": "No stock data available. Configure STOCK_API_KEY and STOCK_PROVIDER, or use a proxy."}, 200)
         if parsed.path == "/api/ask":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
@@ -2136,7 +2367,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self'; "
                          "img-src 'self' data:; media-src 'self' https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
-                          "connect-src 'self' https://wttr.in https://api.themoviedb.org https://image.tmdb.org https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://prism-dict.arefin-nabil-988.workers.dev; "
+                          "connect-src 'self' https://wttr.in https://api.themoviedb.org https://image.tmdb.org https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://api.frankfurter.dev https://prism-dict.arefin-nabil-988.workers.dev; "
                          "base-uri 'self'; form-action 'self'; object-src 'none'")
         super().end_headers()
 

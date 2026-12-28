@@ -1023,6 +1023,55 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class InstantAnswerExpansionTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+
+    def test_unit_conversion_expanded(self):
+        self.assertIn("3.28083", server.unit_convert_live("1 m to ft")["text"])
+        self.assertIn("1048576", server.unit_convert_live("1 MiB to B")["text"])
+        self.assertIn("2.20462", server.unit_convert_live("1 kg to lb")["text"])
+
+    def test_timezone_parsing(self):
+        result = server.timezone_live("time in Tokyo")
+        self.assertIsNotNone(result)
+        self.assertIn("Tokyo", result["text"])
+        result = server.timezone_live("London vs Dhaka time")
+        self.assertIsNotNone(result)
+        self.assertIn("Dhaka", result["text"])
+
+    def test_currency_frankfurter(self):
+        payload = {"date": "2026-12-28", "base": "USD", "quote": "BDT", "rate": 110.5}
+        with patch("server.live_get", return_value=json.dumps(payload)):
+            result = server.currency_live("100 USD to BDT")
+        self.assertIsNotNone(result)
+        self.assertIn("BDT", result["text"])
+        self.assertEqual(result["date"], "2026-12-28")
+
+    def test_stock_fallback_link_card(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("STOCK_API_KEY", None)
+            os.environ.pop("STOCK_PROVIDER", None)
+            result = server.stock_live("AAPL stock")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["kind"], "stock")
+        self.assertIn("AAPL", result["text"])
+
+    def test_stock_provider_mocked(self):
+        os.environ["STOCK_API_KEY"] = "test"
+        os.environ["STOCK_PROVIDER"] = "finnhub"
+        payload = {"c": 150.0, "d": 2.5, "dp": 1.7, "t": 123}
+        with patch("server.live_get", return_value=json.dumps(payload)):
+            result = server.stock_live("AAPL stock")
+        self.assertIsNotNone(result)
+        self.assertIn("150", result["text"])
+        os.environ.pop("STOCK_API_KEY", None)
+        os.environ.pop("STOCK_PROVIDER", None)
+
+    def test_stock_api_route(self):
+        # just ensure function exists
+        self.assertTrue(callable(server.stock_provider_data))
+
 class SmokeTests(unittest.TestCase):
     def setUp(self):
         server.LIVE_CACHE.clear()
