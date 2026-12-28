@@ -266,7 +266,6 @@ body.searching .motto { display: none; }
 .trending { margin: 12px auto 0; text-align: center; animation: fadeUp .3s ease both; }
 body.searching .trending { display: none; }
 .trending-label { display: inline-flex; align-items: center; gap: 6px; }
-.trending-label::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .trending-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
