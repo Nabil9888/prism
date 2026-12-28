@@ -94,6 +94,15 @@
     <button type="button" id="offline-clear">Clear offline cache</button>
   </section>
   <button type="button" class="offline-toggle" id="offline-toggle">Offline storage</button>
+  <section class="chat-panel" id="chat-panel" hidden>
+    <h2>prim chat</h2>
+    <div id="chat-messages" class="chat-messages"></div>
+    <form id="chat-form" class="chat-form">
+      <input id="chat-input" type="text" placeholder="Ask prim…" />
+      <button type="submit">Send</button>
+    </form>
+  </section>
+  <button type="button" class="chat-toggle" id="chat-toggle">Chat with prim</button>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=28"></script>
   <script src="offline-store.js"></script>

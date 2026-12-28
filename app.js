@@ -833,3 +833,41 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     }
   });
 })();
+
+// prim chat.
+(function setupPrimChat() {
+  const panel = document.getElementById('chat-panel');
+  const toggle = document.getElementById('chat-toggle');
+  const form = document.getElementById('chat-form');
+  const input = document.getElementById('chat-input');
+  const messages = document.getElementById('chat-messages');
+  if (!panel || !toggle || !form || !input || !messages) return;
+  toggle.addEventListener('click', () => { panel.hidden = !panel.hidden; });
+  function addMessage(text, role) {
+    const div = document.createElement('div');
+    div.className = 'chat-message ' + role;
+    div.textContent = text;
+    messages.appendChild(div);
+    messages.scrollTop = messages.scrollHeight;
+  }
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const query = input.value.trim();
+    if (!query) return;
+    input.value = '';
+    addMessage(query, 'user');
+    try {
+      let answer = null;
+      if (STATIC_HOST && typeof window.prismStaticAsk === 'function') {
+        answer = await window.prismStaticAsk(query);
+      } else {
+        const response = await fetch('/api/ask?q=' + encodeURIComponent(query));
+        const data = await response.json();
+        answer = data.answer;
+      }
+      addMessage((answer && (answer.text || answer)) || 'No answer available.', 'assistant');
+    } catch {
+      addMessage('prim is unavailable right now.', 'assistant');
+    }
+  });
+})();
