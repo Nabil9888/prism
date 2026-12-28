@@ -229,6 +229,12 @@ async function runSearch(raw, options = {}) {
   input.value = query;
   document.body.classList.add('searching');
   results.hidden = false;
+  if (!options.fromImage) {
+    const imageLinks = document.getElementById('image-links');
+    if (imageLinks) { imageLinks.hidden = true; imageLinks.textContent = ''; }
+    const imagePreview = document.getElementById('image-preview');
+    if (imagePreview) { imagePreview.hidden = true; imagePreview.removeAttribute('src'); }
+  }
   document.getElementById('answer-card').hidden = true;
   document.getElementById('search-suggestion').hidden = true;
   renderedQuery = query;
@@ -286,6 +292,10 @@ function resetSearchView() {
   document.getElementById('search-suggestion').hidden = true;
   renderedQuery = '';
   document.getElementById('source-list').innerHTML = '';
+  const resetImageLinks = document.getElementById('image-links');
+  if (resetImageLinks) { resetImageLinks.hidden = true; resetImageLinks.textContent = ''; }
+  const resetImagePreview = document.getElementById('image-preview');
+  if (resetImagePreview) { resetImagePreview.hidden = true; resetImagePreview.removeAttribute('src'); }
 }
 
 const autocompleteList = document.getElementById('autocomplete-list');
@@ -794,7 +804,7 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     renderImageResults(answer.images);
     if (query) {
       input.value = query;
-      runSearch(query);
+      runSearch(query, { fromImage: true });
     } else if (!Array.isArray(answer.images) || !answer.images.length) {
       renderProviderLinks();
     }
