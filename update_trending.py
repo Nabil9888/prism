@@ -373,7 +373,7 @@ def select_topics(groups: dict, mode: str = "hybrid", index: dict | None = None,
 
 def build_trending(
     geo: str = "US",
-    mode: str = "hybrid",
+    mode: str = "index-matched",
     index_path: str | Path | None = DEFAULT_INDEX,
     output: str | Path | None = None,
     fetchers: dict | None = None,
@@ -402,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Update Prism trending topics.")
     parser.add_argument("--geo", default=os.environ.get("TRENDS_GEO", "US"),
                         help="Google Trends country code (default: US, or TRENDS_GEO env var).")
-    parser.add_argument("--mode", choices=("global", "index-matched", "hybrid"), default="hybrid",
+    parser.add_argument("--mode", choices=("global", "index-matched", "hybrid"), default="index-matched",
                         help="How to mix index-matched and global trends.")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="Path for trending.json.")
     parser.add_argument("--index", default=str(DEFAULT_INDEX), help="Path for prism-index.json.")

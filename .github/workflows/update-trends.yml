@@ -28,7 +28,7 @@ jobs:
           python-version: "3.12"
 
       - name: Update trending topics
-        run: python3 update_trending.py
+        run: python3 update_trending.py --mode index-matched
 
       - name: Sanity check trends JSON
         run: |
