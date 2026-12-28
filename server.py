@@ -1626,6 +1626,222 @@ def calculator_live(query: str) -> dict | None:
             "label": "Step-by-step math solver", "note": "Solved on this server in order of operations."}
 
 
+UNIT_FACTORS = {
+    # length in meters
+    "mm": 0.001, "millimeter": 0.001, "millimeters": 0.001,
+    "cm": 0.01, "centimeter": 0.01, "centimeters": 0.01,
+    "m": 1.0, "meter": 1.0, "meters": 1.0, "metre": 1.0, "metres": 1.0,
+    "km": 1000.0, "kilometer": 1000.0, "kilometers": 1000.0, "kilometre": 1000.0, "kilometres": 1000.0,
+    "in": 0.0254, "inch": 0.0254, "inches": 0.0254,
+    "ft": 0.3048, "foot": 0.3048, "feet": 0.3048,
+    "yd": 0.9144, "yard": 0.9144, "yards": 0.9144,
+    "mi": 1609.344, "mile": 1609.344, "miles": 1609.344,
+    # weight in grams
+    "mg": 0.001, "milligram": 0.001, "milligrams": 0.001,
+    "g": 1.0, "gram": 1.0, "grams": 1.0,
+    "kg": 1000.0, "kilogram": 1000.0, "kilograms": 1000.0,
+    "oz": 28.349523125, "ounce": 28.349523125, "ounces": 28.349523125,
+    "lb": 453.59237, "pound": 453.59237, "pounds": 453.59237,
+    "ton": 1000000.0, "tons": 1000000.0, "tonne": 1000000.0, "tonnes": 1000000.0,
+    # volume in liters
+    "ml": 0.001, "milliliter": 0.001, "milliliters": 0.001, "millilitre": 0.001, "millilitres": 0.001,
+    "l": 1.0, "liter": 1.0, "liters": 1.0, "litre": 1.0, "litres": 1.0,
+    "gal": 3.785411784, "gallon": 3.785411784, "gallons": 3.785411784,
+    "qt": 0.946352946, "quart": 0.946352946, "quarts": 0.946352946,
+    "pt": 0.473176473, "pint": 0.473176473, "pints": 0.473176473,
+    "cup": 0.2365882365, "cups": 0.2365882365,
+    "floz": 0.0295735295625, "fl oz": 0.0295735295625,
+    # data in bytes
+    "b": 1.0, "byte": 1.0, "bytes": 1.0,
+    "kb": 1024.0, "kilobyte": 1024.0, "kilobytes": 1024.0,
+    "mb": 1024.0 ** 2, "megabyte": 1024.0 ** 2, "megabytes": 1024.0 ** 2,
+    "gb": 1024.0 ** 3, "gigabyte": 1024.0 ** 3, "gigabytes": 1024.0 ** 3,
+    "tb": 1024.0 ** 4, "terabyte": 1024.0 ** 4, "terabytes": 1024.0 ** 4,
+}
+UNIT_GROUPS = {
+    "length": {"mm", "cm", "m", "km", "in", "ft", "yd", "mi", "millimeter", "millimeters", "centimeter", "centimeters", "meter", "meters", "metre", "metres", "kilometer", "kilometers", "kilometre", "kilometres", "inch", "inches", "foot", "feet", "yard", "yards", "mile", "miles"},
+    "weight": {"mg", "g", "kg", "oz", "lb", "ton", "tons", "tonne", "tonnes", "milligram", "milligrams", "gram", "grams", "kilogram", "kilograms", "ounce", "ounces", "pound", "pounds"},
+    "volume": {"ml", "l", "gal", "qt", "pt", "cup", "cups", "floz", "milliliter", "milliliters", "millilitre", "millilitres", "liter", "liters", "litre", "litres", "gallon", "gallons", "quart", "quarts", "pint", "pints"},
+    "data": {"b", "kb", "mb", "gb", "tb", "byte", "bytes", "kilobyte", "kilobytes", "megabyte", "megabytes", "gigabyte", "gigabytes", "terabyte", "terabytes"},
+}
+
+def _unit_group(unit: str) -> str:
+    u = unit.strip().lower()
+    for group, members in UNIT_GROUPS.items():
+        if u in members:
+            return group
+    return ""
+
+def unit_convert_live(query: str) -> dict | None:
+    text = (query or "").strip().rstrip("?").strip()
+    if not text:
+        return None
+    match = re.search(r"(-?\d+(?:\.\d+)?)\s*([a-zA-Z ]+?)\s+(?:to|in|into)\s+([a-zA-Z ]+)$", text, re.I)
+    if not match:
+        match = re.search(r"convert\s+(-?\d+(?:\.\d+)?)\s*([a-zA-Z ]+?)\s+(?:to|in|into)\s+([a-zA-Z ]+)$", text, re.I)
+    if not match:
+        return None
+    number = float(match.group(1))
+    src = match.group(2).strip().lower().replace("  ", " ")
+    dst = match.group(3).strip().lower().replace("  ", " ")
+    # temperature special case
+    if src in {"c", "celsius", "°c", "f", "fahrenheit", "°f", "k", "kelvin"} or dst in {"c", "celsius", "°c", "f", "fahrenheit", "°f", "k", "kelvin"}:
+        def to_c(v, u):
+            u = u.strip().lower()
+            if u in {"c", "celsius", "°c"}:
+                return v
+            if u in {"f", "fahrenheit", "°f"}:
+                return (v - 32) * 5 / 9
+            if u in {"k", "kelvin"}:
+                return v - 273.15
+            return None
+        def from_c(v, u):
+            u = u.strip().lower()
+            if u in {"c", "celsius", "°c"}:
+                return v
+            if u in {"f", "fahrenheit", "°f"}:
+                return v * 9 / 5 + 32
+            if u in {"k", "kelvin"}:
+                return v + 273.15
+            return None
+        c = to_c(number, src)
+        if c is None:
+            return None
+        result = from_c(c, dst)
+        if result is None:
+            return None
+        text_out = f"{number} {src} = {format_number(result)} {dst}."
+        return {"text": text_out, "citations": [], "kind": "conversion", "label": "Unit conversion", "note": "Converted on this server."}
+    if src not in UNIT_FACTORS or dst not in UNIT_FACTORS:
+        return None
+    if _unit_group(src) != _unit_group(dst) or not _unit_group(src):
+        return None
+    result = number * UNIT_FACTORS[src] / UNIT_FACTORS[dst]
+    text_out = f"{number} {src} = {format_number(result)} {dst}."
+    return {"text": text_out, "citations": [], "kind": "conversion", "label": "Unit conversion", "note": "Converted on this server."}
+
+CITY_TIMEZONES = {
+    "london": "Europe/London", "paris": "Europe/Paris", "berlin": "Europe/Berlin",
+    "tokyo": "Asia/Tokyo", "new york": "America/New_York", "los angeles": "America/Los_Angeles",
+    "chicago": "America/Chicago", "dubai": "Asia/Dubai", "singapore": "Asia/Singapore",
+    "sydney": "Australia/Sydney", "mumbai": "Asia/Kolkata", "delhi": "Asia/Kolkata",
+    "dhaka": "Asia/Dhaka", "kolkata": "Asia/Kolkata", "beijing": "Asia/Shanghai",
+    "shanghai": "Asia/Shanghai", "hong kong": "Asia/Hong_Kong", "seoul": "Asia/Seoul",
+    "moscow": "Europe/Moscow", "toronto": "America/Toronto", "vancouver": "America/Vancouver",
+    "sao paulo": "America/Sao_Paulo", "cairo": "Africa/Cairo", "johannesburg": "Africa/Johannesburg",
+}
+
+def timezone_live(query: str) -> dict | None:
+    text = (query or "").strip().rstrip("?").strip()
+    lower = text.lower()
+    match = re.search(r"\b(?:time (?:in|at|for)|current time (?:in|at|for)|what time is it in|clock in)\s+(.+)$", lower)
+    if not match and lower.endswith(" time"):
+        match = re.match(r"^(.+?)\s+time$", lower)
+    if not match:
+        return None
+    place = match.group(1).strip(" .,")
+    if not place:
+        return None
+    tz_name = CITY_TIMEZONES.get(place)
+    if tz_name is None:
+        # try IANA name directly
+        candidate = place.replace(" ", "_")
+        try:
+            from zoneinfo import ZoneInfo
+            ZoneInfo(candidate)
+            tz_name = candidate
+        except Exception:
+            return None
+    from datetime import datetime, timedelta, timezone
+    offsets = {
+        "Europe/London": 60, "Europe/Paris": 120, "Europe/Berlin": 120, "Europe/Moscow": 180,
+        "Asia/Tokyo": 540, "Asia/Dubai": 240, "Asia/Singapore": 480, "Asia/Kolkata": 330,
+        "Asia/Dhaka": 360, "Asia/Shanghai": 480, "Asia/Hong_Kong": 480, "Asia/Seoul": 540,
+        "America/New_York": -240, "America/Los_Angeles": -420, "America/Chicago": -300,
+        "America/Toronto": -240, "America/Vancouver": -420, "America/Sao_Paulo": -180,
+        "Australia/Sydney": 600, "Africa/Cairo": 120, "Africa/Johannesburg": 120,
+    }
+    minutes = offsets.get(tz_name)
+    if minutes is None:
+        try:
+            from zoneinfo import ZoneInfo
+            now = datetime.now(ZoneInfo(tz_name))
+            formatted = now.strftime("%A, %B %d, %Y, %I:%M %p %Z")
+            return {"text": f"Current time in {place.title()}: {formatted}.", "citations": [], "kind": "time", "label": "Time zone", "note": "Time from this server's clock."}
+        except Exception:
+            return None
+    now = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    formatted = now.strftime("%A, %B %d, %Y, %I:%M %p UTC" + ("+" if minutes >= 0 else "") + str(minutes // 60) + (":" + str(abs(minutes) % 60).zfill(2) if minutes % 60 else ""))
+    # simplify offset label
+    off_h = minutes // 60
+    off_m = abs(minutes) % 60
+    label_off = f"UTC{'+' if off_h >= 0 else ''}{off_h}" + (f":{off_m:02d}" if off_m else "")
+    formatted = now.strftime("%A, %B %d, %Y, %I:%M %p") + " " + label_off
+    label = place.title()
+    formatted = now.strftime("%A, %B %d, %Y, %I:%M %p") + " " + label_off
+    return {"text": f"Current time in {label}: {formatted}.", "citations": [], "kind": "time", "label": "Time zone", "note": "Time from this server's clock."}
+
+def currency_live(query: str) -> dict | None:
+    text = (query or "").strip().rstrip("?").strip()
+    match = re.search(r"(-?\d+(?:\.\d+)?)\s*([A-Za-z]{3})\s*(?:to|in|into)\s*([A-Za-z]{3})", text, re.I)
+    if not match:
+        match = re.search(r"convert\s+(-?\d+(?:\.\d+)?)\s*([A-Za-z]{3})\s*(?:to|in|into)\s*([A-Za-z]{3})", text, re.I)
+    if not match:
+        return None
+    amount = float(match.group(1))
+    src = match.group(2).upper()
+    dst = match.group(3).upper()
+    if src == dst:
+        return {"text": f"{amount} {src} = {format_number(amount)} {dst}.", "citations": [], "kind": "currency", "label": "Currency conversion", "note": "Same currency."}
+    try:
+        payload = json.loads(live_get("https://open.er-api.com/v6/latest/" + src, "application/json"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or payload.get("result") != "success":
+        return None
+    rates = payload.get("rates")
+    if not isinstance(rates, dict) or dst not in rates:
+        return None
+    rate = float(rates[dst])
+    result = amount * rate
+    return {"text": f"{amount} {src} = {format_number(result)} {dst} (rate {format_number(rate)}).",
+            "citations": [{"title": "ExchangeRate-API", "url": "https://www.exchangerate-api.com/", "domain": "exchangerate-api.com"}],
+            "kind": "currency", "label": "Currency conversion", "note": "Rates from open.er-api.com. Check your bank for exact rates."}
+
+def stock_live(query: str) -> dict | None:
+    text = (query or "").strip().rstrip("?").strip()
+    lower = text.lower()
+    match = re.search(r"\b(?:stock|share|price of|quote for)\s+([A-Za-z][A-Za-z0-9.]{0,9})\b", lower)
+    if not match and re.fullmatch(r"[A-Za-z][A-Za-z0-9.]{0,9}\s+stock", lower):
+        match = re.search(r"^([A-Za-z][A-Za-z0-9.]{0,9})\s+stock$", lower)
+    if not match:
+        return None
+    symbol = match.group(1).upper()
+    try:
+        payload = json.loads(live_get("https://query1.finance.yahoo.com/v7/finance/quote?symbols=" + urllib.parse.quote(symbol), "application/json"))
+    except Exception:
+        return None
+    result = {}
+    if isinstance(payload, dict):
+        qr = payload.get("quoteResponse")
+        if isinstance(qr, dict):
+            results = qr.get("result")
+            if isinstance(results, list) and results and isinstance(results[0], dict):
+                result = results[0]
+    if not result:
+        return None
+    price = result.get("regularMarketPrice")
+    if price is None:
+        return None
+    name = str(result.get("longName") or result.get("shortName") or symbol)
+    currency = str(result.get("currency") or "")
+    change = result.get("regularMarketChangePercent")
+    text_out = f"{name} ({symbol}): {price} {currency}."
+    if change is not None:
+        text_out += f" Change: {format_number(float(change))}%."
+    return {"text": text_out, "citations": [{"title": name, "url": "https://finance.yahoo.com/quote/" + symbol, "domain": "finance.yahoo.com"}],
+            "kind": "stock", "label": "Stock quote", "note": "Quote from Yahoo Finance. Prices may be delayed."}
+
 def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     """Answer from Prism Index, plus weather and dictionary answers when asked. Math runs first."""
     limit = max(1, min(int(limit), 100))
@@ -1640,6 +1856,16 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         return {"query": query, "total": 0, "results": [], "answer": calculation, "answer_source": "Local calculator",
                 "suggestion": None, "providers": [{"name": "Local calculator", "status": "ok", "count": 1}],
                 "errors": [], "took_ms": 0.0}
+    for live_fn, source in ((unit_convert_live, "Unit conversion"), (timezone_live, "Time zone"),
+                            (currency_live, "Currency conversion"), (stock_live, "Stock quote")):
+        try:
+            result = live_fn(query)
+        except Exception:
+            result = None
+        if result:
+            return {"query": query, "total": 0, "results": [], "answer": result, "answer_source": source,
+                    "suggestion": None, "providers": [{"name": source, "status": "ok", "count": 1}],
+                    "errors": [], "took_ms": 0.0}
 
     prism: dict = {}
     weather: dict = {}
