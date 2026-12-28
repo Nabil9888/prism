@@ -442,15 +442,6 @@ document.getElementById('search-form').addEventListener('submit', event => {
   runSearch(input.value);
 });
 
-document.querySelectorAll('.recommendation-chip').forEach(chip => {
-  chip.addEventListener('click', () => {
-    const query = chip.dataset.query || chip.textContent.trim();
-    input.value = query;
-    hideAutocomplete();
-    runSearch(query);
-  });
-});
-
 const TRENDING_FALLBACK = [
   {query: 'photosynthesis', label: 'photosynthesis'},
   {query: 'machine learning', label: 'machine learning'},
@@ -544,16 +535,6 @@ async function loadTrending() {
 }
 
 loadTrending();
-
-const recommendations = document.getElementById('recommendations');
-const recommendationsToggle = document.getElementById('recommendations-toggle');
-if (recommendations && recommendationsToggle) {
-  recommendationsToggle.addEventListener('click', () => {
-    const expanded = recommendations.classList.toggle('expanded');
-    recommendationsToggle.setAttribute('aria-expanded', String(expanded));
-    recommendationsToggle.textContent = expanded ? 'Show fewer' : 'More searches';
-  });
-}
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {

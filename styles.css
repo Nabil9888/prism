@@ -267,9 +267,6 @@ body.searching .motto { display: none; }
 body.searching .trending { display: none; }
 .trending-label { display: inline-flex; align-items: center; gap: 6px; }
 .trending-label::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.trending:not([hidden]) + .recommendations { margin-top: 18px; }
-.recommendations { margin: -8px auto 0; text-align: center; animation: fadeUp .3s ease both; }
-body.searching .recommendations { display: none; }
 .recommendations-label {
   font-family: var(--mono);
   font-size: 12px;
@@ -288,7 +285,6 @@ body.searching .recommendations { display: none; }
   margin: 0;
   padding: 0;
 }
-.recommendation-toggle-item { display: none; }
 .recommendation-chip,
 .recommendation-toggle {
   min-height: 40px;
@@ -499,10 +495,7 @@ body.searching .recommendations { display: none; }
   .brand { font-size: 34px; }
   body.searching .brand { font-size: 22px; }
   .search-box input { font-size: 16px; }
-  .recommendation-toggle-item { display: block; }
-  .recommendations:not(.expanded) .recommendation-extra { display: none; }
   .trending { margin-top: 8px; }
-  .trending:not([hidden]) + .recommendations { margin-top: 14px; }
   .recommendation-chip,
   .recommendation-toggle { min-height: 44px; padding: 10px 16px; }
   .answer-citations a { min-height: 44px; padding: 10px 12px; }
