@@ -297,15 +297,6 @@ body.searching .trending { display: none; }
   width: 100%;
   justify-content: flex-start;
 }
-.trending-list .trending-chip::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex: 0 0 6px;
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
 .trending-list .trending-chip:hover {
   border-color: var(--focus-line);
   background: var(--accent-soft);
