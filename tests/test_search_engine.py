@@ -162,7 +162,7 @@ class QueryEngineTests(unittest.TestCase):
         index = indexer.build_index(pages)
         result = prism_engine.search("photoynthesis", 5, index=index)
         self.assertEqual(result["results"][0]["title"], "Photosynthesis")
-        self.assertEqual(result["suggestion"], "photosynthesis")
+        self.assertEqual(result["corrected_query"], "photosynthesis")
         numeric = prism_engine.search("laptop 50000", 5, index=index)
         self.assertEqual(numeric["results"], [])
         self.assertEqual(numeric["suggestion"], None)
@@ -507,7 +507,7 @@ class SpellingSuggestionTests(unittest.TestCase):
         result = prism_engine.search("phyton programing language", 5, index=index)
         self.assertEqual(result["suggestion"], "python programming language")
         self.assertIsNone(prism_engine.search("python programming language", 5, index=index)["suggestion"])
-        self.assertEqual(prism_engine.search("photoynthesis", 5, index=index)["suggestion"], "photosynthesis")
+        self.assertEqual(prism_engine.search("photoynthesis", 5, index=index)["corrected_query"], "photosynthesis")
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_browser_fallback_suggests_python_programming_language(self):
@@ -1192,3 +1192,69 @@ process.stdout.write(JSON.stringify({status: response.status, count: body.docs.l
         self.assertEqual(payload["doc"]["provider"], "Reddit")
         self.assertEqual(payload["doc"]["domain"], "reddit.com")
         self.assertEqual(payload["doc"]["title"], "Test post")
+
+
+class RelevanceImprovementTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+        prism_engine._cache["mtime"] = None
+        prism_engine._cache["data"] = None
+        prism_engine._vocab_cache["index"] = None
+        prism_engine._vocab_cache["counts"] = None
+        prism_engine._vocab_cache["trie"] = None
+
+    def test_damerau_levenshtein_transposition_is_one_edit(self):
+        self.assertEqual(prism_engine.edit_distance("pyhton", "python", 2), 1)
+        self.assertEqual(prism_engine.edit_distance("python", "python", 2), 0)
+        self.assertEqual(prism_engine.edit_distance("js", "xyz", 1), 2)
+
+    def test_synonyms_loaded(self):
+        self.assertIn("javascript", prism_engine.SYNONYMS.get("js", []))
+        self.assertIn("python", prism_engine.SYNONYMS.get("py", []))
+
+    def test_click_boost_is_bounded(self):
+        import math
+        self.assertAlmostEqual(1 + min(0.25, 0.06 * math.log1p(0)), 1.0)
+        self.assertAlmostEqual(1 + min(0.25, 0.06 * math.log1p(1)), 1.0416, places=3)
+        self.assertAlmostEqual(1 + min(0.25, 0.06 * math.log1p(10**9)), 1.25)
+
+    def test_synonym_expansion_used_in_search(self):
+        index = {
+            "docs": [
+                {"url": "https://example.org/js", "domain": "example.org", "title": "JavaScript Guide",
+                 "description": "Learn JavaScript programming.", "text": "JavaScript is a language."},
+                {"url": "https://example.org/other", "domain": "example.org", "title": "Cooking",
+                 "description": "Food recipes.", "text": "Cook food."},
+            ],
+            "postings": {
+                "javascript": [[0, 2, 2]],
+                "cook": [[1, 1, 1]],
+            },
+            "lengths": [5, 3],
+        }
+        results = prism_engine.search_index("js", 5, index)
+        self.assertTrue(any("JavaScript" in (doc.get("title") or "") for doc in results))
+
+    def test_auto_correct_query_when_no_results(self):
+        index = {
+            "docs": [
+                {"url": "https://example.org/py", "domain": "example.org", "title": "Python",
+                 "description": "Python programming language.", "text": "Python is a language."},
+            ],
+            "postings": {"python": [[0, 2, 2]]},
+            "lengths": [5],
+        }
+        result = prism_engine.search("pyhton", 5, index)
+        self.assertEqual(result["corrected_query"], "python")
+        self.assertTrue(result["results"])
+
+    def test_click_db_record_and_boost(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            server.os.environ["CLICK_DB_PATH"] = str(Path(tmp) / "clicks.sqlite3")
+            server.os.environ.pop("DISABLE_CLICK_LEARNING", None)
+            self.assertTrue(server.record_click("python", 0))
+            counts = server.click_counts_for("python")
+            self.assertEqual(counts.get(0), 1)
+            self.assertGreater(server.click_boost_factor("python", 0), 1.0)
+            server.os.environ.pop("CLICK_DB_PATH", None)

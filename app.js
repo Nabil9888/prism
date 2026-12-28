@@ -136,8 +136,8 @@ function renderSource(doc, query) {
   } else if (doc.domain) {
     favicon = `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" onerror="this.style.display='none'" />`;
   }
-  return `<article class="source">
-    <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
+  return `<article class="source" data-doc-id="${doc.doc_id !== undefined ? doc.doc_id : ''}">
+    <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer" data-doc-id="${doc.doc_id !== undefined ? doc.doc_id : ''}">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
     <p class="source-desc">${highlightTerms(snippet, query)}</p>
     <div class="source-meta">${meta}</div>
   </article>`;
@@ -149,7 +149,14 @@ function renderResults(data) {
   document.getElementById('result-count').textContent = isCalc ? '' : `${data.total} ${data.total === 1 ? 'result' : 'results'}`;
   if (data.query) document.getElementById('results-title').textContent = data.query;
   const suggestionNode = document.getElementById('search-suggestion');
-  if (data.suggestion) {
+  if (data.corrected_query) {
+    suggestionNode.innerHTML = `Showing results for ${escapeHTML(data.corrected_query)}. Search instead for <a href="#" class="suggestion-link" id="suggestion-link">${escapeHTML(data.original_query || data.query)}</a>.`;
+    suggestionNode.hidden = false;
+    document.getElementById('suggestion-link').addEventListener('click', event => {
+      event.preventDefault();
+      runSearch(data.original_query || data.query);
+    });
+  } else if (data.suggestion) {
     suggestionNode.innerHTML = `Did you mean <a href="#" class="suggestion-link" id="suggestion-link">${escapeHTML(data.suggestion)}</a>?`;
     suggestionNode.hidden = false;
     document.getElementById('suggestion-link').addEventListener('click', event => {
@@ -162,6 +169,19 @@ function renderResults(data) {
   }
   showAnswer(data);
   document.getElementById('results-footer').hidden = !docs.length;
+  const listNode = document.getElementById('source-list');
+  if (listNode && !listNode.dataset.clickBound) {
+    listNode.dataset.clickBound = '1';
+    listNode.addEventListener('click', event => {
+      const link = event.target.closest && event.target.closest('a.source-title');
+      if (!link) return;
+      const id = link.getAttribute('data-doc-id');
+      const query = document.getElementById('results-title').textContent || '';
+      if (id !== null && id !== '' && typeof window.prismRecordClick === 'function') {
+        window.prismRecordClick(query, Number(id));
+      }
+    });
+  }
 
   const list = document.getElementById('source-list');
   if (docs.length) {

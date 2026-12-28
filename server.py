@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 import unicodedata
@@ -2063,6 +2064,57 @@ def stock_live(query: str) -> dict | None:
     return {"text": f"Open a ticker page for {symbol}.", "citations": [{"title": symbol, "url": "https://finance.yahoo.com/quote/" + symbol, "domain": "finance.yahoo.com"}],
             "kind": "stock", "label": "Stock lookup", "note": "No stock API key configured. Showing a ticker link instead.", "symbol": symbol}
 
+def _click_db_path() -> Path:
+    return Path(os.environ.get("CLICK_DB_PATH", str(ROOT / "clicks.sqlite3")))
+
+def _click_learning_disabled() -> bool:
+    return os.environ.get("DISABLE_CLICK_LEARNING", "").strip() == "1"
+
+def record_click(query: str, doc_id: int) -> bool:
+    if _click_learning_disabled():
+        return False
+    try:
+        doc_id = int(doc_id)
+    except (TypeError, ValueError):
+        return False
+    if doc_id < 0:
+        return False
+    normalized = (query or "").strip().lower()[:200]
+    if not normalized:
+        return False
+    try:
+        conn = sqlite3.connect(str(_click_db_path()))
+        conn.execute("CREATE TABLE IF NOT EXISTS clicks (query TEXT NOT NULL, doc_id INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (query, doc_id))")
+        conn.execute("INSERT INTO clicks (query, doc_id, count) VALUES (?, ?, 1) ON CONFLICT(query, doc_id) DO UPDATE SET count = count + 1", (normalized, doc_id))
+        conn.commit()
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+def click_counts_for(query: str) -> dict[int, int]:
+    if _click_learning_disabled():
+        return {}
+    normalized = (query or "").strip().lower()[:200]
+    if not normalized:
+        return {}
+    try:
+        conn = sqlite3.connect(str(_click_db_path()))
+        conn.execute("CREATE TABLE IF NOT EXISTS clicks (query TEXT NOT NULL, doc_id INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (query, doc_id))")
+        rows = conn.execute("SELECT doc_id, count FROM clicks WHERE query = ?", (normalized,)).fetchall()
+        conn.close()
+        return {int(row[0]): int(row[1]) for row in rows}
+    except Exception:
+        return {}
+
+def click_boost_factor(query: str, doc_id: int) -> float:
+    if _click_learning_disabled():
+        return 1.0
+    counts = click_counts_for(query)
+    clicks = counts.get(int(doc_id), 0)
+    import math
+    return 1.0 + min(0.25, 0.06 * math.log1p(clicks))
+
 def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     """Answer from Prism Index, plus weather and dictionary answers when asked. Math runs first."""
     limit = max(1, min(int(limit), 100))
@@ -2295,6 +2347,36 @@ class Handler(SimpleHTTPRequestHandler):
         if self._try_serve_gzipped():
             return None
         return super().do_GET()
+
+    _CLICK_RATE: dict[str, float] = {}
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/api/click":
+            return self._send_json({"error": "API endpoint not found."}, 404)
+        if _click_learning_disabled():
+            return self._send_json({"ok": False, "message": "Click learning disabled."}, 403)
+        # Rate limit by IP (in-memory only, never persisted).
+        client_ip = self.client_address[0] if self.client_address else ""
+        now = time.time()
+        last = self._CLICK_RATE.get(client_ip, 0.0)
+        if now - last < 1.0:
+            return self._send_json({"ok": False, "message": "Rate limited."}, 429)
+        self._CLICK_RATE[client_ip] = now
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        length = max(0, min(length, 4096))
+        raw = self.rfile.read(length) if length else b""
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+        except json.JSONDecodeError:
+            return self._send_json({"ok": False, "message": "Invalid JSON."}, 400)
+        query = payload.get("query") if isinstance(payload, dict) else None
+        doc_id = payload.get("doc_id") if isinstance(payload, dict) else None
+        ok = record_click(str(query or ""), doc_id)
+        return self._send_json({"ok": ok})
 
     _GZIP_EXTENSIONS = {".html", ".css", ".js", ".json", ".txt", ".xml", ".svg"}
     _gzip_cache: dict[str, tuple[float, int, bytes]] = {}

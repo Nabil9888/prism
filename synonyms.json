@@ -1,0 +1,24 @@
+{
+  "groups": [
+    ["js", "javascript"],
+    ["ts", "typescript"],
+    ["py", "python"],
+    ["ml", "machine learning"],
+    ["ai", "artificial intelligence"],
+    ["car", "automobile", "vehicle"],
+    ["bd", "bangladesh"],
+    ["uk", "united kingdom", "britain"],
+    ["usa", "united states", "america"],
+    ["pc", "computer", "personal computer"],
+    ["phone", "smartphone", "mobile"],
+    ["tv", "television"],
+    ["db", "database"],
+    ["os", "operating system"],
+    ["cpu", "processor"],
+    ["gpu", "graphics card"],
+    ["ram", "memory"],
+    ["ssd", "solid state drive"],
+    ["url", "link", "web address"],
+    ["doc", "document", "documentation"]
+  ]
+}

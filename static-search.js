@@ -664,7 +664,7 @@
     return snippet;
   }
 
-  function searchPrismIndex(index, query, limit) {
+  function searchPrismIndex(index, query, limit, synonyms) {
     const docs = index.docs || [];
     const postings = index.postings || {};
     if (!docs.length) return [];
@@ -683,7 +683,22 @@
         if (!keys.includes(term)) fuzzyPenalty.set(term, PRISM_FUZZY_PENALTY);
       }
     }
-    if (!termKeys.size && !parsed.phrases.length) return [];
+    const synonymTerms = [];
+    const synonymMap = synonyms || new Map();
+    for (const term of parsed.terms) {
+      if (termKeys.has(term)) continue;
+      const syns = synonymMap.get(term) || [];
+      for (const syn of syns) {
+        const stems = prismWords(String(syn).toLowerCase()).map(porterStem);
+        if (!stems.length) continue;
+        const keys = stems.filter(stem => has(postings, stem));
+        if (keys.length === stems.length && keys.length) {
+          synonymTerms.push([term, keys]);
+          break;
+        }
+      }
+    }
+    if (!termKeys.size && !synonymTerms.length && !parsed.phrases.length) return [];
     let siteIds = null;
     if (parsed.sites.length) {
       siteIds = new Set();
@@ -731,6 +746,25 @@
         }
       }
     }
+    for (const [term, keys] of synonymTerms) {
+      const factor = 0.5 / keys.length;
+      for (const key of keys) {
+        const entries = postings[key] || [];
+        const df = entries.length;
+        if (!df) continue;
+        const idf = Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
+        for (const entry of entries) {
+          const docId = entry[0];
+          const tf = entry[1] * PRISM_TITLE_WEIGHT + entry[2];
+          if (tf <= 0) continue;
+          const dl = docId < lengths.length ? lengths[docId] : avgdl;
+          const denom = tf + PRISM_K1 * (1 - PRISM_B + PRISM_B * dl / Math.max(avgdl, 1));
+          scores.set(docId, (scores.get(docId) || 0) + factor * idf * tf * (PRISM_K1 + 1) / denom);
+          if (!matched.has(docId)) matched.set(docId, new Set());
+          matched.get(docId).add(term);
+        }
+      }
+    }
     const haystacks = new Map();
     const haystack = docId => {
       if (!haystacks.has(docId)) {
@@ -752,6 +786,7 @@
       return true;
     };
     const groups = parsed.groups;
+    const clickCounts = prismClickCounts(query);
     const rank = relaxed => {
       const ranked = [];
       const candidates = scores.size
@@ -794,6 +829,8 @@
         }
         const authority = Number(doc.authority || 0);
         score *= 1 + PRISM_AUTHORITY_WEIGHT * authority;
+        const clicks = clickCounts.get(docId) || 0;
+        if (clicks) score *= 1 + Math.min(0.25, 0.06 * Math.log1p(clicks));
         ranked.push([score, docId]);
       }
       return ranked;
@@ -802,7 +839,7 @@
     if (!ranked.length && groups.length) ranked = rank(true);
     ranked.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
     return ranked.slice(0, limit).map(([score, docId]) => {
-      const doc = {...docs[docId], provider: 'Prism Index', score: Math.round(score * 10000) / 10000};
+      const doc = {...docs[docId], provider: 'Prism Index', score: Math.round(score * 10000) / 10000, doc_id: docId};
       doc.snippet = prismMakeSnippet(doc, parsed);
       return doc;
     });
@@ -842,43 +879,44 @@
     return prismVocabularyCache;
   }
 
+  function prismEditDistance(left, right, limit) {
+    if (Math.abs(left.length - right.length) > limit) return limit + 1;
+    if (left === right) return 0;
+    const len1 = left.length, len2 = right.length;
+    let prev2 = Array.from({length: len2 + 1}, (_, i) => i);
+    let prev1 = Array.from({length: len2 + 1}, (_, i) => i);
+    for (let i = 1; i <= len1; i++) {
+      const cur = [i].concat(new Array(len2).fill(0));
+      for (let j = 1; j <= len2; j++) {
+        const cost = left[i - 1] === right[j - 1] ? 0 : 1;
+        cur[j] = Math.min(prev1[j] + 1, cur[j - 1] + 1, prev1[j - 1] + cost);
+        if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
+          cur[j] = Math.min(cur[j], prev2[j - 2] + 1);
+        }
+      }
+      if (Math.min(...cur) > limit) return limit + 1;
+      prev2 = prev1;
+      prev1 = cur;
+    }
+    const result = prev1[len2];
+    return result <= limit ? result : limit + 1;
+  }
   function prismCorrectWord(word, counts, trie) {
     if (counts.has(word) || word.length < 4 || /^\d+$/.test(word)) return word;
     const limit = word.length <= 5 ? 1 : 2;
-    const big = limit + 1;
-    const width = word.length;
     let best = word;
     let bestScore = 0;
-    const walk = (node, previous, depth) => {
-      for (const [ch, child] of node) {
-        if (ch === '') {
-          const distance = previous[width];
-          if (distance > 0 && distance <= limit) {
-            const [found, count] = child;
-            // A common word that is one edit farther can beat a rare word (phyton -> python, not photon).
-            const score = count / (distance * distance);
-            if (score > bestScore || (score === bestScore && bestScore > 0 && found < best)) {
-              best = found;
-              bestScore = score;
-            }
-          }
-          continue;
+    for (const [candidate, count] of counts) {
+      if (Math.abs(candidate.length - word.length) > limit) continue;
+      const distance = prismEditDistance(word, candidate, limit);
+      if (distance > 0 && distance <= limit) {
+        const score = count / (distance * distance);
+        if (score > bestScore || (score === bestScore && bestScore > 0 && candidate < best)) {
+          best = candidate;
+          bestScore = score;
         }
-        const row = new Array(width + 1).fill(big);
-        row[0] = depth <= limit ? depth : big;
-        const start = Math.max(1, depth - limit);
-        const end = Math.min(width, depth + limit);
-        let rowMin = row[0];
-        for (let col = start; col <= end; col++) {
-          const value = Math.min(big, previous[col] + 1, row[col - 1] + 1,
-            previous[col - 1] + (word[col - 1] === ch ? 0 : 1));
-          row[col] = value;
-          if (value < rowMin) rowMin = value;
-        }
-        if (rowMin <= limit) walk(child, row, depth + 1);
       }
-    };
-    walk(trie, Array.from({length: width + 1}, (_, index) => index), 1);
+    }
     return best;
   }
 
@@ -902,14 +940,86 @@
     return suggestion;
   }
 
+  async function prismLoadSynonyms() {
+    if (prismSynonymsCache) return prismSynonymsCache;
+    try {
+      const response = await fetch('synonyms.json');
+      const data = await response.json();
+      const map = new Map();
+      for (const group of (data.groups || [])) {
+        const tokens = (group || []).map(item => String(item).toLowerCase());
+        for (const token of tokens) {
+          if (!map.has(token)) map.set(token, []);
+          for (const other of tokens) {
+            if (other !== token && !map.get(token).includes(other)) map.get(token).push(other);
+          }
+        }
+      }
+      prismSynonymsCache = map;
+    } catch {
+      prismSynonymsCache = new Map();
+    }
+    return prismSynonymsCache;
+  }
+  function prismClickCounts(query) {
+    const normalized = String(query || '').trim().toLowerCase().slice(0, 200);
+    const result = new Map();
+    if (!normalized) return result;
+    try {
+      const raw = localStorage.getItem('prism-clicks');
+      if (!raw) return result;
+      const data = JSON.parse(raw);
+      const bucket = data && data[normalized];
+      if (bucket && typeof bucket === 'object') {
+        for (const [key, value] of Object.entries(bucket)) result.set(Number(key), Number(value) || 0);
+      }
+    } catch {}
+    return result;
+  }
+  function prismRecordClick(query, docId) {
+    const normalized = String(query || '').trim().toLowerCase().slice(0, 200);
+    if (!normalized) return;
+    const id = Number(docId);
+    if (!Number.isFinite(id) || id < 0) return;
+    let data = {};
+    try { data = JSON.parse(localStorage.getItem('prism-clicks') || '{}'); } catch { data = {}; }
+    if (!data || typeof data !== 'object') data = {};
+    if (!data[normalized] || typeof data[normalized] !== 'object') data[normalized] = {};
+    data[normalized][id] = (Number(data[normalized][id]) || 0) + 1;
+    // cap entries: keep 500 most recent buckets by simple key count
+    const keys = Object.keys(data);
+    if (keys.length > 500) {
+      for (const oldKey of keys.slice(0, keys.length - 500)) delete data[oldKey];
+    }
+    try { localStorage.setItem('prism-clicks', JSON.stringify(data)); } catch {}
+    // server mode: best-effort POST
+    try {
+      fetch('/api/click', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({query: normalized, doc_id: id})}).catch(() => {});
+    } catch {}
+  }
+  window.prismRecordClick = prismRecordClick;
+  window.prismResetLearnedRankings = function () { try { localStorage.removeItem('prism-clicks'); } catch {} };
+  let prismSynonymsCache = null;
   async function prismFallback(query, limit) {
     const index = await loadPrismIndex();
+    const synonyms = await prismLoadSynonyms();
     const started = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    const docs = searchPrismIndex(index, query, limit);
+    let docs = searchPrismIndex(index, query, limit, synonyms);
+    let correctedQuery = null;
+    if (!docs.length) {
+      const suggestion = prismSuggest(index, query);
+      if (suggestion && suggestion.toLowerCase() !== String(query || '').trim().toLowerCase()) {
+        const correctedDocs = searchPrismIndex(index, suggestion, limit, synonyms);
+        if (correctedDocs.length) {
+          correctedQuery = suggestion;
+          docs = correctedDocs;
+        }
+      }
+    }
     const tookMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started) * 10) / 10;
     let answer = null;
     if (docs.length) {
-      const base = extractiveAnswer(docs.slice(0, 5), query);
+      const base = extractiveAnswer(docs.slice(0, 5), correctedQuery || query);
       if (base) {
         answer = {
           ...base,
@@ -919,7 +1029,7 @@
         };
       }
     }
-    return {docs, answer, suggestion: prismSuggest(index, query), called: true, took_ms: tookMs};
+    return {docs, answer, suggestion: correctedQuery ? query : prismSuggest(index, query), corrected_query: correctedQuery, original_query: correctedQuery ? query : null, called: true, took_ms: tookMs};
   }
 
   function cleanDictionaryWord(raw) {

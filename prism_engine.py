@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import sqlite3
 import threading
 import time
 from collections import defaultdict
@@ -78,34 +80,33 @@ def load_index(path: str | Path = INDEX_PATH) -> dict | None:
 
 
 def edit_distance(left: str, right: str, limit: int) -> int:
-    """Levenshtein distance, capped at limit + 1.
+    """Damerau-Levenshtein distance (OSA), capped at limit + 1.
 
-    Only cells within limit steps of the diagonal are checked, and the loop
-    stops as soon as a whole row is above the limit.
+    Adjacent transpositions count as one edit.
     """
     if abs(len(left) - len(right)) > limit:
         return limit + 1
     if left == right:
         return 0
-    width = len(right)
-    big = limit + 1
-    previous = [j if j <= limit else big for j in range(width + 1)]
-    for i, char_left in enumerate(left, 1):
-        current = [big] * (width + 1)
-        current[0] = i if i <= limit else big
-        start = max(1, i - limit)
-        end = min(width, i + limit)
-        row_min = current[0]
-        for j in range(start, end + 1):
-            value = min(big, previous[j] + 1, current[j - 1] + 1,
-                        previous[j - 1] + (0 if char_left == right[j - 1] else 1))
-            current[j] = value
-            if value < row_min:
-                row_min = value
-        if row_min > limit:
-            return big
-        previous = current
-    return previous[-1]
+    # Full matrix is fine for short vocabulary words.
+    len1, len2 = len(left), len(right)
+    # Use two previous rows plus current.
+    prev2 = list(range(len2 + 1))
+    prev1 = [0] * (len2 + 1)
+    # initialize first row
+    for j in range(len2 + 1):
+        prev1[j] = j
+    for i in range(1, len1 + 1):
+        cur = [i] + [0] * len2
+        for j in range(1, len2 + 1):
+            cost = 0 if left[i - 1] == right[j - 1] else 1
+            cur[j] = min(prev1[j] + 1, cur[j - 1] + 1, prev1[j - 1] + cost)
+            if i > 1 and j > 1 and left[i - 1] == right[j - 2] and left[i - 2] == right[j - 1]:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        if min(cur) > limit:
+            return limit + 1
+        prev2, prev1 = prev1, cur
+    return prev1[len2] if prev1[len2] <= limit else limit + 1
 
 
 def resolve_term(postings: dict, term: str) -> list[str]:
@@ -172,40 +173,16 @@ def correct_word(word: str, vocabulary: dict[str, int], trie: dict | None = None
     """Return the closest common word in the index when word is not in it."""
     if word in vocabulary or len(word) < 4 or word.isdigit():
         return word
-    if trie is None:
-        trie = _build_trie(vocabulary)
     limit = 1 if len(word) <= 5 else 2
-    big = limit + 1
-    width = len(word)
     best_word, best_score = word, 0.0
-
-    def walk(node: dict, previous: list[int], depth: int) -> None:
-        nonlocal best_word, best_score
-        for char, child in node.items():
-            if char == "":
-                distance = previous[width]
-                if 0 < distance <= limit:
-                    found, count = child
-                    # A common word that is one edit farther can beat a rare word (phyton -> python, not photon).
-                    score = count / (distance * distance)
-                    if score > best_score or (score == best_score and best_score > 0 and found < best_word):
-                        best_word, best_score = found, score
-                continue
-            row = [big] * (width + 1)
-            row[0] = depth if depth <= limit else big
-            start = max(1, depth - limit)
-            end = min(width, depth + limit)
-            row_min = row[0]
-            for col in range(start, end + 1):
-                value = min(big, previous[col] + 1, row[col - 1] + 1,
-                            previous[col - 1] + (0 if word[col - 1] == char else 1))
-                row[col] = value
-                if value < row_min:
-                    row_min = value
-            if row_min <= limit:
-                walk(child, row, depth + 1)
-
-    walk(trie, list(range(width + 1)), 1)
+    for candidate, count in vocabulary.items():
+        if abs(len(candidate) - len(word)) > limit:
+            continue
+        distance = edit_distance(word, candidate, limit)
+        if 0 < distance <= limit:
+            score = count / (distance * distance)
+            if score > best_score or (score == best_score and best_score > 0 and candidate < best_word):
+                best_word, best_score = candidate, score
     return best_word
 
 
@@ -352,6 +329,61 @@ def make_snippet(doc: dict, parsed: dict) -> str:
     return snippet
 
 
+SYNONYM_PATH = ROOT / "synonyms.json"
+
+def load_synonyms() -> dict[str, list[str]]:
+    """Load synonym groups from synonyms.json."""
+    try:
+        data = json.loads(SYNONYM_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    mapping: dict[str, list[str]] = {}
+    for group in (data.get("groups") if isinstance(data, dict) else []) or []:
+        if not isinstance(group, list):
+            continue
+        tokens = [str(item).strip().lower() for item in group if str(item).strip()]
+        for token in tokens:
+            mapping.setdefault(token, [])
+            for other in tokens:
+                if other != token and other not in mapping[token]:
+                    mapping[token].append(other)
+    return mapping
+
+SYNONYMS = load_synonyms()
+
+def _synonym_terms(parsed_terms, postings):
+    """Return list of (original_term, [synonym_stems]) for expansion."""
+    result = []
+    for term in parsed_terms:
+        if term in postings:
+            continue
+        for synonym in SYNONYMS.get(term, []):
+            stems = [stemmer.stem(word) for word in words(synonym)]
+            if not stems:
+                continue
+            if all(stem in postings for stem in stems):
+                result.append((term, stems))
+                break
+    return result
+
+def _click_db_path():
+    return Path(os.environ.get("CLICK_DB_PATH", str(ROOT / "clicks.sqlite3")))
+
+def _click_counts_for(query: str) -> dict[int, int]:
+    if os.environ.get("DISABLE_CLICK_LEARNING", "").strip() == "1":
+        return {}
+    normalized = (query or "").strip().lower()[:200]
+    if not normalized:
+        return {}
+    try:
+        conn = sqlite3.connect(str(_click_db_path()))
+        conn.execute("CREATE TABLE IF NOT EXISTS clicks (query TEXT NOT NULL, doc_id INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (query, doc_id))")
+        rows = conn.execute("SELECT doc_id, count FROM clicks WHERE query = ?", (normalized,)).fetchall()
+        conn.close()
+        return {int(row[0]): int(row[1]) for row in rows}
+    except Exception:
+        return {}
+
 def search_index(query: str, limit: int = 10, index: dict | None = None) -> list[dict]:
     """Rank indexed pages for a query. Returns result documents with snippets."""
     index = index if index is not None else load_index()
@@ -375,7 +407,8 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
             term_keys[term] = keys
             if term not in keys:
                 fuzzy_penalty[term] = FUZZY_PENALTY
-    if not term_keys and not parsed["phrases"]:
+    synonym_terms = _synonym_terms(parsed["terms"], postings)
+    if not term_keys and not synonym_terms and not parsed["phrases"]:
         return []
 
     sites = parsed["sites"]
@@ -412,6 +445,24 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
     matched: dict[int, set[str]] = defaultdict(set)
     for term, keys in term_keys.items():
         factor = fuzzy_penalty.get(term, 1.0) / len(keys)
+        for key in keys:
+            entries = postings.get(key) or []
+            df = len(entries)
+            if not df:
+                continue
+            idf = math.log(1 + (total_docs - df + 0.5) / (df + 0.5))
+            for entry in entries:
+                doc_id, title_tf, body_tf = entry[0], entry[1], entry[2]
+                tf = title_tf * TITLE_WEIGHT + body_tf
+                if tf <= 0:
+                    continue
+                dl = lengths[doc_id] if doc_id < len(lengths) else avgdl
+                denom = tf + K1 * (1 - B + B * dl / max(avgdl, 1))
+                scores[doc_id] += factor * idf * tf * (K1 + 1) / denom
+                matched[doc_id].add(term)
+
+    for term, keys in synonym_terms:
+        factor = 0.5 / len(keys)
         for key in keys:
             entries = postings.get(key) or []
             df = len(entries)
@@ -501,9 +552,13 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     break
             authority = float(doc.get("authority") or 0.0)
             score *= 1 + AUTHORITY_WEIGHT * authority
+            clicks = click_counts.get(doc_id, 0)
+            if clicks:
+                score *= 1 + min(0.25, 0.06 * math.log1p(clicks))
             ranked.append((score, doc_id))
         return ranked
 
+    click_counts = _click_counts_for(query)
     ranked = rank(relaxed=False)
     if not ranked and groups:
         ranked = rank(relaxed=True)
@@ -514,6 +569,7 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
         doc["provider"] = "Prism Index"
         doc["score"] = round(score, 4)
         doc["snippet"] = make_snippet(doc, parsed)
+        doc["doc_id"] = doc_id
         results.append(doc)
     return results
 
@@ -668,13 +724,29 @@ def search(query: str, limit: int = 10, index: dict | None = None) -> dict:
         return {"query": query, "results": [], "total": 0, "answer": None,
                 "suggestion": None, "took_ms": 0.0}
     results = search_index(query, limit, index)
-    answer = extractive_answer(query, results) if results else None
-    suggestion = suggest(query, index)
+    parsed = parse_query(query)
+    postings = index.get("postings") or {}
+    has_exact = any(term in postings for term in parsed["terms"]) or bool(parsed["phrases"])
+    corrected_query = None
+    if not has_exact:
+        corrected = suggest(query, index)
+        if corrected and corrected != query:
+            corrected_results = search_index(corrected, limit, index)
+            if corrected_results:
+                corrected_query = corrected
+                results = corrected_results
+    if corrected_query:
+        answer = extractive_answer(corrected_query, results) if results else None
+    else:
+        answer = extractive_answer(query, results) if results else None
+    suggestion = None if corrected_query else suggest(query, index)
     return {
         "query": query,
         "results": results,
         "total": len(results),
         "answer": answer,
         "suggestion": suggestion,
+        "corrected_query": corrected_query,
+        "original_query": query if corrected_query else None,
         "took_ms": round((time.perf_counter() - started) * 1000, 1),
     }
