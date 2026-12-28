@@ -236,6 +236,70 @@ export default {
         return json({docs: [], results: []}, 200, {'Cache-Control': 'no-store'});
       }
     }
+    if (url.pathname === '/api/movie') {
+      const title = String(url.searchParams.get('q') || '').trim().slice(0, 200);
+      if (!title) return json({docs: [], answer: null}, 200);
+      const apiKey = (env.TMDB_API_KEY || '').trim();
+      if (!apiKey) return json({docs: [], answer: null}, 200, {'Cache-Control': 'no-store'});
+      try {
+        const searchUrl = 'https://api.themoviedb.org/3/search/movie?query=' + encodeURIComponent(title) + '&api_key=' + encodeURIComponent(apiKey);
+        const searchResponse = await fetch(searchUrl, {signal: AbortSignal.timeout(12000)});
+        if (!searchResponse.ok) return json({docs: [], answer: null}, 200, {'Cache-Control': 'no-store'});
+        const searchPayload = await searchResponse.json();
+        const results = Array.isArray(searchPayload && searchPayload.results) ? searchPayload.results : [];
+        const first = results.length && typeof results[0] === 'object' ? results[0]
+          : (searchPayload && searchPayload.id ? searchPayload : null);
+        const movieId = first && first.id;
+        if (!movieId) return json({docs: [], answer: null}, 200, {'Cache-Control': 'no-store'});
+        const detailUrl = 'https://api.themoviedb.org/3/movie/' + encodeURIComponent(movieId)
+          + '?append_to_response=videos,images,credits&api_key=' + encodeURIComponent(apiKey);
+        const detailResponse = await fetch(detailUrl, {signal: AbortSignal.timeout(12000)});
+        const detailPayload = detailResponse.ok ? await detailResponse.json() : {};
+        const movie = (detailPayload && detailPayload.title) ? detailPayload : (first || {});
+        const titleName = String(movie.title || title).trim();
+        const overview = String(movie.overview || '').trim();
+        const releaseDate = String(movie.release_date || '').trim();
+        const rating = movie.vote_average;
+        const posterPath = movie.poster_path;
+        const posterUrl = posterPath ? 'https://image.tmdb.org/t/p/w500' + posterPath : '';
+        const genres = Array.isArray(movie.genres) ? movie.genres.map(g => g && g.name).filter(Boolean) : [];
+        const videos = movie.videos && Array.isArray(movie.videos.results) ? movie.videos.results : [];
+        let trailer = null;
+        for (const v of videos) {
+          if (v && v.site === 'YouTube' && v.type === 'Trailer') { trailer = v; break; }
+        }
+        if (!trailer) {
+          for (const v of videos) {
+            if (v && v.site === 'YouTube') { trailer = v; break; }
+          }
+        }
+        const trailerUrl = trailer && trailer.key ? 'https://www.youtube.com/watch?v=' + trailer.key : '';
+        const cast = movie.credits && Array.isArray(movie.credits.cast) ? movie.credits.cast : [];
+        const castNames = cast.slice(0, 5).map(c => c && c.name).filter(Boolean);
+        const tmdbUrl = 'https://www.themoviedb.org/movie/' + movieId;
+        const parts = [titleName];
+        if (releaseDate) parts.push('(' + releaseDate.slice(0, 4) + ')');
+        if (rating !== undefined && rating !== null) parts.push('Rating: ' + rating + '/10.');
+        if (genres.length) parts.push('Genres: ' + genres.join(', ') + '.');
+        if (overview) parts.push(overview);
+        if (castNames.length) parts.push('Cast: ' + castNames.join(', ') + '.');
+        const text = parts.join(' ').trim();
+        const doc = {
+          url: tmdbUrl, domain: 'themoviedb.org', title: titleName, description: text.slice(0, 700),
+          published: releaseDate, fetched_at: new Date().toISOString(), provider: 'TMDB',
+        };
+        const answer = {
+          text, kind: 'movie', label: 'Movie info',
+          citations: [{title: titleName, url: tmdbUrl, domain: 'themoviedb.org'}],
+          note: 'Movie details from TMDB. Extra data appended in one request.',
+        };
+        if (posterUrl) answer.poster = posterUrl;
+        if (trailerUrl) answer.trailer = trailerUrl;
+        return json({docs: [doc], answer}, 200, {'Cache-Control': 'public, max-age=3600'});
+      } catch {
+        return json({docs: [], answer: null}, 200, {'Cache-Control': 'no-store'});
+      }
+    }
     if (url.pathname !== '/api/dictionary') return json({error: 'Not found.'}, 404);
 
     const word = cleanWord(url.searchParams.get('word'));

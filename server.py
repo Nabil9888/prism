@@ -913,6 +913,114 @@ def weather_live(query: str) -> dict:
     return live_cache("weather:" + location.lower(), load)
 
 
+def movie_live(query: str) -> dict:
+    """Movie details from TMDB using append_to_response for videos, images and credits."""
+    text = (query or "").strip()
+    match = re.match(r"^(?:movie|movies)\s+(.+)$", text, re.I)
+    if not match:
+        return {"docs": [], "answer": None, "called": False}
+    title = match.group(1).strip(" ?.")
+    if not title or len(title) > 120:
+        return {"docs": [], "answer": None, "called": False}
+    key = os.environ.get("TMDB_API_KEY", "").strip() or os.environ.get("TMDB_READ_ACCESS_TOKEN", "").strip()
+    if not key:
+        return {"docs": [], "answer": None, "called": False}
+
+    def load():
+        search_url = "https://api.themoviedb.org/3/search/movie?query=" + urllib.parse.quote(title) + "&api_key=" + urllib.parse.quote(key)
+        search_payload = {}
+        try:
+            search_payload = json.loads(live_get(search_url, "application/json"))
+        except Exception:
+            search_payload = {}
+        first = {}
+        movie_id = None
+        if isinstance(search_payload, dict):
+            results = search_payload.get("results")
+            if isinstance(results, list) and results and isinstance(results[0], dict):
+                first = results[0]
+                movie_id = first.get("id")
+            elif search_payload.get("id") is not None:
+                first = search_payload
+                movie_id = search_payload.get("id")
+        if movie_id is None:
+            return {"docs": [], "answer": None, "called": True}
+        detail_url = ("https://api.themoviedb.org/3/movie/" + str(movie_id)
+                      + "?append_to_response=videos,images,credits&api_key=" + urllib.parse.quote(key))
+        detail_payload = {}
+        try:
+            detail_payload = json.loads(live_get(detail_url, "application/json"))
+        except Exception:
+            detail_payload = {}
+        movie = detail_payload if isinstance(detail_payload, dict) and detail_payload.get("title") else first
+        if not (isinstance(movie, dict) and movie.get("title")):
+            movie = first if isinstance(first, dict) else {}
+        if not (isinstance(movie, dict) and movie.get("title")):
+            return {"docs": [], "answer": None, "called": True}
+        title_name = str(movie.get("title") or title).strip()
+        overview = str(movie.get("overview") or "").strip()
+        release_date = str(movie.get("release_date") or "").strip()
+        rating = movie.get("vote_average")
+        poster_path = movie.get("poster_path")
+        poster_url = ("https://image.tmdb.org/t/p/w500" + poster_path) if poster_path else ""
+        genres = movie.get("genres")
+        genre_names = []
+        if isinstance(genres, list):
+            for g in genres:
+                if isinstance(g, dict) and g.get("name"):
+                    genre_names.append(str(g.get("name")))
+        videos = []
+        videos_obj = movie.get("videos")
+        if isinstance(videos_obj, dict):
+            videos = videos_obj.get("results") or []
+        trailer = None
+        for v in videos:
+            if isinstance(v, dict) and v.get("site") == "YouTube" and v.get("type") == "Trailer":
+                trailer = v
+                break
+        if trailer is None:
+            for v in videos:
+                if isinstance(v, dict) and v.get("site") == "YouTube":
+                    trailer = v
+                    break
+        trailer_url = ("https://www.youtube.com/watch?v=" + trailer.get("key")) if (isinstance(trailer, dict) and trailer.get("key")) else ""
+        credits = movie.get("credits") if isinstance(movie.get("credits"), dict) else {}
+        cast = credits.get("cast") if isinstance(credits, dict) else []
+        cast_names = []
+        if isinstance(cast, list):
+            for c in cast[:5]:
+                if isinstance(c, dict) and c.get("name"):
+                    cast_names.append(str(c.get("name")))
+        tmdb_url = "https://www.themoviedb.org/movie/" + str(movie_id)
+        parts = [title_name]
+        if release_date:
+            parts.append("(" + release_date[:4] + ")")
+        if rating is not None:
+            parts.append("Rating: " + str(rating) + "/10.")
+        if genre_names:
+            parts.append("Genres: " + ", ".join(genre_names) + ".")
+        if overview:
+            parts.append(overview)
+        if cast_names:
+            parts.append("Cast: " + ", ".join(cast_names) + ".")
+        text = " ".join(parts).strip()
+        doc = live_doc(tmdb_url, title_name, text, release_date, "TMDB")
+        answer = {"text": text,
+                  "citations": [{"title": title_name, "url": tmdb_url, "domain": "themoviedb.org"}],
+                  "kind": "movie", "label": "Movie info",
+                  "note": "Movie details from TMDB. Extra data appended in one request."}
+        if trailer_url:
+            answer["trailer"] = trailer_url
+        if poster_url:
+            answer["poster"] = poster_url
+        return {"docs": [doc] if doc else [], "answer": answer, "called": True}
+    return live_cache("movie:" + title.lower(), load)
+
+# Aliases for compatibility.
+tmdb_live = movie_live
+movies_live = movie_live
+
+
 def _reddit_access_token(client_id: str, client_secret: str) -> str:
     """Get a Reddit OAuth client-credentials token. Return '' on any failure."""
     if not client_id or not client_secret:
@@ -1537,12 +1645,14 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     weather: dict = {}
     dictionary: dict = {}
     reddit: dict = {}
+    movie: dict = {}
     prism_query = dictionary_word(query) or query
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         prism_future = pool.submit(prism_live, prism_query, limit)
         weather_future = pool.submit(weather_live, query)
         dictionary_future = pool.submit(dictionary_live, query, lang)
         reddit_future = pool.submit(reddit_live, query)
+        movie_future = pool.submit(movie_live, query)
         try:
             prism = prism_future.result()
         except Exception as exc:
@@ -1567,6 +1677,12 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
             message = str(exc)[:180] or exc.__class__.__name__
             reddit = {"docs": [], "called": True, "error": message}
             errors.append({"provider": "reddit", "message": message})
+        try:
+            movie = movie_future.result()
+        except Exception as exc:
+            message = str(exc)[:180] or exc.__class__.__name__
+            movie = {"docs": [], "answer": None, "called": True, "error": message}
+            errors.append({"provider": "tmdb", "message": message})
 
     if "error" in prism:
         provider_status.append({"name": "Prism Index", "status": "error", "count": 0, "message": prism["error"]})
@@ -1587,6 +1703,11 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
             provider_status.append({"name": "Reddit", "status": "error", "count": 0, "message": reddit["error"]})
         else:
             provider_status.append({"name": "Reddit", "status": "ok", "count": len(reddit.get("docs") or [])})
+    if movie.get("called"):
+        if "error" in movie:
+            provider_status.append({"name": "TMDB", "status": "error", "count": 0, "message": movie["error"]})
+        elif movie.get("answer"):
+            provider_status.append({"name": "TMDB", "status": "ok", "count": len(movie.get("docs") or [])})
 
     seen_urls = set()
     combined_results = []
@@ -1603,6 +1724,11 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         add_docs(reddit.get("docs") or [])
         results = combined_results[:limit]
         answer, answer_source = weather["answer"], "Live weather"
+    elif movie.get("answer"):
+        add_docs(movie.get("docs") or [])
+        add_docs(reddit.get("docs") or [])
+        results = combined_results[:limit]
+        answer, answer_source = movie["answer"], "Movie info"
     elif dictionary.get("answer"):
         add_docs(prism.get("docs") or [])
         add_docs(reddit.get("docs") or [])
@@ -1614,8 +1740,8 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         results = combined_results[:limit]
         answer = prism.get("answer") if results else None
         answer_source = "Prism Index" if answer else None
-    suggestion = prism.get("suggestion") if (not weather.get("answer") and not dictionary.get("answer")) else None
-    took_ms = prism.get("took_ms", 0.0) if (not weather.get("answer") and not dictionary.get("answer")) else 0.0
+    suggestion = prism.get("suggestion") if (not weather.get("answer") and not movie.get("answer") and not dictionary.get("answer")) else None
+    took_ms = prism.get("took_ms", 0.0) if (not weather.get("answer") and not movie.get("answer") and not dictionary.get("answer")) else 0.0
     return {"query": query, "total": len(results), "results": results, "answer": answer,
             "answer_source": answer_source, "suggestion": suggestion, "providers": provider_status,
             "errors": errors, "took_ms": took_ms}
@@ -1652,7 +1778,7 @@ class Handler(SimpleHTTPRequestHandler):
             index = prism_engine.load_index() or {}
             return self._send_json({
                 "status": "ok", "engine": "Prism Index",
-                "providers": ["Prism Index", "wttr.in", "Dictionary", "Reddit", "Local calculator", "prim"],
+                "providers": ["Prism Index", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "prim"],
                 "index": {
                     "name": index.get("name", "Prism Index"),
                     "version": index.get("version"),
@@ -1784,7 +1910,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self'; "
                          "img-src 'self' data:; media-src 'self' https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
-                          "connect-src 'self' https://wttr.in https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://prism-dict.arefin-nabil-988.workers.dev; "
+                          "connect-src 'self' https://wttr.in https://api.themoviedb.org https://image.tmdb.org https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://prism-dict.arefin-nabil-988.workers.dev; "
                          "base-uri 'self'; form-action 'self'; object-src 'none'")
         super().end_headers()
 

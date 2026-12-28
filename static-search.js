@@ -1276,6 +1276,24 @@
     return {docs: doc ? [doc] : [], answer, called: true};
   }
 
+  async function movieFallback(query) {
+    const match = String(query || '').trim().match(/^(?:movie|movies)\s+(.+)$/i);
+    if (!match) return {docs: [], answer: null, called: false};
+    const title = match[1].trim().replace(/[?.]+$/g, '');
+    if (!title || title.length > 120) return {docs: [], answer: null, called: false};
+    const url = 'https://prism-dict.arefin-nabil-988.workers.dev/api/movie?q=' + encodeURIComponent(title);
+    try {
+      const response = await fetch(url, {headers: {'Accept': 'application/json'}});
+      if (!response.ok) return {docs: [], answer: null, called: true};
+      const payload = await response.json();
+      const docs = Array.isArray(payload && payload.docs) ? payload.docs : [];
+      const answer = payload && payload.answer ? payload.answer : null;
+      return {docs, answer, called: true};
+    } catch (error) {
+      return {docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)};
+    }
+  }
+
   async function redditFallback(query, rawLimit = 20) {
     const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 10, 25));
     try {
@@ -2057,12 +2075,15 @@
 
   /* ---------- Search orchestration ---------- */
 
-  function staticResult(query, limit, dictionary, prism, weather, reddit, errors) {
+  function staticResult(query, limit, dictionary, prism, weather, reddit, movie, errors) {
     let answer = null;
     let answerSource = null;
     if (weather.answer) {
       answer = weather.answer;
       answerSource = 'Live weather';
+    } else if (movie && movie.answer) {
+      answer = movie.answer;
+      answerSource = 'Movie info';
     } else if (dictionary.answer) {
       answer = dictionary.answer;
       answerSource = 'Dictionary';
@@ -2078,6 +2099,7 @@
     const seen = new Set();
     let lists = [];
     if (weather.answer) lists = [weather.docs || [], (reddit && reddit.docs) || []];
+    else if (movie && movie.answer) lists = [(movie.docs || []), (reddit && reddit.docs) || []];
     else lists = [prism.docs || [], weather.docs || [], (reddit && reddit.docs) || []];
     for (const list of lists) {
       for (const doc of list) {
@@ -2087,14 +2109,14 @@
       }
     }
     const results = docs.slice(0, limit);
-    if (!results.length && !(answer && answer.kind === 'dictionary') && !(answer && answer.kind === 'weather')) {
+    if (!results.length && !(answer && answer.kind === 'dictionary') && !(answer && answer.kind === 'weather') && !(answer && answer.kind === 'movie')) {
       answer = null;
       answerSource = null;
     }
     return {
       query, total: results.length, results, answer, answer_source: answerSource,
-      suggestion: (weather.answer || dictionary.answer) ? null : (prism.suggestion || null),
-      providers: [], errors, took_ms: (weather.answer || dictionary.answer) ? 0 : (prism.took_ms || 0)
+      suggestion: (weather.answer || (movie && movie.answer) || dictionary.answer) ? null : (prism.suggestion || null),
+      providers: [], errors, took_ms: (weather.answer || (movie && movie.answer) || dictionary.answer) ? 0 : (prism.took_ms || 0)
     };
   }
 
@@ -2124,23 +2146,26 @@
       .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
     const weatherPromise = weatherFallback(query)
       .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
+    const moviePromise = movieFallback(query)
+      .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
     const redditPromise = redditFallback(query, limit)
       .catch(error => ({docs: [], called: true, error: String(error && error.message || error).slice(0, 180)}));
 
-    const [prism, weather, reddit] = await Promise.all([prismPromise, weatherPromise, redditPromise]);
+    const [prism, weather, movie, reddit] = await Promise.all([prismPromise, weatherPromise, moviePromise, redditPromise]);
     const prismErrors = prism.error ? [{provider: 'Prism Index', message: prism.error}] : [];
     const weatherErrors = weather.error ? [{provider: 'wttr.in', message: weather.error}] : [];
+    const movieErrors = movie.error ? [{provider: 'TMDB', message: movie.error}] : [];
     const redditErrors = reddit.error ? [{provider: 'Reddit', message: reddit.error}] : [];
-    if (typeof onPartial === 'function' && !dictionaryDone && ((prism.docs && prism.docs.length) || weather.answer || (reddit.docs && reddit.docs.length))) {
+    if (typeof onPartial === 'function' && !dictionaryDone && ((prism.docs && prism.docs.length) || weather.answer || (movie && movie.answer) || (reddit.docs && reddit.docs.length))) {
       try {
-        onPartial(staticResult(query, limit, {docs: [], answer: null, called: false}, prism, weather, reddit, [...prismErrors, ...weatherErrors, ...redditErrors]));
+        onPartial(staticResult(query, limit, {docs: [], answer: null, called: false}, prism, weather, reddit, movie, [...prismErrors, ...weatherErrors, ...movieErrors, ...redditErrors]));
       } catch {}
     }
     const dictionary = await dictionaryPromise;
     const errors = [];
     if (dictionary.error) errors.push({provider: 'Dictionary', message: dictionary.error});
-    errors.push(...prismErrors, ...weatherErrors, ...redditErrors);
-    return staticResult(query, limit, dictionary, prism, weather, reddit, errors);
+    errors.push(...prismErrors, ...weatherErrors, ...movieErrors, ...redditErrors);
+    return staticResult(query, limit, dictionary, prism, weather, reddit, movie, errors);
   }
 
   async function prismStaticSuggest(rawQuery, rawLimit = 8) {
