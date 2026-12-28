@@ -646,13 +646,13 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
 
 // Image search (Gemini description + web search, with provider links as fallback).
 (function setupImageSearch() {
-  const input = document.getElementById('image-input');
+  const fileInput = document.getElementById('image-input');
   const button = document.getElementById('image-button');
   const searchBox = document.querySelector('.search-box');
   const preview = document.getElementById('image-preview');
   const links = document.getElementById('image-links');
   const IMAGE_AI_URL = 'https://prism-dict.arefin-nabil-988.workers.dev/api/image';
-  if (!input) return;
+  if (!fileInput) return;
 
   function loadImage(file) {
     return new Promise((resolve, reject) => {
@@ -784,8 +784,8 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
       renderProviderLinks();
     }
   }
-  if (button) button.addEventListener('click', () => input.click());
-  input.addEventListener('change', () => handleFile(input.files && input.files[0]));
+  if (button) button.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => handleFile(fileInput.files && fileInput.files[0]));
   if (searchBox) {
     searchBox.addEventListener('dragover', event => { event.preventDefault(); searchBox.classList.add('dragover'); });
     searchBox.addEventListener('dragleave', () => searchBox.classList.remove('dragover'));

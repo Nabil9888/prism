@@ -5,7 +5,7 @@ compatibility_date = "2026-12-01"
 [vars]
 DAILY_GEMINI_LIMIT = "200"
 # SearXNG instance URL with JSON format enabled, for image search results.
-SEARXNG_URL = ""
+SEARXNG_URL = "https://searx.ascosilinux.com"
 
 [[ratelimits]]
 name = "DICTIONARY_IP_LIMITER"
