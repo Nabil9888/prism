@@ -25,7 +25,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=2"></script>
-  <link rel="stylesheet" href="styles.css?v=59" />
+  <link rel="stylesheet" href="styles.css?v=63" />
 </head>
 <body>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme">
@@ -38,7 +38,7 @@
 
     <div class="search-wrap">
       <form id="search-form" class="search-box" role="search">
-        <input id="query-input" type="search" placeholder="Search…" data-i18n-placeholder="search_placeholder" autocomplete="off" role="combobox" aria-label="Search" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="autocomplete-list" aria-expanded="false" />
+        <input id="query-input" type="search" placeholder="Search…" autocomplete="off" role="combobox" aria-label="Search" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="autocomplete-list" aria-expanded="false" />
         <span class="keycap-hint" aria-hidden="true">/</span>
         <button type="button" id="voice-button" class="mic-button" aria-label="Voice search" aria-pressed="false" title="Voice search (uses browser speech engine)">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3"/></svg>
@@ -46,7 +46,7 @@
         <button type="button" id="image-button" class="image-button" aria-label="Search by image" title="Drop image or click to search by image">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
         </button>
-        <button type="submit" class="search-button" aria-label="Search" data-i18n-aria-label="search_button">
+        <button type="submit" class="search-button" aria-label="Search">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
         </button>
       </form>
@@ -57,21 +57,10 @@
         <img id="image-preview" class="image-preview" hidden alt="Preview" />
         <div id="image-links" class="image-links" hidden></div>
       </div>
-      <div class="translate-wrap">
-        <select id="language-select" aria-label="Language">
-          <option value="" data-i18n="original">Original</option>
-          <option value="en">English</option>
-          <option value="es">Spanish</option>
-          <option value="fr">French</option>
-          <option value="de">German</option>
-          <option value="ar">Arabic</option>
-          <option value="zh">Chinese</option>
-        </select>
-      </div>
     </div>
 
     <section class="trending" id="trending" aria-label="Trending today" hidden>
-      <h2 class="recommendations-label trending-label" data-i18n="trending_today">Trending today</h2>
+      <h2 class="recommendations-label trending-label">Trending today</h2>
       <ul class="recommendation-list trending-list" id="trending-list"></ul>
     </section>
 
@@ -94,25 +83,18 @@
       <p class="results-footer" id="results-footer">Answers are copied or condensed from sources. Check the links.</p>
     </section>
   </main>
-  <div class="offline-badge" id="offline-badge" hidden>Offline mode · searching local index</div>
-  <section class="offline-panel" id="offline-panel" hidden>
-    <h2 data-i18n="offline_storage">Offline storage</h2>
-    <p id="offline-index-info">Index: unknown</p>
-    <p id="offline-pages-info">Saved pages: 0</p>
-    <p id="offline-storage-info">Storage: unknown</p>
-    <button type="button" id="offline-refresh">Refresh index now</button>
-    <button type="button" id="offline-clear">Clear offline cache</button>
-  </section>
-  <button type="button" class="offline-toggle" id="offline-toggle" data-i18n="offline_storage">Offline storage</button>
   <section class="chat-panel" id="chat-panel" hidden>
     <h2>prim chat</h2>
     <div id="chat-messages" class="chat-messages"></div>
     <form id="chat-form" class="chat-form">
-      <input id="chat-input" type="text" placeholder="Ask prim…" />
+      <input id="chat-input" type="text" placeholder="Ask prim…" aria-label="Ask prim" />
+      <button type="button" id="chat-mic" class="chat-mic" aria-label="Ask by voice" aria-pressed="false" title="Ask by voice">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v3"/></svg>
+      </button>
       <button type="submit">Send</button>
     </form>
   </section>
-  <button type="button" class="chat-toggle" id="chat-toggle" data-i18n="chat_with_prim">Chat with prim</button>
+  <button type="button" class="chat-toggle" id="chat-toggle">Chat with prim</button>
   <div class="shortcuts-modal" id="shortcuts-modal" hidden>
     <div class="shortcuts-card" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
       <h2 id="shortcuts-title">Keyboard shortcuts</h2>
@@ -128,27 +110,9 @@
       <button type="button" id="shortcuts-close">Close</button>
     </div>
   </div>
-  <section class="saved-drawer" id="saved-drawer" hidden>
-    <h2 data-i18n="saved_searches">Saved searches</h2>
-    <p data-i18n="sync_optional">Sync is optional. Your saved searches stay on this device unless you enable sync.</p>
-    <input id="saved-filter" type="search" placeholder="Filter saved searches" data-i18n-placeholder="filter_saved" />
-    <div id="saved-list" class="saved-list"></div>
-    <div class="saved-actions">
-      <button type="button" id="saved-export" data-i18n="export_json">Export JSON</button>
-      <button type="button" id="saved-import" data-i18n="import_json">Import JSON</button>
-      <input type="file" id="saved-import-file" hidden accept="application/json" />
-      <button type="button" id="saved-sync-now" data-i18n="sync_now">Sync now</button>
-      <button type="button" id="saved-signout" data-i18n="sign_out">Sign out</button>
-    </div>
-    <div id="sync-status" data-i18n="local_only">Local only</div>
-    <label class="history-toggle" id="history-toggle"><input type="checkbox" id="history-enabled" /> <span data-i18n="enable_history">Enable search history</span></label>
-  </section>
-  <button type="button" class="saved-toggle" id="saved-toggle" data-i18n="saved">Saved</button>
   <div class="toast" id="toast" role="status"></div>
-  <script src="static-search.js?v=28"></script>
-  <div id="lang-switcher-wrap" class="lang-switcher-wrap"></div>
-  <script src="i18n.js"></script>
-  <script src="offline-store.js"></script>
-  <script src="app.js?v=52"></script>
+  <script src="static-search.js?v=29"></script>
+  <script src="prim-static.js?v=2"></script>
+  <script src="app.js?v=58"></script>
 </body>
 </html>

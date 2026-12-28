@@ -6,7 +6,7 @@ const RETRY_AFTER_SECONDS = '60';
 const DEFAULT_DAILY_LIMIT = 200;
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Accept, Content-Type',
   'Vary': 'Origin',
 };
@@ -28,15 +28,20 @@ function buildPrompt(word, language) {
   );
 }
 
-async function askGemini(prompt, env) {
+async function askGemini(prompt, env, image = null) {
   const key = (env.GEMINI_API_KEY || '').trim();
   if (!key) return null;
   const model = (env.GEMINI_MODEL || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  const contentParts = [];
+  if (image && image.mimeType && image.data) {
+    contentParts.push({inline_data: {mime_type: image.mimeType, data: image.data}});
+  }
+  contentParts.push({text: prompt});
   const response = await fetch(GEMINI_API_URL + encodeURIComponent(model) + ':generateContent', {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
     body: JSON.stringify({
-      contents: [{parts: [{text: prompt}]}],
+      contents: [{parts: contentParts}],
       generationConfig: {
         responseMimeType: 'application/json',
         temperature: 0.2,
@@ -51,6 +56,142 @@ async function askGemini(prompt, env) {
   const parts = payload?.candidates?.[0]?.content?.parts || [];
   const entry = JSON.parse(parts.map(part => part?.text || '').join(''));
   return entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
+}
+
+const IMAGE_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/;
+
+function parseImageDataUrl(value) {
+  const match = IMAGE_DATA_URL_RE.exec(String(value || '').trim());
+  if (!match) return null;
+  const ext = match[1].toLowerCase();
+  const mimeType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/' + ext;
+  const data = match[2].replace(/\s+/g, '');
+  if (data.length > 8000000) return null;
+  return {mimeType, data};
+}
+
+function buildImagePrompt() {
+  return (
+    'Look at this image and describe it for a search engine. Use clear, simple English. ' +
+    'Return only JSON with this shape: {"description":"...","query":"...","tags":["..."]}. ' +
+    'description: one or two sentences about what the image shows. ' +
+    'query: a short web search query (2 to 8 words) that finds information or similar images. ' +
+    'tags: up to 5 short keywords.'
+  );
+}
+
+function buildImageAnswer(entry) {
+  if (!entry || typeof entry !== 'object' || typeof entry.description !== 'string') return null;
+  const description = entry.description.trim().slice(0, 1000);
+  if (!description) return null;
+  const query = String(entry.query || '').trim().slice(0, 120);
+  const tags = Array.isArray(entry.tags)
+    ? entry.tags.map(tag => String(tag || '').trim().slice(0, 40)).filter(Boolean).slice(0, 5)
+    : [];
+  return {
+    text: description,
+    query,
+    tags,
+    kind: 'image',
+    label: 'Image search',
+    citations: [],
+    note: 'Image described by Google Gemini. Check the results.',
+  };
+}
+
+async function searxngImageSearch(query, env, limit = 12) {
+  const base = String(env.SEARXNG_URL || '').trim().replace(/\/+$/, '');
+  const cleanQuery = String(query || '').trim().slice(0, 120);
+  if (!base || !cleanQuery) return [];
+  try {
+    const url = base + '/search?' + new URLSearchParams({
+      q: cleanQuery, format: 'json', categories: 'images', safesearch: '1',
+    }).toString();
+    const response = await fetch(url, {
+      headers: {'Accept': 'application/json', 'User-Agent': 'PrismSearch/2.0'},
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) return [];
+    const payload = await response.json();
+    const results = Array.isArray(payload && payload.results) ? payload.results : [];
+    const images = [];
+    for (const item of results) {
+      if (!item || typeof item !== 'object' || images.length >= limit) continue;
+      const page = String(item.url || '').trim();
+      const image = String(item.img_src || item.thumbnail_src || '').trim();
+      let thumb = String(item.thumbnail_src || image).trim();
+      if (!/^https?:\/\//i.test(page) || !/^https?:\/\//i.test(image)) continue;
+      if (!/^https?:\/\//i.test(thumb)) thumb = image;
+      images.push({
+        title: String(item.title || '').trim().slice(0, 200),
+        url: page.slice(0, 500),
+        image: image.slice(0, 500),
+        thumbnail: thumb.slice(0, 500),
+        source: String(item.source || '').trim().slice(0, 120),
+        resolution: String(item.resolution || '').trim().slice(0, 40),
+      });
+    }
+    return images;
+  } catch {
+    return [];
+  }
+}
+
+function cleanPrimContext(value) {
+  if (!Array.isArray(value)) return [];
+  const items = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const url = String(raw.url || '').trim();
+    if (!/^https?:\/\//i.test(url) || url.length > 500) continue;
+    items.push({
+      title: String(raw.title || '').trim().slice(0, 200) || url,
+      url,
+      domain: String(raw.domain || '').trim().slice(0, 120),
+      text: String(raw.text || '').trim().slice(0, 700),
+    });
+    if (items.length >= 6) break;
+  }
+  return items;
+}
+
+function buildPrimPrompt(question, context) {
+  const sources = context.map((item, index) =>
+    `[${index + 1}] ${item.title}\nURL: ${item.url}\n${item.text}`
+  ).join('\n\n');
+  return (
+    'You are prim, the assistant inside Prism Search. Answer the question in clear, simple English. ' +
+    'Use the search results below when they help. Do not invent facts or URLs. ' +
+    'Return only JSON with this shape: {"answer":"...","citation_urls":["..."]}. ' +
+    'citation_urls must contain only URLs from the search results that support the answer. ' +
+    'Keep the answer under 120 words.\n\n' +
+    'Question: ' + JSON.stringify(question) + '\n\n' +
+    'Search results:\n' + (sources || '(none)')
+  );
+}
+
+function buildPrimAnswer(entry, context) {
+  if (!entry || typeof entry !== 'object' || typeof entry.answer !== 'string') return null;
+  const text = entry.answer.trim().slice(0, 4000);
+  if (!text) return null;
+  const byUrl = new Map(context.map(item => [item.url, item]));
+  const citations = [];
+  const seen = new Set();
+  const urls = Array.isArray(entry.citation_urls) ? entry.citation_urls : [];
+  for (const raw of urls) {
+    const url = String(raw || '').trim();
+    if (!url || seen.has(url) || !byUrl.has(url)) continue;
+    seen.add(url);
+    const item = byUrl.get(url);
+    citations.push({title: item.title || url, url, domain: item.domain || ''});
+  }
+  return {
+    text,
+    citations,
+    kind: 'ai',
+    label: 'prim',
+    note: 'Answered by Google Gemini using Prism Index results. Check the cited pages.',
+  };
 }
 
 async function redditAccessToken(clientId, clientSecret) {
@@ -78,16 +219,16 @@ function clientIp(request) {
   return (request.headers.get('CF-Connecting-IP') || '').trim() || 'unknown';
 }
 
-async function checkRateLimit(env, request) {
+async function checkRateLimit(env, request, scope = 'dictionary') {
   const ipLimiter = env.DICTIONARY_IP_LIMITER;
   const globalLimiter = env.DICTIONARY_GLOBAL_LIMITER;
   if (!ipLimiter || typeof ipLimiter.limit !== 'function' || !globalLimiter || typeof globalLimiter.limit !== 'function') {
     return 'unavailable';
   }
   try {
-    const ipResult = await ipLimiter.limit({key: 'dictionary:ip:' + clientIp(request)});
+    const ipResult = await ipLimiter.limit({key: scope + ':ip:' + clientIp(request)});
     if (!ipResult || !ipResult.success) return 'limited';
-    const globalResult = await globalLimiter.limit({key: 'dictionary:global'});
+    const globalResult = await globalLimiter.limit({key: scope + ':global'});
     if (!globalResult || !globalResult.success) return 'limited';
     return 'allowed';
   } catch {
@@ -181,8 +322,96 @@ export class DictionaryDailyBudget {
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers: CORS_HEADERS});
-    if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
     const url = new URL(request.url);
+    if (request.method === 'POST' && url.pathname === '/api/image') {
+      let payload;
+      try { payload = await request.json(); } catch { payload = null; }
+      const image = parseImageDataUrl(payload && payload.image);
+      if (!image) return json({error: 'Invalid image.'}, 400);
+      if (!(env.GEMINI_API_KEY || '').trim()) return json({error: 'Image search unavailable.'}, 502);
+      const limit = await checkRateLimit(env, request, 'image');
+      if (limit === 'limited') {
+        return json({error: 'Too many requests. Try again later.'}, 429, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      if (limit !== 'allowed') {
+        return json({error: 'Image search rate limit unavailable.'}, 503, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      const daily = await consumeDailyBudget(env);
+      if (daily.status === 'limited') {
+        return json({error: 'Daily image search limit reached. Try again tomorrow.'}, 429, {
+          'Retry-After': String(daily.retryAfter || RETRY_AFTER_SECONDS),
+          'Cache-Control': 'no-store',
+        });
+      }
+      if (daily.status !== 'allowed') {
+        return json({error: 'Image search daily budget unavailable.'}, 503, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      try {
+        const entry = await askGemini(buildImagePrompt(), env, image);
+        const answer = buildImageAnswer(entry);
+        if (!answer) return json({error: 'Image search unavailable.'}, 502);
+        if (answer.query) {
+          const images = await searxngImageSearch(answer.query, env);
+          if (images.length) answer.images = images;
+        }
+        return json({answer}, 200, {'Cache-Control': 'no-store'});
+      } catch {
+        return json({error: 'Image search unavailable.'}, 502);
+      }
+    }
+    if (request.method === 'POST' && url.pathname === '/api/prim') {
+      let payload;
+      try { payload = await request.json(); } catch { payload = null; }
+      const question = String(payload && payload.q || '').trim().slice(0, 500);
+      if (!question) return json({error: 'Missing question.'}, 400);
+      if (!(env.GEMINI_API_KEY || '').trim()) return json({error: 'AI answer unavailable.'}, 502);
+      const context = cleanPrimContext(payload && payload.context);
+      const limit = await checkRateLimit(env, request, 'prim');
+      if (limit === 'limited') {
+        return json({error: 'Too many requests. Try again later.'}, 429, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      if (limit !== 'allowed') {
+        return json({error: 'AI answer rate limit unavailable.'}, 503, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      const daily = await consumeDailyBudget(env);
+      if (daily.status === 'limited') {
+        return json({error: 'Daily AI answer limit reached. Try again tomorrow.'}, 429, {
+          'Retry-After': String(daily.retryAfter || RETRY_AFTER_SECONDS),
+          'Cache-Control': 'no-store',
+        });
+      }
+      if (daily.status !== 'allowed') {
+        return json({error: 'AI answer daily budget unavailable.'}, 503, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      try {
+        const entry = await askGemini(buildPrimPrompt(question, context), env);
+        const answer = buildPrimAnswer(entry, context);
+        if (!answer) return json({error: 'AI answer unavailable.'}, 502);
+        return json({answer}, 200, {'Cache-Control': 'no-store'});
+      } catch {
+        return json({error: 'AI answer unavailable.'}, 502);
+      }
+    }
+    if (url.pathname === '/api/prim' || url.pathname === '/api/image') return json({error: 'Method not allowed.'}, 405);
+    if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
     if (url.pathname === '/health') {
       return json({status: 'ok', timestamp: new Date().toISOString(), version: '1'}, 200, {'Cache-Control': 'no-store'});
     }

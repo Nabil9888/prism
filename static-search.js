@@ -512,15 +512,8 @@
         const response = await fetch('prism-index.json?v=4', {headers: {'Accept': 'application/json'}});
         if (!response.ok) throw new Error('Prism Index file not found.');
         const index = await response.json();
-        try { if (window.PrismOfflineStore) await window.PrismOfflineStore.saveIndex(index); } catch {}
         return index;
       } catch (error) {
-        try {
-          if (window.PrismOfflineStore) {
-            const cached = await window.PrismOfflineStore.getIndex();
-            if (cached && cached.index) return cached.index;
-          }
-        } catch {}
         prismIndexPromise = null;
         throw error;
       }

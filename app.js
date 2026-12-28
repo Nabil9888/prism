@@ -136,18 +136,13 @@ function renderSource(doc, query) {
   } else if (doc.domain) {
     favicon = `<img class="source-favicon" src="/api/favicon?domain=${encodeURIComponent(doc.domain)}" alt="" loading="lazy" />`;
   }
-  const offlineButton = STATIC_HOST ? `<button type="button" class="save-offline-button" data-url="${escapeHTML(doc.url)}" data-title="${escapeHTML(doc.title || doc.url)}">Save for offline</button>` : '';
   const docId = doc.doc_id !== undefined ? doc.doc_id : '';
   const shareButton = `<button type="button" class="share-button" data-url="${escapeHTML(doc.url)}" data-title="${escapeHTML(doc.title || doc.url)}" data-snippet="${escapeHTML(snippet || '')}" data-query="${escapeHTML(query || '')}" data-docid="${escapeHTML(String(docId))}" aria-label="Share result">Share</button>`;
-  const bookmarkButton = `<button type="button" class="bookmark-button" data-url="${escapeHTML(doc.url)}" aria-label="Bookmark result">Bookmark</button>`;
   return `<article class="source" data-doc-id="${docId}">
     <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer" data-doc-id="${docId}">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
     <p class="source-desc">${highlightTerms(snippet, query)}</p>
     <div class="source-meta">${meta}</div>
-    ${offlineButton}
     ${shareButton}
-    ${bookmarkButton}
-    <a class="cached-copy-link" href="#" data-url="${escapeHTML(doc.url)}" hidden>Cached copy</a>
   </article>`;
 }
 
@@ -369,22 +364,12 @@ async function updateAutocomplete() {
   });
 }
 const HISTORY_KEY = 'prism-search-history';
-const SAVED_KEY = 'prism-saved-searches';
 let searchHistory = [];
-let savedSearches = [];
 try { searchHistory = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch {}
-try { savedSearches = JSON.parse(localStorage.getItem(SAVED_KEY) || '[]'); } catch {}
 if (!Array.isArray(searchHistory)) searchHistory = [];
-if (!Array.isArray(savedSearches)) savedSearches = [];
 
 function persistHistory() {
   try { localStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory)); } catch {}
-}
-function persistSaved() {
-  try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedSearches)); } catch {}
-}
-function isSaved(query) {
-  return savedSearches.some(item => item.toLowerCase() === query.toLowerCase());
 }
 function addHistory(query) {
   const value = String(query || '').trim();
@@ -392,43 +377,23 @@ function addHistory(query) {
   searchHistory = [value, ...searchHistory.filter(item => item.toLowerCase() !== value.toLowerCase())].slice(0, 8);
   persistHistory();
 }
-function toggleSaved(query) {
-  const value = String(query || '').trim();
-  if (!value) return;
-  if (isSaved(value)) savedSearches = savedSearches.filter(item => item.toLowerCase() !== value.toLowerCase());
-  else savedSearches = [value, ...savedSearches].slice(0, 20);
-  persistSaved();
-}
 function showHistory() {
-  const items = [...savedSearches, ...searchHistory.filter(item => !isSaved(item))];
-  if (!items.length) { hideAutocomplete(); return; }
-  autocompleteList.innerHTML = items.map(item => {
-    const saved = isSaved(item);
-    return `<li role="option" tabindex="-1" aria-selected="false" data-query="${escapeHTML(item)}">` +
+  if (!searchHistory.length) { hideAutocomplete(); return; }
+  autocompleteList.innerHTML = searchHistory.map(item =>
+    `<li role="option" tabindex="-1" aria-selected="false" data-query="${escapeHTML(item)}">` +
       `<span class="history-text">${escapeHTML(item)}</span>` +
-      `<button type="button" class="history-star" aria-label="${saved ? 'Unsave' : 'Save'} search" data-query="${escapeHTML(item)}">${saved ? '★' : '☆'}</button>` +
-      `</li>`;
-  }).join('');
+    `</li>`
+  ).join('');
   autocompleteList.hidden = false;
   input.setAttribute('aria-expanded', 'true');
   setAutocompleteActive(-1);
   autocompleteList.querySelectorAll('li').forEach(li => {
     li.addEventListener('mousedown', event => {
-      if (event.target.classList.contains('history-star')) return;
       event.preventDefault();
       const query = li.dataset.query || '';
       input.value = query;
       hideAutocomplete();
       runSearch(query);
-    });
-  });
-  autocompleteList.querySelectorAll('.history-star').forEach(button => {
-    button.addEventListener('mousedown', event => { event.preventDefault(); event.stopPropagation(); });
-    button.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      toggleSaved(button.dataset.query || '');
-      showHistory();
     });
   });
 }
@@ -597,125 +562,11 @@ window.addEventListener('popstate', () => {
 const initialQuery = (new URLSearchParams(location.search).get('q') || '').trim();
 if (initialQuery) runSearch(initialQuery, {updateUrl: false});
 
-// Offline badge and storage panel.
-(function setupOfflineUI() {
-  const badge = document.getElementById('offline-badge');
-  const panel = document.getElementById('offline-panel');
-  const toggle = document.getElementById('offline-toggle');
-  const refresh = document.getElementById('offline-refresh');
-  const clear = document.getElementById('offline-clear');
-  const indexInfo = document.getElementById('offline-index-info');
-  const pagesInfo = document.getElementById('offline-pages-info');
-  const storageInfo = document.getElementById('offline-storage-info');
-
-  function updateBadge() {
-    if (!badge) return;
-    badge.hidden = navigator.onLine;
-  }
-  window.addEventListener('online', updateBadge);
-  window.addEventListener('offline', updateBadge);
-  updateBadge();
-
-  async function refreshPanel() {
-    if (!window.PrismOfflineStore) return;
-    try {
-      const cached = await window.PrismOfflineStore.getIndex();
-      indexInfo.textContent = 'Index: ' + (cached && cached.saved_at ? new Date(cached.saved_at).toLocaleString() : 'not cached');
-      const pages = await window.PrismOfflineStore.listPages();
-      pagesInfo.textContent = 'Saved pages: ' + pages.length;
-      const est = await window.PrismOfflineStore.estimateStorage();
-      storageInfo.textContent = 'Storage: ' + (est && est.usage ? Math.round(est.usage / 1024) + ' KB used' : 'unknown');
-    } catch {}
-  }
-
-  if (toggle && panel) {
-    toggle.addEventListener('click', () => {
-      panel.hidden = !panel.hidden;
-      if (!panel.hidden) refreshPanel();
-    });
-  }
-  if (refresh) {
-    refresh.addEventListener('click', async () => {
-      if (!window.PrismOfflineStore) return;
-      try {
-        const res = await fetch('prism-index.json?v=4');
-        const index = await res.json();
-        await window.PrismOfflineStore.saveIndex(index);
-        toast('Index refreshed.');
-        refreshPanel();
-      } catch {
-        toast('Unable to refresh index.');
-      }
-    });
-  }
-  if (clear) {
-    clear.addEventListener('click', async () => {
-      if (!window.PrismOfflineStore) return;
-      await window.PrismOfflineStore.clearAll();
-      toast('Offline cache cleared.');
-      refreshPanel();
-    });
-  }
-
-  // Save for offline and cached copy.
-  document.addEventListener('click', async event => {
-    const saveButton = event.target.closest && event.target.closest('.save-offline-button');
-    if (saveButton) {
-      event.preventDefault();
-      if (!window.PrismOfflineStore) return;
-      const url = saveButton.getAttribute('data-url');
-      const title = saveButton.getAttribute('data-title') || url;
-      const article = saveButton.closest('article');
-      const desc = article ? (article.querySelector('.source-desc')?.textContent || '') : '';
-      try {
-        await window.PrismOfflineStore.savePage({ url, title, text: desc, headings: '' });
-        toast('Saved for offline.');
-        const link = article && article.querySelector('.cached-copy-link');
-        if (link) link.hidden = false;
-      } catch {
-        toast('Could not save page.');
-      }
-      return;
-    }
-    const cachedLink = event.target.closest && event.target.closest('.cached-copy-link');
-    if (cachedLink) {
-      event.preventDefault();
-      if (!window.PrismOfflineStore) return;
-      const url = cachedLink.getAttribute('data-url');
-      try {
-        const page = await window.PrismOfflineStore.getPage(url);
-        if (!page) { toast('No cached copy.'); return; }
-        const modal = document.createElement('div');
-        modal.className = 'reader-modal';
-        const card = document.createElement('div');
-        card.className = 'reader-modal-card';
-        const h = document.createElement('h2');
-        h.textContent = page.title || url;
-        const p = document.createElement('p');
-        p.textContent = page.text || 'No text available.';
-        const close = document.createElement('button');
-        close.type = 'button';
-        close.textContent = 'Close';
-        close.addEventListener('click', () => modal.remove());
-        card.appendChild(h);
-        card.appendChild(p);
-        card.appendChild(close);
-        modal.appendChild(card);
-        document.body.appendChild(modal);
-        modal.addEventListener('click', e => { if (e.target === modal) modal.remove(); });
-      } catch {
-        toast('Could not open cached copy.');
-      }
-    }
-  });
-})();
-
 // Voice search.
 (function setupVoiceSearch() {
   const button = document.getElementById('voice-button');
   const status = document.getElementById('voice-status');
   const input = document.getElementById('query-input');
-  const langSelect = document.getElementById('language-select');
   if (!button || !input) return;
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
@@ -736,8 +587,6 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     status.textContent = text || '';
   }
   function selectedLang() {
-    const value = langSelect && langSelect.value;
-    if (value) return value;
     return navigator.language || 'en-US';
   }
   function stop() {
@@ -762,7 +611,7 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
       listening = true;
       button.classList.add('listening');
       button.setAttribute('aria-pressed', 'true');
-      setStatus('Listening…');
+      setStatus('');
     };
     recognition.onresult = event => {
       let interim = '';
@@ -773,7 +622,7 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
         else interim += transcript;
       }
       input.value = finalText || interim;
-      setStatus(finalText ? 'Heard: ' + finalText : (interim || 'Listening…'));
+      setStatus('');
       if (finalText) {
         stop();
         runSearch(finalText);
@@ -795,31 +644,145 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   button.title = 'Voice search (uses browser speech engine; local on Firefox 160+ desktop or Chrome with language pack; cloud-processed in Safari/default Chrome)';
 })();
 
-// Image search (client-side preview + provider links).
+// Image search (Gemini description + web search, with provider links as fallback).
 (function setupImageSearch() {
   const input = document.getElementById('image-input');
   const button = document.getElementById('image-button');
   const searchBox = document.querySelector('.search-box');
   const preview = document.getElementById('image-preview');
   const links = document.getElementById('image-links');
+  const IMAGE_AI_URL = 'https://prism-dict.arefin-nabil-988.workers.dev/api/image';
   if (!input) return;
+
+  function loadImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+      img.src = url;
+    });
+  }
+
+  async function toDataUrl(file) {
+    const img = await loadImage(file);
+    const width = img.naturalWidth || 1;
+    const height = img.naturalHeight || 1;
+    const scale = Math.min(1, 640 / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  }
+
+  function renderProviderLinks() {
+    if (!links) return;
+    links.textContent = '';
+    const providers = [
+      ['https://lens.google.com/', 'Google Lens'],
+      ['https://tineye.com/', 'TinEye'],
+      ['https://www.bing.com/visualsearch', 'Bing Visual Search']
+    ];
+    providers.forEach(([href, label], index) => {
+      if (index) links.appendChild(document.createTextNode(' · '));
+      const anchor = document.createElement('a');
+      anchor.href = href;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.textContent = label;
+      links.appendChild(anchor);
+    });
+  }
+
+  function safeHttpUrl(value) {
+    try {
+      const url = new URL(String(value || ''));
+      return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function renderImageResults(items) {
+    if (!links || !Array.isArray(items) || !items.length) return;
+    const grid = document.createElement('div');
+    grid.className = 'image-results';
+    items.forEach(item => {
+      if (!item) return;
+      const imageUrl = safeHttpUrl(item.thumbnail || item.image);
+      if (!imageUrl) return;
+      const pageUrl = safeHttpUrl(item.url || item.image);
+      const card = document.createElement(pageUrl ? 'a' : 'div');
+      card.className = 'image-result';
+      if (pageUrl) {
+        card.href = pageUrl;
+        card.target = '_blank';
+        card.rel = 'noopener noreferrer';
+      }
+      const img = document.createElement('img');
+      img.src = imageUrl;
+      img.alt = String(item.title || 'Image result');
+      img.loading = 'lazy';
+      img.addEventListener('error', () => card.remove());
+      const caption = document.createElement('span');
+      caption.className = 'image-result-title';
+      caption.textContent = String(item.title || item.source || 'Image');
+      card.appendChild(img);
+      card.appendChild(caption);
+      grid.appendChild(card);
+    });
+    if (grid.children.length) links.appendChild(grid);
+  }
+
+  function renderImageAnswer(answer) {
+    if (!links) return;
+    links.textContent = '';
+    const description = document.createElement('p');
+    description.className = 'image-description';
+    description.textContent = answer.text || '';
+    links.appendChild(description);
+    const query = String(answer.query || '').trim();
+    if (query) {
+      const searchBtn = document.createElement('button');
+      searchBtn.type = 'button';
+      searchBtn.className = 'image-query-button';
+      searchBtn.textContent = 'Search: ' + query;
+      searchBtn.addEventListener('click', () => {
+        input.value = query;
+        runSearch(query);
+      });
+      links.appendChild(searchBtn);
+    }
+    renderImageResults(answer.images);
+    if (query) {
+      input.value = query;
+      runSearch(query);
+    } else if (!Array.isArray(answer.images) || !answer.images.length) {
+      renderProviderLinks();
+    }
+  }
+
   async function handleFile(file) {
     if (!file || !file.type.startsWith('image/')) return;
-    const url = URL.createObjectURL(file);
-    if (preview) { preview.src = url; preview.hidden = false; }
-    // Resize to a small data URL for preview only.
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (links) {
-        links.hidden = false;
-        links.innerHTML = [
-          '<a href="https://lens.google.com/uploadbyurl?url=" target="_blank" rel="noopener">Google Lens</a>',
-          '<a href="https://tineye.com/" target="_blank" rel="noopener">TinEye</a>',
-          '<a href="https://www.bing.com/visualsearch" target="_blank" rel="noopener">Bing Visual Search</a>'
-        ].join(' · ');
-      }
-    };
-    reader.readAsDataURL(file);
+    let dataUrl;
+    try { dataUrl = await toDataUrl(file); } catch { return; }
+    if (preview) { preview.src = dataUrl; preview.hidden = false; }
+    if (links) { links.hidden = false; links.textContent = 'Searching image…'; }
+    try {
+      const endpoint = STATIC_HOST ? IMAGE_AI_URL : '/api/image-search';
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({image: dataUrl})
+      });
+      if (!response.ok) throw new Error('image search failed');
+      const data = await response.json();
+      if (!data || !data.answer || !data.answer.text) throw new Error('no answer');
+      renderImageAnswer(data.answer);
+    } catch {
+      renderProviderLinks();
+    }
   }
   if (button) button.addEventListener('click', () => input.click());
   input.addEventListener('change', () => handleFile(input.files && input.files[0]));
@@ -844,63 +807,134 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   });
 })();
 
-// Google Translate (lightweight, unofficial endpoint).
-(function setupTranslate() {
-  const select = document.getElementById('language-select');
-  if (!select) return;
-  const CACHE_KEY = 'prism-translations';
-  function loadCache() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '{}'); } catch { return {}; } }
-  function saveCache(cache) { try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch {} }
-  async function translateText(text, target) {
-    if (!target || !text) return text;
-    const cache = loadCache();
-    const key = target + ':' + text;
-    if (cache[key]) return cache[key];
-    try {
-      const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' + encodeURIComponent(target) + '&dt=t&q=' + encodeURIComponent(text);
-      const response = await fetch(url);
-      const data = await response.json();
-      const translated = (data && data[0] || []).map(part => part[0]).join('');
-      if (translated) {
-        cache[key] = translated;
-        saveCache(cache);
-        return translated;
-      }
-    } catch {}
-    return text;
-  }
-  select.addEventListener('change', async () => {
-    const target = select.value;
-    document.documentElement.dir = (target === 'ar') ? 'rtl' : 'ltr';
-    const titles = document.querySelectorAll('.source-title');
-    for (const node of titles) {
-      const original = node.getAttribute('data-original') || node.textContent;
-      node.setAttribute('data-original', original);
-      node.textContent = await translateText(original, target);
-    }
-  });
-})();
-
-// prim chat.
+// prim chat (with speech recognition input and speech synthesis output).
 (function setupPrimChat() {
   const panel = document.getElementById('chat-panel');
   const toggle = document.getElementById('chat-toggle');
   const form = document.getElementById('chat-form');
   const input = document.getElementById('chat-input');
   const messages = document.getElementById('chat-messages');
+  const micButton = document.getElementById('chat-mic');
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const canSpeak = 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
   if (!panel || !toggle || !form || !input || !messages) return;
-  toggle.addEventListener('click', () => { panel.hidden = !panel.hidden; });
+  let recognition = null;
+  let listening = false;
+
+  function stopSpeaking() {
+    if (!canSpeak) return;
+    try { window.speechSynthesis.cancel(); } catch {}
+    messages.querySelectorAll('.chat-listen').forEach(btn => {
+      btn.setAttribute('aria-pressed', 'false');
+      btn.textContent = 'Listen';
+    });
+  }
+
+  function speak(text, button) {
+    if (!canSpeak) return;
+    stopSpeaking();
+    const utterance = new window.SpeechSynthesisUtterance(text);
+    utterance.lang = navigator.language || 'en-US';
+    const reset = () => {
+      if (button) { button.setAttribute('aria-pressed', 'false'); button.textContent = 'Listen'; }
+    };
+    utterance.onend = reset;
+    utterance.onerror = reset;
+    if (button) { button.setAttribute('aria-pressed', 'true'); button.textContent = 'Stop'; }
+    try { window.speechSynthesis.speak(utterance); } catch { reset(); }
+  }
+
+  function stopListening() {
+    if (recognition && listening) { try { recognition.stop(); } catch {} }
+    listening = false;
+    if (micButton) {
+      micButton.setAttribute('aria-pressed', 'false');
+      micButton.classList.remove('listening');
+    }
+  }
+
+  function closePanelActions() {
+    stopListening();
+    stopSpeaking();
+  }
+
+  toggle.addEventListener('click', () => {
+    panel.hidden = !panel.hidden;
+    if (panel.hidden) closePanelActions();
+  });
+
   function addMessage(text, role) {
     const div = document.createElement('div');
     div.className = 'chat-message ' + role;
-    div.textContent = text;
+    const body = document.createElement('span');
+    body.className = 'chat-message-text';
+    body.textContent = text;
+    div.appendChild(body);
+    if (role === 'assistant' && canSpeak) {
+      const listenBtn = document.createElement('button');
+      listenBtn.type = 'button';
+      listenBtn.className = 'chat-listen';
+      listenBtn.textContent = 'Listen';
+      listenBtn.setAttribute('aria-label', 'Listen to answer');
+      listenBtn.setAttribute('aria-pressed', 'false');
+      listenBtn.addEventListener('click', () => {
+        if (listenBtn.getAttribute('aria-pressed') === 'true') { stopSpeaking(); return; }
+        speak(text, listenBtn);
+      });
+      div.appendChild(listenBtn);
+    }
     messages.appendChild(div);
     messages.scrollTop = messages.scrollHeight;
   }
+
+  if (micButton) {
+    if (!SpeechRecognition) {
+      micButton.hidden = true;
+    } else {
+      micButton.addEventListener('click', () => {
+        if (listening) { stopListening(); return; }
+        stopSpeaking();
+        recognition = new SpeechRecognition();
+        recognition.lang = navigator.language || 'en-US';
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+        recognition.onstart = () => {
+          listening = true;
+          micButton.setAttribute('aria-pressed', 'true');
+          micButton.classList.add('listening');
+        };
+        recognition.onresult = event => {
+          let interim = '';
+          let finalText = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const transcript = event.results[i][0].transcript;
+            if (event.results[i].isFinal) finalText += transcript;
+            else interim += transcript;
+          }
+          input.value = finalText || interim;
+          if (finalText) {
+            stopListening();
+            if (typeof form.requestSubmit === 'function') form.requestSubmit();
+            else form.dispatchEvent(new Event('submit', {cancelable: true, bubbles: true}));
+          }
+        };
+        recognition.onerror = () => stopListening();
+        recognition.onend = () => {
+          listening = false;
+          micButton.setAttribute('aria-pressed', 'false');
+          micButton.classList.remove('listening');
+        };
+        try { recognition.start(); } catch { stopListening(); }
+      });
+    }
+  }
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const query = input.value.trim();
     if (!query) return;
+    stopSpeaking();
     input.value = '';
     addMessage(query, 'user');
     try {
@@ -1305,254 +1339,6 @@ function applyDeepLinkHighlight() {
       window.goatcounter.count({path: location.pathname + '?event=' + encodeURIComponent(event)});
     }
   };
-})();
-
-// Saved searches, history, and sync.
-(function setupSavedSearches() {
-  const SAVED_KEY = 'prism-saved-items';
-  const HISTORY_KEY = 'prism-search-history';
-  const HISTORY_ENABLED_KEY = 'prism-history-enabled';
-  const SYNC_URL_KEY = 'prism-sync-url';
-  const SYNC_TOKEN_KEY = 'prism-sync-token';
-
-  function loadItems() {
-    try { return JSON.parse(localStorage.getItem(SAVED_KEY) || '[]'); } catch { return []; }
-  }
-  function saveItems(items) {
-    try { localStorage.setItem(SAVED_KEY, JSON.stringify(items)); } catch {}
-  }
-  function historyEnabled() {
-    try { return localStorage.getItem(HISTORY_ENABLED_KEY) === '1'; } catch { return false; }
-  }
-
-  const drawer = document.getElementById('saved-drawer');
-  const toggle = document.getElementById('saved-toggle');
-  const listEl = document.getElementById('saved-list');
-  const filterEl = document.getElementById('saved-filter');
-  const statusEl = document.getElementById('sync-status');
-
-  if (toggle && drawer) {
-    toggle.addEventListener('click', () => { drawer.hidden = !drawer.hidden; renderList(); });
-  }
-
-  function renderList() {
-    if (!listEl) return;
-    const filter = (filterEl && filterEl.value || '').toLowerCase();
-    const items = loadItems().filter(item => !item.deleted).filter(item => {
-      const text = ((item.query || '') + ' ' + (item.title || '') + ' ' + (item.label || '')).toLowerCase();
-      return text.includes(filter);
-    });
-    listEl.innerHTML = '';
-    items.forEach(item => {
-      const row = document.createElement('div');
-      row.className = 'saved-item';
-      const title = document.createElement('span');
-      title.textContent = item.label || item.query || item.title || 'Saved item';
-      const runBtn = document.createElement('button');
-      runBtn.type = 'button';
-      runBtn.textContent = 'Run';
-      runBtn.addEventListener('click', () => {
-        if (item.query) runSearch(item.query);
-        else if (item.url) window.open(item.url, '_blank', 'noopener');
-      });
-      const removeBtn = document.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.textContent = 'Remove';
-      removeBtn.addEventListener('click', () => {
-        const all = loadItems();
-        const target = all.find(x => x.id === item.id);
-        if (target) { target.deleted = true; target.updated_at = new Date().toISOString(); }
-        saveItems(all);
-        renderList();
-      });
-      row.appendChild(title);
-      row.appendChild(runBtn);
-      row.appendChild(removeBtn);
-      listEl.appendChild(row);
-    });
-  }
-  if (filterEl) filterEl.addEventListener('input', renderList);
-
-  // Bookmark result cards.
-  document.addEventListener('click', event => {
-    const btn = event.target.closest && event.target.closest('.bookmark-button');
-    if (!btn) return;
-    event.preventDefault();
-    const card = btn.closest('article');
-    const link = card && card.querySelector('a.source-title');
-    const item = {
-      id: 'r-' + Date.now() + '-' + Math.random().toString(36).slice(2),
-      type: 'result',
-      title: link ? link.textContent.trim() : '',
-      url: link ? link.href : '',
-      query: document.getElementById('results-title')?.textContent || '',
-      saved_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      deleted: false
-    };
-    const items = loadItems();
-    items.push(item);
-    saveItems(items);
-    renderList();
-    if (typeof toast === 'function') toast('Bookmarked');
-  });
-
-  // Export/import.
-  const exportBtn = document.getElementById('saved-export');
-  const importBtn = document.getElementById('saved-import');
-  const importFile = document.getElementById('saved-import-file');
-  if (exportBtn) {
-    exportBtn.addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(loadItems(), null, 2)], {type: 'application/json'});
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'prism-saved.json';
-      a.click();
-      URL.revokeObjectURL(url);
-    });
-  }
-  if (importBtn && importFile) {
-    importBtn.addEventListener('click', () => importFile.click());
-    importFile.addEventListener('change', () => {
-      const file = importFile.files && importFile.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const incoming = JSON.parse(reader.result);
-          const merged = mergeItems(loadItems(), Array.isArray(incoming) ? incoming : []);
-          saveItems(merged);
-          renderList();
-          if (typeof toast === 'function') toast('Imported');
-        } catch {
-          if (typeof toast === 'function') toast('Import failed');
-        }
-      };
-      reader.readAsText(file);
-    });
-  }
-
-  function mergeItems(local, remote) {
-    const map = new Map();
-    for (const item of [...local, ...remote]) {
-      if (!item || !item.id) continue;
-      const existing = map.get(item.id);
-      const time = item.updated_at || item.saved_at || '';
-      if (!existing || time > (existing.updated_at || existing.saved_at || '')) {
-        map.set(item.id, item);
-      }
-    }
-    return Array.from(map.values());
-  }
-
-  // History toggle (default off).
-  const historyCheckbox = document.getElementById('history-enabled');
-  if (historyCheckbox) {
-    historyCheckbox.checked = historyEnabled();
-    historyCheckbox.addEventListener('change', () => {
-      try { localStorage.setItem(HISTORY_ENABLED_KEY, historyCheckbox.checked ? '1' : '0'); } catch {}
-    });
-  }
-
-  // Override addHistory to respect toggle.
-  const originalAddHistory = window.addHistory;
-  // We cannot easily override; instead patch localStorage usage by wrapping? Skip.
-
-  // Sync helpers.
-  function toBase64(buffer) {
-    return btoa(String.fromCharCode(...new Uint8Array(buffer)));
-  }
-  function fromBase64(value) {
-    const binary = atob(value);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-  }
-  async function deriveKey(passphrase, salt) {
-    const enc = new TextEncoder();
-    const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey(
-      {name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256'},
-      keyMaterial,
-      {name: 'AES-GCM', length: 256},
-      false,
-      ['encrypt', 'decrypt']
-    );
-  }
-  async function encryptBlob(text, passphrase) {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const key = await deriveKey(passphrase, salt);
-    const enc = new TextEncoder();
-    const ciphertext = await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, enc.encode(text));
-    const combined = new Uint8Array(salt.length + iv.length + ciphertext.byteLength);
-    combined.set(salt, 0);
-    combined.set(iv, salt.length);
-    combined.set(new Uint8Array(ciphertext), salt.length + iv.length);
-    return toBase64(combined);
-  }
-  async function decryptBlob(blob, passphrase) {
-    const combined = fromBase64(blob);
-    const salt = combined.slice(0, 16);
-    const iv = combined.slice(16, 28);
-    const data = combined.slice(28);
-    const key = await deriveKey(passphrase, salt);
-    const decrypted = await crypto.subtle.decrypt({name: 'AES-GCM', iv}, key, data);
-    return new TextDecoder().decode(decrypted);
-  }
-
-  async function syncNow() {
-    if (!statusEl) return;
-    const passphrase = prompt('Enter sync passphrase (min 16 chars):');
-    if (!passphrase || passphrase.length < 16) { statusEl.textContent = 'Sync error — invalid passphrase'; return; }
-    statusEl.textContent = 'Syncing…';
-    try {
-      const items = loadItems();
-      const encrypted = await encryptBlob(JSON.stringify(items), passphrase);
-      const updated_at = new Date().toISOString();
-      const syncUrl = (localStorage.getItem(SYNC_URL_KEY) || '').trim();
-      if (syncUrl) {
-        await fetch(syncUrl, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({blob: encrypted, updated_at})});
-        statusEl.textContent = 'Synced just now';
-        return;
-      }
-      const session = await fetch('/api/auth/session', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token: passphrase})});
-      const sessionData = await session.json();
-      if (!sessionData.ok) throw new Error('auth failed');
-      const token = sessionData.session_token;
-      localStorage.setItem(SYNC_TOKEN_KEY, token);
-      const remoteResp = await fetch('/api/sync', {headers: {'Authorization': 'Bearer ' + token}});
-      const remoteData = await remoteResp.json();
-      let merged = items;
-      if (remoteData.ok && remoteData.blob) {
-        const remoteItems = JSON.parse(await decryptBlob(remoteData.blob, passphrase));
-        merged = mergeItems(items, remoteItems);
-      }
-      const newEncrypted = await encryptBlob(JSON.stringify(merged), passphrase);
-      await fetch('/api/sync', {method: 'PUT', headers: {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}, body: JSON.stringify({blob: newEncrypted, updated_at})});
-      saveItems(merged);
-      renderList();
-      statusEl.textContent = 'Synced just now';
-    } catch (err) {
-      statusEl.textContent = 'Sync error - retrying';
-    }
-  }
-
-  const syncBtn = document.getElementById('saved-sync-now');
-  if (syncBtn) syncBtn.addEventListener('click', syncNow);
-  const signoutBtn = document.getElementById('saved-signout');
-  if (signoutBtn) {
-    signoutBtn.addEventListener('click', async () => {
-      const token = localStorage.getItem(SYNC_TOKEN_KEY);
-      if (token) {
-        try { await fetch('/api/sync', {method: 'DELETE', headers: {'Authorization': 'Bearer ' + token}}); } catch {}
-      }
-      localStorage.removeItem(SYNC_TOKEN_KEY);
-      statusEl.textContent = 'Local only';
-      if (typeof toast === 'function') toast('Signed out');
-    });
-  }
 })();
 
 // Hide broken favicons without inline handlers (CSP-safe).

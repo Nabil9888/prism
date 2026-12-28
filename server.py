@@ -566,14 +566,18 @@ def apiverve_pronunciation(word: str) -> str:
     return clean_live_text(str(data.get("pronounciation") or data.get("pronunciation") or ""), 80)
 
 
-def _gemini_json(prompt: str) -> dict | None:
+def _gemini_json(prompt: str, image: dict | None = None) -> dict | None:
     """Ask Gemini for a JSON object. Return None on any failure so callers can fall back."""
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
         return None
     model = os.environ.get("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip() or GEMINI_DEFAULT_MODEL
+    parts = []
+    if isinstance(image, dict) and image.get("mime_type") and image.get("data"):
+        parts.append({"inline_data": {"mime_type": image["mime_type"], "data": image["data"]}})
+    parts.append({"text": prompt})
     body = {
-        "contents": [{"parts": [{"text": prompt}]}],
+        "contents": [{"parts": parts}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2,
                              "maxOutputTokens": 800, "thinkingConfig": {"thinkingBudget": 0}},
     }
@@ -618,6 +622,149 @@ def gemini_dictionary_answer(word: str, language: str = "en") -> dict | None:
     answer["citations"] = []
     answer["note"] = "AI-assisted definitions from Google Gemini. Check a trusted dictionary or source for exact meanings."
     return answer
+
+
+IMAGE_DATA_URL_RE = re.compile(r"^data:image/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)$")
+
+
+def _parse_image_data_url(value: str) -> tuple[str, str] | None:
+    """Return (mime_type, base64 data) for a supported image data URL, else None."""
+    match = IMAGE_DATA_URL_RE.match(str(value or "").strip())
+    if not match:
+        return None
+    ext = match.group(1).lower()
+    mime_type = "image/jpeg" if ext in ("jpg", "jpeg") else "image/" + ext
+    data = re.sub(r"\s+", "", match.group(2))
+    if len(data) > 8_000_000:
+        return None
+    return mime_type, data
+
+
+def gemini_image_search(image_data_url: str) -> dict | None:
+    """Describe an image and suggest a web search query with Gemini."""
+    parsed = _parse_image_data_url(image_data_url)
+    if not parsed:
+        return None
+    mime_type, data = parsed
+    prompt = (
+        "Look at this image and describe it for a search engine. Use clear, simple English. "
+        'Return only JSON with this shape: {"description":"...","query":"...","tags":["..."]}. '
+        "description: one or two sentences about what the image shows. "
+        "query: a short web search query (2 to 8 words) that finds information or similar images. "
+        "tags: up to 5 short keywords."
+    )
+    entry = _gemini_json(prompt, {"mime_type": mime_type, "data": data})
+    if not isinstance(entry, dict):
+        return None
+    description = str(entry.get("description") or "").strip()[:1000]
+    if not description:
+        return None
+    query = str(entry.get("query") or "").strip()[:120]
+    tags = [str(tag).strip()[:40] for tag in (entry.get("tags") or []) if str(tag).strip()][:5]
+    return {
+        "text": description, "query": query, "tags": tags, "kind": "image", "label": "Image search",
+        "citations": [], "note": "Image described by Google Gemini. Check the results.",
+    }
+
+
+def searxng_image_search(query: str, limit: int = 12) -> list[dict]:
+    """Fetch image results from a SearXNG instance (SEARXNG_URL with JSON enabled)."""
+    base = os.environ.get("SEARXNG_URL", "").strip().rstrip("/")
+    query = (query or "").strip()[:120]
+    if not base or not query:
+        return []
+    params = urllib.parse.urlencode({"q": query, "format": "json", "categories": "images", "safesearch": "1"})
+    try:
+        payload = json.loads(live_get(base + "/search?" + params, accept="application/json"))
+    except Exception:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    images = []
+    for item in payload.get("results") or []:
+        if not isinstance(item, dict) or len(images) >= limit:
+            continue
+        page = str(item.get("url") or "").strip()
+        image = str(item.get("img_src") or item.get("thumbnail_src") or "").strip()
+        thumb = str(item.get("thumbnail_src") or image).strip()
+        if not page.startswith(("http://", "https://")) or not image.startswith(("http://", "https://")):
+            continue
+        if not thumb.startswith(("http://", "https://")):
+            thumb = image
+        images.append({
+            "title": str(item.get("title") or "").strip()[:200],
+            "url": page[:500],
+            "image": image[:500],
+            "thumbnail": thumb[:500],
+            "source": str(item.get("source") or "").strip()[:120],
+            "resolution": str(item.get("resolution") or "").strip()[:40],
+        })
+    return images
+
+
+def _prim_context(query: str) -> tuple[list[dict], dict]:
+    try:
+        result = prism_engine.search(query, 8)
+    except Exception:
+        return [], {}
+    if not isinstance(result, dict):
+        return [], {}
+    context = []
+    for doc in (result.get("results") or [])[:6]:
+        if not isinstance(doc, dict):
+            continue
+        url = str(doc.get("url") or "").strip()
+        if not url:
+            continue
+        body = " ".join(str(doc.get(key) or "") for key in ("snippet", "description", "text"))
+        context.append({
+            "title": str(doc.get("title") or url)[:200],
+            "url": url[:500],
+            "domain": str(doc.get("domain") or "")[:120],
+            "text": " ".join(body.split())[:700],
+        })
+    return context, result
+
+
+def gemini_prim_answer(question: str) -> dict | None:
+    """Ask Gemini to answer a prim chat question from Prism Index results."""
+    question = (question or "").strip()
+    if not question:
+        return None
+    context, _ = _prim_context(question)
+    sources = "\n\n".join(
+        f"[{index}] {item['title']}\nURL: {item['url']}\n{item['text']}"
+        for index, item in enumerate(context, 1)
+    )
+    prompt = (
+        "You are prim, the assistant inside Prism Search. Answer the question in clear, simple English. "
+        "Use the search results below when they help. Do not invent facts or URLs. "
+        'Return only JSON with this shape: {"answer":"...","citation_urls":["..."]}. '
+        "citation_urls must contain only URLs from the search results that support the answer. "
+        "Keep the answer under 120 words.\n\n"
+        f"Question: {json.dumps(question, ensure_ascii=False)}\n\n"
+        f"Search results:\n{sources or '(none)'}"
+    )
+    entry = _gemini_json(prompt)
+    if not isinstance(entry, dict):
+        return None
+    text = str(entry.get("answer") or "").strip()[:4000]
+    if not text:
+        return None
+    by_url = {item["url"]: item for item in context}
+    citations = []
+    seen = set()
+    for raw in entry.get("citation_urls") or []:
+        url = str(raw or "").strip()
+        if not url or url in seen or url not in by_url:
+            continue
+        seen.add(url)
+        item = by_url[url]
+        citations.append({"title": item["title"], "url": url, "domain": item["domain"]})
+    return {
+        "text": text, "citations": citations, "kind": "ai", "label": "prim",
+        "note": "Answered by Google Gemini using Prism Index results. Check the cited pages.",
+    }
 
 
 def build_idiom_answer(word: str) -> dict | None:
@@ -2633,9 +2780,11 @@ class Handler(SimpleHTTPRequestHandler):
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
             try:
-                text = prim.answer(query)
-                answer = {"text": text, "citations": [], "kind": "ai", "label": "prim",
-                          "note": "Answered by prim, a small neural model built from scratch."}
+                answer = gemini_prim_answer(query)
+                if not answer:
+                    text = prim.answer(query)
+                    answer = {"text": text, "citations": [], "kind": "ai", "label": "prim",
+                              "note": "Answered by prim, a small neural model built from scratch."}
                 return self._send_json({"query": query, "answer": answer})
             except Exception as exc:
                 return self._send_json({"error": f"prim failed: {exc}"}, 500)
@@ -2760,6 +2909,32 @@ class Handler(SimpleHTTPRequestHandler):
             latency = payload.get("latency_ms")
             ok = record_metric(event, key, latency)
             return self._send_json({"ok": ok})
+        if parsed.path == "/api/image-search":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            length = max(0, min(length, 12 * 1024 * 1024))
+            raw = self.rfile.read(length) if length else b""
+            try:
+                payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+            except json.JSONDecodeError:
+                return self._send_json({"ok": False, "error": "Invalid JSON."}, 400)
+            image = payload.get("image") if isinstance(payload, dict) else None
+            if not isinstance(image, str) or not image:
+                return self._send_json({"ok": False, "error": "Missing image."}, 400)
+            if not _parse_image_data_url(image):
+                return self._send_json({"ok": False, "error": "Invalid image."}, 400)
+            if not os.environ.get("GEMINI_API_KEY", "").strip():
+                return self._send_json({"ok": False, "error": "Image search unavailable."}, 503)
+            answer = gemini_image_search(image)
+            if not answer:
+                return self._send_json({"ok": False, "error": "Image search unavailable."}, 502)
+            if answer.get("query"):
+                images = searxng_image_search(answer["query"])
+                if images:
+                    answer["images"] = images
+            return self._send_json({"ok": True, "answer": answer})
         if parsed.path != "/api/click":
             return self._send_json({"error": "API endpoint not found."}, 404)
         if _click_learning_disabled():
@@ -2854,7 +3029,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self'; "
                          "manifest-src 'self'; worker-src 'self'; "
-                         "img-src 'self' data:; media-src 'self' https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
+                         "img-src 'self' data: https:; media-src 'self' https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
                           "connect-src 'self' https://wttr.in https://api.themoviedb.org https://image.tmdb.org https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://api.frankfurter.dev https://prism-dict.arefin-nabil-988.workers.dev; "
                          "base-uri 'self'; form-action 'self'; object-src 'none'")
         super().end_headers()

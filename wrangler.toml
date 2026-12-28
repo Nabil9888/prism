@@ -4,6 +4,8 @@ compatibility_date = "2026-12-01"
 
 [vars]
 DAILY_GEMINI_LIMIT = "200"
+# SearXNG instance URL with JSON format enabled, for image search results.
+SEARXNG_URL = ""
 
 [[ratelimits]]
 name = "DICTIONARY_IP_LIMITER"

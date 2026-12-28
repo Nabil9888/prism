@@ -686,6 +686,113 @@ class GeminiDictionaryTests(unittest.TestCase):
         self.assertIn("Free Dictionary API", result["answer"]["note"])
 
 
+class GeminiPrimTests(unittest.TestCase):
+    def test_gemini_prim_answer_uses_search_context_and_keeps_only_known_citations(self):
+        doc = {"title": "Photosynthesis", "url": "https://example.org/p",
+               "domain": "example.org", "snippet": "Plants use sunlight to make food."}
+        entry = {"answer": "Plants use sunlight to make food.",
+                 "citation_urls": ["https://example.org/p", "https://evil.example/x"]}
+        with patch.object(server.prism_engine, "search", return_value={"results": [doc]}), \
+             patch.object(server, "_gemini_json", return_value=entry) as gemini:
+            answer = server.gemini_prim_answer("how do plants make food")
+        prompt = gemini.call_args[0][0]
+        self.assertIn("Photosynthesis", prompt)
+        self.assertIn("https://example.org/p", prompt)
+        self.assertEqual(answer["text"], "Plants use sunlight to make food.")
+        self.assertEqual(answer["kind"], "ai")
+        self.assertEqual(answer["label"], "prim")
+        self.assertEqual(len(answer["citations"]), 1)
+        self.assertEqual(answer["citations"][0]["url"], "https://example.org/p")
+        self.assertIn("Google Gemini", answer["note"])
+
+    def test_gemini_prim_answer_returns_none_for_bad_or_missing_reply(self):
+        with patch.object(server.prism_engine, "search", return_value={"results": []}), \
+             patch.object(server, "_gemini_json", return_value=None):
+            self.assertIsNone(server.gemini_prim_answer("how do plants make food"))
+        with patch.object(server.prism_engine, "search", side_effect=AssertionError("search should not run")):
+            self.assertIsNone(server.gemini_prim_answer("   "))
+
+
+class GeminiImageSearchTests(unittest.TestCase):
+    def test_image_search_sends_inline_image_and_builds_answer(self):
+        image = "data:image/png;base64,iVBORw0KGgo="
+        captured = {}
+
+        def fake_gemini(prompt, img=None):
+            captured["prompt"] = prompt
+            captured["image"] = img
+            return {"description": "A red fox stands in snow.", "query": "red fox snow",
+                    "tags": ["fox", "snow"]}
+
+        with patch.object(server, "_gemini_json", side_effect=fake_gemini):
+            answer = server.gemini_image_search(image)
+        self.assertEqual(captured["image"]["mime_type"], "image/png")
+        self.assertEqual(captured["image"]["data"], "iVBORw0KGgo=")
+        self.assertEqual(answer["text"], "A red fox stands in snow.")
+        self.assertEqual(answer["query"], "red fox snow")
+        self.assertEqual(answer["kind"], "image")
+        self.assertEqual(answer["tags"], ["fox", "snow"])
+
+    def test_image_search_rejects_bad_data_and_missing_reply(self):
+        with patch.object(server, "_gemini_json", side_effect=AssertionError("Gemini should not run")):
+            self.assertIsNone(server.gemini_image_search("data:text/plain;base64,aGk="))
+            self.assertIsNone(server.gemini_image_search("https://example.org/x.png"))
+        with patch.object(server, "_gemini_json", return_value={"description": ""}):
+            self.assertIsNone(server.gemini_image_search("data:image/jpeg;base64,aGk="))
+
+    def test_searxng_image_search_parses_and_filters_results(self):
+        payload = {"results": [
+            {"title": "Fox in snow", "url": "https://example.org/fox",
+             "img_src": "https://img.example.org/fox.jpg",
+             "thumbnail_src": "https://img.example.org/fox-thumb.jpg",
+             "source": "Example", "resolution": "800x600"},
+            {"title": "Bad page", "url": "javascript:alert(1)", "img_src": "https://img.example.org/x.jpg"},
+            {"title": "Bad image", "url": "https://example.org/x", "img_src": "javascript:alert(1)"},
+        ]}
+        with patch.dict(os.environ, {"SEARXNG_URL": "http://127.0.0.1:8888/"}, clear=False), \
+             patch.object(server, "live_get", return_value=json.dumps(payload)) as live:
+            images = server.searxng_image_search("red fox snow")
+        url = live.call_args[0][0]
+        self.assertIn("http://127.0.0.1:8888/search?", url)
+        self.assertIn("categories=images", url)
+        self.assertIn("format=json", url)
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0]["title"], "Fox in snow")
+        self.assertEqual(images[0]["url"], "https://example.org/fox")
+        self.assertEqual(images[0]["thumbnail"], "https://img.example.org/fox-thumb.jpg")
+        self.assertEqual(images[0]["image"], "https://img.example.org/fox.jpg")
+        with patch.dict(os.environ, {"SEARXNG_URL": ""}, clear=False), \
+             patch.object(server, "live_get", side_effect=AssertionError("network should not run")):
+            self.assertEqual(server.searxng_image_search("red fox snow"), [])
+        with patch.dict(os.environ, {"SEARXNG_URL": "http://127.0.0.1:8888"}, clear=False), \
+             patch.object(server, "live_get", side_effect=OSError("offline")):
+            self.assertEqual(server.searxng_image_search("red fox snow"), [])
+
+    def test_gemini_json_includes_inline_image_part(self):
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return json.dumps({"candidates": [{"content": {"parts": [{"text": "{}"}]}}]}).encode("utf-8")
+
+        def fake_urlopen(request, timeout=0):
+            captured["body"] = json.loads(request.data.decode("utf-8"))
+            return FakeResponse()
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False), \
+             patch.object(server.urllib.request, "urlopen", side_effect=fake_urlopen):
+            server._gemini_json("describe", {"mime_type": "image/png", "data": "aGk="})
+        parts = captured["body"]["contents"][0]["parts"]
+        self.assertEqual(parts[0]["inline_data"], {"mime_type": "image/png", "data": "aGk="})
+        self.assertEqual(parts[1]["text"], "describe")
+
+
 class StaticDictionaryProxyTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_cloudflare_worker_uses_hidden_key_and_rejects_bad_input(self):
@@ -734,6 +841,128 @@ process.stdout.write(JSON.stringify({
         self.assertFalse(payload["bodyHasKey"])
         self.assertEqual(payload["missingKeyStatus"], 502)
         self.assertEqual(payload["badWordStatus"], 400)
+        self.assertEqual(payload["optionsStatus"], 204)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_cloudflare_worker_image_endpoint_uses_gemini_and_rate_limits(self):
+        script = r"""
+import worker from './worker/worker.js';
+const entry = {description: 'A red fox stands in snow.', query: 'red fox snow', tags: ['fox', 'snow']};
+const calls = [];
+const searxCalls = [];
+globalThis.fetch = async (url, options) => {
+  const target = String(url);
+  if (target.includes('/search?')) {
+    searxCalls.push(target);
+    return new Response(JSON.stringify({results: [{title: 'Fox', url: 'https://example.org/fox',
+      img_src: 'https://img.example.org/fox.jpg', thumbnail_src: 'https://img.example.org/thumb.jpg',
+      source: 'Example', resolution: '800x600'}]}), {
+      status: 200, headers: {'Content-Type': 'application/json'}
+    });
+  }
+  calls.push({url: target, body: JSON.parse(options.body)});
+  return new Response(JSON.stringify({candidates: [{content: {parts: [{text: JSON.stringify(entry)}]}}]}), {
+    status: 200, headers: {'Content-Type': 'application/json'}
+  });
+};
+const makeRequest = body => new Request(
+  'https://prism-dict.arefin-nabil-988.workers.dev/api/image',
+  {method: 'POST', headers: {Origin: 'https://nabil9888.github.io', 'CF-Connecting-IP': '203.0.113.9', 'Content-Type': 'application/json'},
+   body: JSON.stringify(body)}
+);
+const ipKeys = [];
+const allow = {limit: async () => ({success: true})};
+const track = {limit: async ({key}) => { ipKeys.push(key); return {success: true}; }};
+const allowDaily = {idFromName: name => name, get: () => ({fetch: async () => new Response(JSON.stringify({allowed: true}), {status: 200, headers: {'Content-Type': 'application/json'}})})};
+const env = {GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'gemini-test', SEARXNG_URL: 'http://127.0.0.1:8888/', DICTIONARY_IP_LIMITER: track, DICTIONARY_GLOBAL_LIMITER: allow, DICTIONARY_DAILY_BUDGET: allowDaily};
+const ok = await worker.fetch(makeRequest({image: 'data:image/png;base64,aGk='}), env);
+const body = await ok.json();
+const badImage = await worker.fetch(makeRequest({image: 'not-a-data-url'}), env);
+const missingKey = await worker.fetch(makeRequest({image: 'data:image/png;base64,aGk='}), {GEMINI_API_KEY: ''});
+const getNotAllowed = await worker.fetch(new Request('https://prism-dict.arefin-nabil-988.workers.dev/api/image'), env);
+process.stdout.write(JSON.stringify({
+  status: ok.status, answer: body.answer, ipKeys, searxCalls,
+  parts: calls[0] && calls[0].body.contents[0].parts,
+  badImageStatus: badImage.status,
+  missingKeyStatus: missingKey.status, getStatus: getNotAllowed.status
+}));
+"""
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], 200)
+        self.assertEqual(payload["answer"]["text"], "A red fox stands in snow.")
+        self.assertEqual(payload["answer"]["query"], "red fox snow")
+        self.assertEqual(len(payload["answer"]["images"]), 1)
+        self.assertEqual(payload["answer"]["images"][0]["thumbnail"], "https://img.example.org/thumb.jpg")
+        self.assertEqual(len(payload["searxCalls"]), 1)
+        self.assertIn("http://127.0.0.1:8888/search?", payload["searxCalls"][0])
+        self.assertIn("categories=images", payload["searxCalls"][0])
+        self.assertIn("format=json", payload["searxCalls"][0])
+        self.assertEqual(payload["parts"][0]["inline_data"], {"mime_type": "image/png", "data": "aGk="})
+        self.assertTrue(payload["parts"][1]["text"].startswith("Look at this image"))
+        self.assertIn("image:ip:203.0.113.9", payload["ipKeys"])
+        self.assertEqual(payload["badImageStatus"], 400)
+        self.assertEqual(payload["missingKeyStatus"], 502)
+        self.assertEqual(payload["getStatus"], 405)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_cloudflare_worker_prim_endpoint_uses_gemini_and_rate_limits(self):
+        script = r"""
+import worker from './worker/worker.js';
+const entry = {answer: 'Plants use sunlight to make food.',
+  citation_urls: ['https://example.org/p', 'https://evil.example/x']};
+const calls = [];
+globalThis.fetch = async (url, options) => {
+  calls.push({url: String(url), headers: options.headers});
+  return new Response(JSON.stringify({candidates: [{content: {parts: [{text: JSON.stringify(entry)}]}}]}), {
+    status: 200, headers: {'Content-Type': 'application/json'}
+  });
+};
+const makeRequest = (path, method, body) => new Request(
+  'https://prism-dict.arefin-nabil-988.workers.dev' + path,
+  {method, headers: {Origin: 'https://nabil9888.github.io', 'CF-Connecting-IP': '203.0.113.7', 'Content-Type': 'application/json'},
+   body: body === undefined ? undefined : JSON.stringify(body)}
+);
+const ipKeys = [];
+const allow = {limit: async () => ({success: true})};
+const track = {limit: async ({key}) => { ipKeys.push(key); return {success: true}; }};
+const allowDaily = {idFromName: name => name, get: () => ({fetch: async () => new Response(JSON.stringify({allowed: true}), {status: 200, headers: {'Content-Type': 'application/json'}})})};
+const env = {GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'gemini-test', DICTIONARY_IP_LIMITER: track, DICTIONARY_GLOBAL_LIMITER: allow, DICTIONARY_DAILY_BUDGET: allowDaily};
+const ok = await worker.fetch(makeRequest('/api/prim', 'POST', {
+  q: 'how do plants make food',
+  context: [{title: 'Photosynthesis', url: 'https://example.org/p', domain: 'example.org', text: 'Plants use sunlight.'}]
+}), env);
+const body = await ok.json();
+const missing = await worker.fetch(makeRequest('/api/prim', 'POST', {q: 'hi'}), {GEMINI_API_KEY: ''});
+const getNotAllowed = await worker.fetch(makeRequest('/api/prim?q=hi', 'GET'), env);
+const options = await worker.fetch(makeRequest('/api/prim', 'OPTIONS'), env);
+process.stdout.write(JSON.stringify({
+  status: ok.status, answer: body.answer, geminiUrl: calls[0] && calls[0].url,
+  keyOk: Boolean(calls[0] && calls[0].headers['x-goog-api-key'] === 'test-key'),
+  bodyHasKey: JSON.stringify(body).includes('test-key'), ipKeys,
+  missingStatus: missing.status, getStatus: getNotAllowed.status, optionsStatus: options.status
+}));
+"""
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], 200)
+        self.assertEqual(payload["answer"]["text"], "Plants use sunlight to make food.")
+        self.assertEqual(len(payload["answer"]["citations"]), 1)
+        self.assertEqual(payload["answer"]["citations"][0]["url"], "https://example.org/p")
+        self.assertIn("/models/gemini-test:generateContent", payload["geminiUrl"])
+        self.assertTrue(payload["keyOk"])
+        self.assertFalse(payload["bodyHasKey"])
+        self.assertIn("prim:ip:203.0.113.7", payload["ipKeys"])
+        self.assertEqual(payload["missingStatus"], 502)
+        self.assertEqual(payload["getStatus"], 405)
         self.assertEqual(payload["optionsStatus"], 204)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")

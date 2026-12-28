@@ -1,12 +1,12 @@
-const CACHE_NAME = 'prism-static-v60';
+const CACHE_NAME = 'prism-static-v67';
 const PAGE = './index.html';
 const ASSET_PATHS = [
   './styles.css',
   './theme.js',
   './app.js',
   './static-search.js',
-  './offline-store.js',
-  './i18n.js',
+  './prim-static.js',
+  './prim-model.json',
   './offline.html',
   './logo.svg',
   './icons/icon-192.png',

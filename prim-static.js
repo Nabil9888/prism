@@ -3,6 +3,7 @@
   'use strict';
 
   const PRIM_NOTE = 'Answered by prim, a small trained model built from the Prism Index. Check the cited page.';
+  const PRIM_AI_URL = 'https://prism-dict.arefin-nabil-988.workers.dev/api/prim';
   const PRIM_CHAT = {
     'hi': 'Hello. Ask me about something in the Prism Index.',
     'hello': 'Hi. Ask me about something in the Prism Index.',
@@ -103,18 +104,42 @@
     ];
   }
 
+  async function askPrimAI(query, docs) {
+    try {
+      const context = (docs || []).slice(0, 6).map(doc => ({
+        title: String(doc.title || doc.url || ''),
+        url: String(doc.url || ''),
+        domain: String(doc.domain || ''),
+        text: ((doc.snippet || doc.description || '') + ' ' + (doc.text || '')).trim().slice(0, 700)
+      })).filter(item => /^https?:\/\//i.test(item.url));
+      const response = await fetch(PRIM_AI_URL, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({q: query, context})
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      const answer = data && data.answer;
+      return answer && typeof answer.text === 'string' && answer.text.trim() ? answer : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
   async function prismStaticAsk(question) {
     const query = String(question || '').trim();
     if (!query) return reply('Ask me a question about a topic in the Prism Index.');
     const chatKey = query.toLowerCase().replace(/[?!.]+$/g, '').trim();
     if (has(PRIM_CHAT, chatKey)) return reply(PRIM_CHAT[chatKey]);
     try {
-      const [model, result] = await Promise.all([
-        loadModel(),
-        typeof window.prismStaticSearch === 'function' ? window.prismStaticSearch(query, 8) : Promise.resolve(null)
-      ]);
+      const result = typeof window.prismStaticSearch === 'function'
+        ? await window.prismStaticSearch(query, 8)
+        : null;
       const docs = (result && (result.results || result.docs)) || [];
+      const ai = await askPrimAI(query, docs);
+      if (ai) return ai;
       if (!docs.length) return reply('I could not find anything about that in the Prism Index.');
+      const model = await loadModel();
       const qVec = encode(query, model);
       let best = null;
       docs.slice(0, 6).forEach((doc, rank) => {
