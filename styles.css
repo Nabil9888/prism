@@ -937,6 +937,16 @@ body {
 .chat-close:hover { background: var(--button-muted); color: var(--text); }
 .chat-close:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
 
+.chat-engine-info {
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.chat-engine-info strong { color: var(--strong); font-weight: 600; }
 .chat-messages {
   flex: 1;
   min-height: 0;
