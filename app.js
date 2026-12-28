@@ -451,6 +451,16 @@ document.querySelectorAll('.recommendation-chip').forEach(chip => {
   });
 });
 
+const recommendations = document.getElementById('recommendations');
+const recommendationsToggle = document.getElementById('recommendations-toggle');
+if (recommendations && recommendationsToggle) {
+  recommendationsToggle.addEventListener('click', () => {
+    const expanded = recommendations.classList.toggle('expanded');
+    recommendationsToggle.setAttribute('aria-expanded', String(expanded));
+    recommendationsToggle.textContent = expanded ? 'Show fewer' : 'More searches';
+  });
+}
+
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch(() => {});
