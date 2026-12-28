@@ -1180,3 +1180,96 @@ function applyDeepLinkHighlight() {
     } catch {}
   });
 })();
+
+// PWA install prompt.
+(function setupInstallPrompt() {
+  const SNOOZE_KEY = 'prism-install-snooze';
+  function snoozed() {
+    try {
+      const until = Number(localStorage.getItem(SNOOZE_KEY) || 0);
+      return Date.now() < until;
+    } catch { return false; }
+  }
+  function snooze() {
+    try { localStorage.setItem(SNOOZE_KEY, String(Date.now() + 30 * 24 * 60 * 60 * 1000)); } catch {}
+  }
+  if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) return;
+  if (snoozed()) return;
+
+  let deferredPrompt = null;
+  let engaged = false;
+  function markEngaged() { engaged = true; maybeShow(); }
+
+  const banner = document.createElement('div');
+  banner.className = 'install-banner';
+  banner.hidden = true;
+  banner.innerHTML = '';
+  const text = document.createElement('span');
+  text.textContent = 'Install Prism as an app';
+  const installBtn = document.createElement('button');
+  installBtn.type = 'button';
+  installBtn.textContent = 'Install';
+  const dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.textContent = 'Dismiss';
+  banner.appendChild(text);
+  banner.appendChild(installBtn);
+  banner.appendChild(dismissBtn);
+  document.body.appendChild(banner);
+
+  function maybeShow() {
+    if (!engaged) return;
+    if (snoozed()) return;
+    // iOS Safari hint
+    const isIosSafari = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream && !window.navigator.standalone;
+    if (isIosSafari) {
+      banner.hidden = false;
+      text.textContent = 'Tap Share → Add to Home Screen to install Prism.';
+      installBtn.hidden = true;
+      return;
+    }
+    if (deferredPrompt) banner.hidden = false;
+  }
+
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    deferredPrompt = event;
+    maybeShow();
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredPrompt = null;
+    banner.hidden = true;
+  });
+
+  installBtn.addEventListener('click', async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    try {
+      const choice = await deferredPrompt.userChoice;
+      if (choice && choice.outcome === 'dismissed') snooze();
+    } catch {}
+    deferredPrompt = null;
+    banner.hidden = true;
+  });
+  dismissBtn.addEventListener('click', () => {
+    banner.hidden = true;
+    snooze();
+  });
+
+  // engagement: after first completed search
+  const originalRunSearch = window.runSearch;
+  // hook by listening for results render via MutationObserver on source-list
+  const sourceList = document.getElementById('source-list');
+  if (sourceList) {
+    const obs = new MutationObserver(() => {
+      if (sourceList.children.length) markEngaged();
+    });
+    obs.observe(sourceList, { childList: true });
+  }
+  // 2nd visit tracking
+  try {
+    const visits = Number(localStorage.getItem('prism-visits') || 0) + 1;
+    localStorage.setItem('prism-visits', String(visits));
+    if (visits >= 2) markEngaged();
+  } catch {}
+})();

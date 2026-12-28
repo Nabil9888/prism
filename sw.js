@@ -8,9 +8,10 @@ const ASSET_PATHS = [
   './offline-store.js',
   './offline.html',
   './logo.svg',
-  './icon-192.png',
-  './icon-512.png',
-  './icon-maskable-512.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+  './icons/apple-touch-icon.png',
 ];
 const CORE_ASSETS = ['./manifest.webmanifest'];
 

@@ -2341,6 +2341,17 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"query": query, "answer": answer})
             except Exception as exc:
                 return self._send_json({"error": f"prim failed: {exc}"}, 500)
+        if parsed.path == "/manifest.webmanifest" or parsed.path.endswith(".webmanifest"):
+            candidate = Path(self.translate_path(parsed.path))
+            if not candidate.is_file():
+                return self._send_json({"error": "Not found."}, 404)
+            raw = candidate.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return None
         if parsed.path == "/sw.js":
             candidate = Path(self.translate_path(parsed.path))
             if not candidate.is_file():
@@ -2458,6 +2469,7 @@ class Handler(SimpleHTTPRequestHandler):
         # (weather and dictionary are contacted by the browser in static mode).
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self'; style-src 'self'; "
+                         "manifest-src 'self'; worker-src 'self'; "
                          "img-src 'self' data:; media-src 'self' https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com; "
                           "connect-src 'self' https://wttr.in https://api.themoviedb.org https://image.tmdb.org https://api.opendictionary.dev https://upload.wikimedia.org https://freedictionaryapi.com https://api.frankfurter.dev https://prism-dict.arefin-nabil-988.workers.dev; "
                          "base-uri 'self'; form-action 'self'; object-src 'none'")
