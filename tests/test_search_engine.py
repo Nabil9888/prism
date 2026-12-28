@@ -690,7 +690,7 @@ class GeminiPrimTests(unittest.TestCase):
     def test_gemini_prim_answer_uses_search_context_and_keeps_only_known_citations(self):
         doc = {"title": "Photosynthesis", "url": "https://example.org/p",
                "domain": "example.org", "snippet": "Plants use sunlight to make food."}
-        entry = {"answer": "Plants use sunlight to make food.",
+        entry = {"answer": "Google Gemini says plants use sunlight to make food.",
                  "citation_urls": ["https://example.org/p", "https://evil.example/x"]}
         with patch.object(server.prism_engine, "search", return_value={"results": [doc]}), \
              patch.object(server, "_gemini_json", return_value=entry) as gemini:
@@ -698,7 +698,8 @@ class GeminiPrimTests(unittest.TestCase):
         prompt = gemini.call_args[0][0]
         self.assertIn("Photosynthesis", prompt)
         self.assertIn("https://example.org/p", prompt)
-        self.assertEqual(answer["text"], "Plants use sunlight to make food.")
+        self.assertEqual(answer["text"], "prim says plants use sunlight to make food.")
+        self.assertNotIn("Gemini", answer["text"])
         self.assertEqual(answer["kind"], "ai")
         self.assertEqual(answer["label"], "prim")
         self.assertEqual(len(answer["citations"]), 1)
@@ -916,7 +917,7 @@ process.stdout.write(JSON.stringify({
     def test_cloudflare_worker_prim_endpoint_uses_gemini_and_rate_limits(self):
         script = r"""
 import worker from './worker/worker.js';
-const entry = {answer: 'Plants use sunlight to make food.',
+const entry = {answer: 'Gemini says plants use sunlight to make food.',
   citation_urls: ['https://example.org/p', 'https://evil.example/x']};
 const calls = [];
 globalThis.fetch = async (url, options) => {
@@ -941,13 +942,14 @@ const ok = await worker.fetch(makeRequest('/api/prim', 'POST', {
 }), env);
 const body = await ok.json();
 const missing = await worker.fetch(makeRequest('/api/prim', 'POST', {q: 'hi'}), {GEMINI_API_KEY: ''});
-const getNotAllowed = await worker.fetch(makeRequest('/api/prim?q=hi', 'GET'), env);
+const getFallback = await worker.fetch(makeRequest('/api/prim?q=hi', 'GET'), env);
 const options = await worker.fetch(makeRequest('/api/prim', 'OPTIONS'), env);
 process.stdout.write(JSON.stringify({
   status: ok.status, answer: body.answer, geminiUrl: calls[0] && calls[0].url,
   keyOk: Boolean(calls[0] && calls[0].headers['x-goog-api-key'] === 'test-key'),
   bodyHasKey: JSON.stringify(body).includes('test-key'), ipKeys,
-  missingStatus: missing.status, getStatus: getNotAllowed.status, optionsStatus: options.status
+  missingStatus: missing.status, getStatus: getFallback.status, optionsStatus: options.status,
+  getAnswer: (await getFallback.clone().json()).answer && (await getFallback.clone().json()).answer.text
 }));
 """
         completed = subprocess.run(
@@ -957,7 +959,8 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(completed.returncode, 0, completed.stderr)
         payload = json.loads(completed.stdout)
         self.assertEqual(payload["status"], 200)
-        self.assertEqual(payload["answer"]["text"], "Plants use sunlight to make food.")
+        self.assertEqual(payload["answer"]["text"], "prim says plants use sunlight to make food.")
+        self.assertNotIn("Gemini", payload["answer"]["text"])
         self.assertEqual(len(payload["answer"]["citations"]), 1)
         self.assertEqual(payload["answer"]["citations"][0]["url"], "https://example.org/p")
         self.assertIn("/models/gemini-test:generateContent", payload["geminiUrl"])
@@ -965,8 +968,9 @@ process.stdout.write(JSON.stringify({
         self.assertFalse(payload["bodyHasKey"])
         self.assertIn("prim:ip:203.0.113.7", payload["ipKeys"])
         self.assertEqual(payload["missingStatus"], 502)
-        self.assertEqual(payload["getStatus"], 405)
+        self.assertEqual(payload["getStatus"], 200)
         self.assertEqual(payload["optionsStatus"], 204)
+        self.assertEqual(payload["getAnswer"], "prim says plants use sunlight to make food.")
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_cloudflare_worker_rate_limits_uncached_gemini_calls(self):

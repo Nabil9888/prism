@@ -172,9 +172,13 @@ function buildPrimPrompt(question, context) {
   );
 }
 
+function primifyText(text) {
+  return String(text || '').replace(/\b(?:google\s+gemini|gemini)\b/gi, 'prim');
+}
+
 function buildPrimAnswer(entry, context) {
   if (!entry || typeof entry !== 'object' || typeof entry.answer !== 'string') return null;
-  const text = entry.answer.trim().slice(0, 4000);
+  const text = primifyText(entry.answer.trim()).slice(0, 4000);
   if (!text) return null;
   const byUrl = new Map(context.map(item => [item.url, item]));
   const citations = [];
@@ -370,9 +374,13 @@ export default {
         return json({error: 'Image search unavailable.'}, 502);
       }
     }
-    if (request.method === 'POST' && url.pathname === '/api/prim') {
+    if ((request.method === 'POST' || request.method === 'GET') && url.pathname === '/api/prim') {
       let payload;
-      try { payload = await request.json(); } catch { payload = null; }
+      if (request.method === 'POST') {
+        try { payload = await request.json(); } catch { payload = null; }
+      } else {
+        payload = {q: url.searchParams.get('q') || '', context: []};
+      }
       const question = String(payload && payload.q || '').trim().slice(0, 500);
       if (!question) return json({error: 'Missing question.'}, 400);
       if (!(env.GEMINI_API_KEY || '').trim()) return json({error: 'AI answer unavailable.'}, 502);
@@ -412,7 +420,7 @@ export default {
         return json({error: 'AI answer unavailable.'}, 502);
       }
     }
-    if (url.pathname === '/api/prim' || url.pathname === '/api/image') return json({error: 'Method not allowed.'}, 405);
+    if (url.pathname === '/api/image') return json({error: 'Method not allowed.'}, 405);
     if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
     if (url.pathname === '/health') {
       return json({status: 'ok', timestamp: new Date().toISOString(), version: '1'}, 200, {'Cache-Control': 'no-store'});

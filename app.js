@@ -434,7 +434,9 @@ input.addEventListener('keydown', event => {
 
 document.getElementById('search-form').addEventListener('submit', event => {
   event.preventDefault();
+  clearTimeout(autocompleteTimer);
   hideAutocomplete();
+  if (document.activeElement === input) input.blur();
   runSearch(input.value);
 });
 
@@ -973,11 +975,15 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
           domain: String(doc.domain || ''),
           text: ((doc.snippet || doc.description || '') + ' ' + (doc.text || '')).trim().slice(0, 700)
         })).filter(item => /^https?:\/\//i.test(item.url));
-        const response = await fetch('https://prism-dict.arefin-nabil-988.workers.dev/api/prim', {
+        const primUrl = 'https://prism-dict.arefin-nabil-988.workers.dev/api/prim';
+        let response = await fetch(primUrl, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({q: query, context})
         });
+        if (response.status === 405) {
+          response = await fetch(primUrl + '?q=' + encodeURIComponent(query), {method: 'GET'});
+        }
         const data = await response.json().catch(() => null);
         if (!response.ok || !data || !data.answer) throw new Error((data && data.error) || 'prim is unavailable right now.');
         answer = data.answer;

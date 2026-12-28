@@ -701,6 +701,14 @@ def searxng_image_search(query: str, limit: int = 12) -> list[dict]:
     return images
 
 
+PRIMIFY_RE = re.compile(r"\b(?:google\s+gemini|gemini)\b", re.IGNORECASE)
+
+
+def primify_text(text: str) -> str:
+    """Replace Gemini mentions with prim so answers stay in prim's name."""
+    return PRIMIFY_RE.sub("prim", str(text or ""))
+
+
 def _prim_context(query: str) -> tuple[list[dict], dict]:
     try:
         result = prism_engine.search(query, 8)
@@ -749,7 +757,7 @@ def gemini_prim_answer(question: str) -> dict | None:
     entry = _gemini_json(prompt)
     if not isinstance(entry, dict):
         return None
-    text = str(entry.get("answer") or "").strip()[:4000]
+    text = primify_text(str(entry.get("answer") or "").strip())[:4000]
     if not text:
         return None
     by_url = {item["url"]: item for item in context}
