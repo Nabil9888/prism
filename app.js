@@ -229,7 +229,7 @@ async function runSearch(raw, options = {}) {
   input.value = query;
   document.body.classList.add('searching');
   results.hidden = false;
-  if (!options.fromImage) {
+  if (!options.keepImage) {
     const imageLinks = document.getElementById('image-links');
     if (imageLinks) { imageLinks.hidden = true; imageLinks.textContent = ''; }
     const imagePreview = document.getElementById('image-preview');
@@ -732,7 +732,11 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
       img.src = imageUrl;
       img.alt = String(item.title || 'Image result');
       img.loading = 'lazy';
-      img.addEventListener('error', () => card.remove());
+      img.decoding = 'async';
+      img.addEventListener('error', () => {
+        card.remove();
+        if (!grid.children.length) grid.remove();
+      });
       media.appendChild(img);
       const overlay = document.createElement('div');
       overlay.className = 'image-result-overlay';
@@ -753,12 +757,6 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
       title.className = 'image-result-title';
       title.textContent = String(item.title || item.source || 'Image');
       body.appendChild(title);
-      if (item.source) {
-        const meta = document.createElement('span');
-        meta.className = 'image-result-meta';
-        meta.textContent = String(item.source);
-        body.appendChild(meta);
-      }
       card.appendChild(media);
       card.appendChild(body);
       grid.appendChild(card);
@@ -804,7 +802,7 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     renderImageResults(answer.images);
     if (query) {
       input.value = query;
-      runSearch(query, { fromImage: true });
+      runSearch(query, { keepImage: true });
     } else if (!Array.isArray(answer.images) || !answer.images.length) {
       renderProviderLinks();
     }
