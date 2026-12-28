@@ -1,0 +1,24 @@
+{
+  "lang": "es",
+  "dir": "ltr",
+  "nativeName": "Español",
+  "strings": {
+    "search_placeholder": "Buscar…",
+    "search_button": "Buscar",
+    "trending_today": "Tendencias de hoy",
+    "no_results": "No se encontraron resultados.",
+    "results_count": "{count} resultados",
+    "result_one": "resultado",
+    "loading": "Buscando…",
+    "offline": "Modo sin conexión · índice local",
+    "disable_analytics": "Desactivar analítica anónima",
+    "keyboard_shortcuts": "Atajos de teclado",
+    "close": "Cerrar",
+    "copy_link": "Copiar enlace de búsqueda",
+    "share": "Compartir",
+    "save_offline": "Guardar sin conexión",
+    "cached_copy": "Copia en caché",
+    "install_app": "Instalar Prism",
+    "voice_search": "Búsqueda por voz"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "lang": "bn",
+  "dir": "ltr",
+  "nativeName": "বাংলা",
+  "strings": {
+    "search_placeholder": "খুঁজুন…",
+    "search_button": "খুঁজুন",
+    "trending_today": "আজকের ট্রেন্ডিং",
+    "no_results": "কোনো ফলাফল পাওয়া যায়নি।",
+    "results_count": "{count} ফলাফল",
+    "result_one": "ফলাফল",
+    "loading": "খোঁজা হচ্ছে…",
+    "offline": "অফলাইন মোড · স্থানীয় সূচক",
+    "disable_analytics": "বেনামী বিশ্লেষণ বন্ধ করুন",
+    "keyboard_shortcuts": "কীবোর্ড শর্টকাট",
+    "close": "বন্ধ",
+    "copy_link": "সার্চ লিংক কপি করুন",
+    "share": "শেয়ার",
+    "save_offline": "অফলাইনে সংরক্ষণ",
+    "cached_copy": "ক্যাশ কপি",
+    "install_app": "Prism অ্যাপ ইনস্টল করুন",
+    "voice_search": "ভয়েস সার্চ"
+  }
+}

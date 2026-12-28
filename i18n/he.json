@@ -1,0 +1,24 @@
+{
+  "lang": "he",
+  "dir": "rtl",
+  "nativeName": "עברית",
+  "strings": {
+    "search_placeholder": "חיפוש…",
+    "search_button": "חיפוש",
+    "trending_today": "טרנדים היום",
+    "no_results": "לא נמצאו תוצאות.",
+    "results_count": "{count} תוצאות",
+    "result_one": "תוצאה",
+    "loading": "מחפש…",
+    "offline": "מצב לא מקוון · אינדקס מקומי",
+    "disable_analytics": "השבת אנליטיקה אנונימית",
+    "keyboard_shortcuts": "קיצורי מקלדת",
+    "close": "סגור",
+    "copy_link": "העתק קישור חיפוש",
+    "share": "שתף",
+    "save_offline": "שמור לשימוש לא מקוון",
+    "cached_copy": "עותק שמור",
+    "install_app": "התקן Prism",
+    "voice_search": "חיפוש קולי"
+  }
+}

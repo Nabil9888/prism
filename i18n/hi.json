@@ -1,0 +1,24 @@
+{
+  "lang": "hi",
+  "dir": "ltr",
+  "nativeName": "हिन्दी",
+  "strings": {
+    "search_placeholder": "खोजें…",
+    "search_button": "खोजें",
+    "trending_today": "आज ट्रेंडिंग",
+    "no_results": "कोई परिणाम नहीं मिला।",
+    "results_count": "{count} परिणाम",
+    "result_one": "परिणाम",
+    "loading": "खोज रहा है…",
+    "offline": "ऑफलाइन मोड · स्थानीय इंडेक्स",
+    "disable_analytics": "अनाम एनालिटिक्स बंद करें",
+    "keyboard_shortcuts": "कीबोर्ड शॉर्टकट",
+    "close": "बंद",
+    "copy_link": "सर्च लिंक कॉपी करें",
+    "share": "शेयर",
+    "save_offline": "ऑफलाइन सहेजें",
+    "cached_copy": "कैश्ड कॉपी",
+    "install_app": "Prism ऐप इंस्टॉल करें",
+    "voice_search": "वॉयस सर्च"
+  }
+}

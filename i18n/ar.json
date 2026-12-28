@@ -1,0 +1,24 @@
+{
+  "lang": "ar",
+  "dir": "rtl",
+  "nativeName": "العربية",
+  "strings": {
+    "search_placeholder": "ابحث…",
+    "search_button": "بحث",
+    "trending_today": "الأكثر رواجًا اليوم",
+    "no_results": "لم يتم العثور على نتائج.",
+    "results_count": "{count} نتائج",
+    "result_one": "نتيجة",
+    "loading": "جارٍ البحث…",
+    "offline": "وضع عدم الاتصال · فهرس محلي",
+    "disable_analytics": "تعطيل التحليلات المجهولة",
+    "keyboard_shortcuts": "اختصارات لوحة المفاتيح",
+    "close": "إغلاق",
+    "copy_link": "نسخ رابط البحث",
+    "share": "مشاركة",
+    "save_offline": "حفظ للاستخدام دون اتصال",
+    "cached_copy": "نسخة مخزنة",
+    "install_app": "تثبيت Prism",
+    "voice_search": "بحث صوتي"
+  }
+}
