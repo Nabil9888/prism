@@ -12,3 +12,7 @@ crawl-data/
 .wrangler
 .dev.vars*
 .env*
+
+# Runtime databases
+clicks.sqlite3
+sync.sqlite

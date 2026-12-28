@@ -19,6 +19,20 @@
     "save_offline": "حفظ للاستخدام دون اتصال",
     "cached_copy": "نسخة مخزنة",
     "install_app": "تثبيت Prism",
-    "voice_search": "بحث صوتي"
+    "voice_search": "بحث صوتي",
+    "drop_image": "أسقط صورة أو انقر للبحث بالصورة",
+    "original": "أصلي",
+    "offline_storage": "التخزين دون اتصال",
+    "chat_with_prim": "الدردشة مع prim",
+    "saved": "محفوظات",
+    "saved_searches": "عمليات البحث المحفوظة",
+    "sync_optional": "المزامنة اختيارية. تبقى عمليات البحث المحفوظة على هذا الجهاز ما لم تمكّن المزامنة.",
+    "filter_saved": "تصفية عمليات البحث المحفوظة",
+    "export_json": "تصدير JSON",
+    "import_json": "استيراد JSON",
+    "sync_now": "مزامنة الآن",
+    "sign_out": "تسجيل الخروج",
+    "local_only": "محلي فقط",
+    "enable_history": "تمكين سجل البحث"
   }
 }

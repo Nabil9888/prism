@@ -798,10 +798,11 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
 // Image search (client-side preview + provider links).
 (function setupImageSearch() {
   const input = document.getElementById('image-input');
-  const drop = document.getElementById('image-drop');
+  const button = document.getElementById('image-button');
+  const searchBox = document.querySelector('.search-box');
   const preview = document.getElementById('image-preview');
   const links = document.getElementById('image-links');
-  if (!input || !drop) return;
+  if (!input) return;
   async function handleFile(file) {
     if (!file || !file.type.startsWith('image/')) return;
     const url = URL.createObjectURL(file);
@@ -820,15 +821,17 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     };
     reader.readAsDataURL(file);
   }
-  drop.addEventListener('click', () => input.click());
+  if (button) button.addEventListener('click', () => input.click());
   input.addEventListener('change', () => handleFile(input.files && input.files[0]));
-  drop.addEventListener('dragover', event => { event.preventDefault(); drop.classList.add('dragover'); });
-  drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
-  drop.addEventListener('drop', event => {
-    event.preventDefault();
-    drop.classList.remove('dragover');
-    handleFile(event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]);
-  });
+  if (searchBox) {
+    searchBox.addEventListener('dragover', event => { event.preventDefault(); searchBox.classList.add('dragover'); });
+    searchBox.addEventListener('dragleave', () => searchBox.classList.remove('dragover'));
+    searchBox.addEventListener('drop', event => {
+      event.preventDefault();
+      searchBox.classList.remove('dragover');
+      handleFile(event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]);
+    });
+  }
   document.addEventListener('paste', event => {
     const items = event.clipboardData && event.clipboardData.items;
     if (!items) return;
@@ -1443,10 +1446,7 @@ function applyDeepLinkHighlight() {
     return Array.from(map.values());
   }
 
-  // History toggle (default off). Add checkbox in drawer if not present.
-  const historyToggle = document.createElement('label');
-  historyToggle.innerHTML = '<input type="checkbox" id="history-enabled" /> Enable search history';
-  if (drawer) drawer.appendChild(historyToggle);
+  // History toggle (default off).
   const historyCheckbox = document.getElementById('history-enabled');
   if (historyCheckbox) {
     historyCheckbox.checked = historyEnabled();

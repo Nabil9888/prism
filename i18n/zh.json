@@ -19,6 +19,20 @@
     "save_offline": "离线保存",
     "cached_copy": "缓存副本",
     "install_app": "安装 Prism",
-    "voice_search": "语音搜索"
+    "voice_search": "语音搜索",
+    "drop_image": "Drop image or click to search by image",
+    "original": "Original",
+    "offline_storage": "Offline storage",
+    "chat_with_prim": "Chat with prim",
+    "saved": "Saved",
+    "saved_searches": "Saved searches",
+    "sync_optional": "Sync is optional. Your saved searches stay on this device unless you enable sync.",
+    "filter_saved": "Filter saved searches",
+    "export_json": "Export JSON",
+    "import_json": "Import JSON",
+    "sync_now": "Sync now",
+    "sign_out": "Sign out",
+    "local_only": "Local only",
+    "enable_history": "Enable search history"
   }
 }

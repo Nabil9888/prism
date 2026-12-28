@@ -19,6 +19,20 @@
     "save_offline": "Enregistrer hors ligne",
     "cached_copy": "Copie en cache",
     "install_app": "Installer Prism",
-    "voice_search": "Recherche vocale"
+    "voice_search": "Recherche vocale",
+    "drop_image": "Drop image or click to search by image",
+    "original": "Original",
+    "offline_storage": "Offline storage",
+    "chat_with_prim": "Chat with prim",
+    "saved": "Saved",
+    "saved_searches": "Saved searches",
+    "sync_optional": "Sync is optional. Your saved searches stay on this device unless you enable sync.",
+    "filter_saved": "Filter saved searches",
+    "export_json": "Export JSON",
+    "import_json": "Import JSON",
+    "sync_now": "Sync now",
+    "sign_out": "Sign out",
+    "local_only": "Local only",
+    "enable_history": "Enable search history"
   }
 }
