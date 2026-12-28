@@ -566,7 +566,7 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
     results = []
     for score, doc_id in ranked[:limit]:
         doc = dict(docs[doc_id])
-        doc["provider"] = "Prism Index"
+        doc["provider"] = "Prism"
         doc["score"] = round(score, 4)
         doc["snippet"] = make_snippet(doc, parsed)
         doc["doc_id"] = doc_id
@@ -711,7 +711,7 @@ def extractive_answer(query: str, docs: list[dict]) -> dict | None:
         "text": text,
         "citations": citations,
         "kind": "index",
-        "label": "Prism Index",
+        "label": "Prism",
         "note": "Selected from Prism's own web index. Open the linked pages to check details.",
     }
 

@@ -293,7 +293,7 @@
   };
 
 
-  /* ---------- Prism Index: our own index, Porter stemmer and query engine ---------- */
+  /* ---------- Prism: our own index, Porter stemmer and query engine ---------- */
 
   const PRISM_TITLE_WEIGHT = 3.0;
   const PRISM_K1 = 1.2;
@@ -510,7 +510,7 @@
     prismIndexPromise = (async () => {
       try {
         const response = await fetch('prism-index.json?v=4', {headers: {'Accept': 'application/json'}});
-        if (!response.ok) throw new Error('Prism Index file not found.');
+        if (!response.ok) throw new Error('Prism index file not found.');
         const index = await response.json();
         return index;
       } catch (error) {
@@ -840,7 +840,7 @@
     if (!ranked.length && groups.length) ranked = rank(true);
     ranked.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
     return ranked.slice(0, limit).map(([score, docId]) => {
-      const doc = {...docs[docId], provider: 'Prism Index', score: Math.round(score * 10000) / 10000, doc_id: docId};
+      const doc = {...docs[docId], provider: 'Prism', score: Math.round(score * 10000) / 10000, doc_id: docId};
       doc.snippet = prismMakeSnippet(doc, parsed);
       return doc;
     });
@@ -1025,7 +1025,7 @@
         answer = {
           ...base,
           kind: 'index',
-          label: 'Prism Index',
+          label: 'Prism',
           note: "Selected from Prism's own web index. Open the linked pages to check details."
         };
       }
@@ -1292,7 +1292,7 @@
       const answer = buildDictionaryAnswer(word, [entry], language);
       if (!answer) return null;
       answer.citations = [];
-      answer.note = 'AI-assisted definitions from Google Gemini. Check a trusted dictionary or source for exact meanings.';
+      answer.note = 'AI-assisted definitions powered by Google Gemini.';
       return answer;
     } catch {
       return null;
@@ -2341,7 +2341,7 @@
       answerSource = 'Dictionary';
     } else if (prism.answer) {
       answer = prism.answer;
-      answerSource = 'Prism Index';
+      answerSource = 'Prism';
     } else {
       answer = extractiveAnswer((prism.docs || []).slice(0, 5), query);
       if (answer) answerSource = 'Top passages';
@@ -2410,7 +2410,7 @@
       .catch(error => ({docs: [], called: true, error: String(error && error.message || error).slice(0, 180)}));
 
     const [prism, weather, movie, currency, time, stock, reddit] = await Promise.all([prismPromise, weatherPromise, moviePromise, currencyPromise, timePromise, stockPromise, redditPromise]);
-    const prismErrors = prism.error ? [{provider: 'Prism Index', message: prism.error}] : [];
+    const prismErrors = prism.error ? [{provider: 'Prism', message: prism.error}] : [];
     const weatherErrors = weather.error ? [{provider: 'wttr.in', message: weather.error}] : [];
     const movieErrors = movie.error ? [{provider: 'TMDB', message: movie.error}] : [];
     const redditErrors = reddit.error ? [{provider: 'Reddit', message: reddit.error}] : [];

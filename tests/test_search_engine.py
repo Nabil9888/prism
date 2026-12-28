@@ -137,7 +137,7 @@ class QueryEngineTests(unittest.TestCase):
     def test_ranked_results_use_bm25_authority_and_snippets(self):
         result = prism_engine.search("python programming language", 5, index=self.index)
         self.assertEqual(result["results"][0]["title"], "Python (programming language)")
-        self.assertEqual(result["results"][0]["provider"], "Prism Index")
+        self.assertEqual(result["results"][0]["provider"], "Prism")
         self.assertIn("programming", result["results"][0]["snippet"].lower())
         self.assertIsNotNone(result["answer"])
         self.assertEqual(result["answer"]["citations"][0]["url"],
@@ -171,7 +171,7 @@ class QueryEngineTests(unittest.TestCase):
     def test_shipped_index_answers_common_queries(self):
         index = prism_engine.load_index()
         self.assertIsNotNone(index)
-        self.assertEqual(index["name"], "Prism Index")
+        self.assertEqual(index["name"], "Prism")
         self.assertGreater(index["doc_count"], 400)
         result = prism_engine.search("photosynthesis", 5, index=index)
         self.assertEqual(result["results"][0]["title"], "Photosynthesis")
@@ -193,10 +193,10 @@ class ServerTests(unittest.TestCase):
              patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}):
             result = server.search_web("photosynthesis", 5)
         self.assertGreater(result["total"], 0)
-        self.assertEqual(result["results"][0]["provider"], "Prism Index")
+        self.assertEqual(result["results"][0]["provider"], "Prism")
         self.assertIn("snippet", result["results"][0])
-        self.assertEqual(result["answer_source"], "Prism Index")
-        self.assertEqual(result["providers"][0]["name"], "Prism Index")
+        self.assertEqual(result["answer_source"], "Prism")
+        self.assertEqual(result["providers"][0]["name"], "Prism")
         self.assertEqual(result["errors"], [])
 
     def test_search_web_returns_math_steps_without_web_sources(self):
@@ -216,7 +216,7 @@ class ServerTests(unittest.TestCase):
             result = server.search_web("photosynthesis")
         self.assertEqual(result["total"], 0)
         self.assertEqual(result["errors"][0]["provider"], "prism")
-        self.assertEqual(result["providers"][0]["name"], "Prism Index")
+        self.assertEqual(result["providers"][0]["name"], "Prism")
         self.assertEqual(result["providers"][0]["status"], "error")
         self.assertIsNone(result["answer"])
         self.assertIsNone(result["answer_source"])
@@ -655,7 +655,7 @@ class GeminiDictionaryTests(unittest.TestCase):
                          "They met by pure serendipity.")
         self.assertIn("chance", answer["synonyms"])
         self.assertEqual(answer["citations"], [])
-        self.assertIn("Google Gemini", answer["note"])
+        self.assertEqual(answer["note"], "AI-assisted definitions powered by Google Gemini.")
 
     def test_gemini_dictionary_answer_returns_none_without_key_or_on_network_error(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": ""}), \
@@ -674,7 +674,7 @@ class GeminiDictionaryTests(unittest.TestCase):
              patch.object(server, "live_get", side_effect=AssertionError("Wiktionary should not run")):
             result = server.dictionary_live("hello")
         self.assertEqual(result["answer"]["word"], "hello")
-        self.assertIn("Google Gemini", result["answer"]["note"])
+        self.assertEqual(result["answer"]["note"], "AI-assisted definitions powered by Google Gemini.")
 
         server.LIVE_CACHE.clear()
         payload = [{"word": "hello", "meanings": [{"partOfSpeech": "interjection", "definitions": [
@@ -1185,7 +1185,7 @@ vm.runInContext(fs.readFileSync('static-search.js', 'utf8'), context);
         self.assertTrue(payload["events"][0]["first"])
         self.assertEqual(payload["finalTotal"], 1)
         self.assertEqual(payload["finalWord"], "hello")
-        self.assertIn("Google Gemini", payload["note"])
+        self.assertEqual(payload["note"], "AI-assisted definitions powered by Google Gemini.")
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_browser_dictionary_uses_ai_proxy_and_falls_back_to_wiktionary(self):
@@ -1241,7 +1241,7 @@ function run(mode) {
         self.assertEqual(completed.returncode, 0, completed.stderr)
         payload = json.loads(completed.stdout)
         self.assertEqual(payload["ai"]["word"], "hello")
-        self.assertIn("Google Gemini", payload["ai"]["note"])
+        self.assertEqual(payload["ai"]["note"], "AI-assisted definitions powered by Google Gemini.")
         self.assertIsNone(payload["ai"]["domain"])
         self.assertEqual(payload["ai"]["definition"], "A friendly greeting.")
         ai_url = next(url for url in payload["ai"]["calls"] if "/api/dictionary" in url)

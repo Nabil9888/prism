@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prism Search: a small search service built from scratch.
 
-Prism Index (its own index and query engine, crawl data from Crawl4AI or Crawlee)
+Prism (its own index and query engine, crawl data from Crawl4AI or Crawlee)
 answers web queries. Weather comes from wttr.in. Arithmetic and equations are
 solved locally. The server uses only the Python standard library.
 """
@@ -443,7 +443,7 @@ def live_doc(url: str, title: str, description: str, published: str, provider: s
 
 
 def prism_live(query: str, limit: int = 10) -> dict:
-    """Prism Index: our own crawled index, ranked by our own BM25 + PageRank engine."""
+    """Prism: our own crawled index, ranked by our own BM25 + PageRank engine."""
     def load():
         result = prism_engine.search(query, limit)
         return {"docs": result["results"], "answer": result["answer"], "called": True,
@@ -619,7 +619,7 @@ def gemini_dictionary_answer(word: str, language: str = "en") -> dict | None:
     if not answer:
         return None
     answer["citations"] = []
-    answer["note"] = "AI-assisted definitions from Google Gemini. Check a trusted dictionary or source for exact meanings."
+    answer["note"] = "AI-assisted definitions powered by Google Gemini."
     return answer
 
 
@@ -749,7 +749,7 @@ def _prim_context(query: str) -> tuple[list[dict], dict]:
 
 
 def gemini_prim_answer(question: str) -> dict | None:
-    """Ask Gemini to answer a prim chat question from Prism Index results."""
+    """Ask Gemini to answer a prim chat question from Prism results."""
     question = (question or "").strip()
     if not question:
         return None
@@ -765,7 +765,7 @@ def gemini_prim_answer(question: str) -> dict | None:
         "Prism ranks pages with BM25, title and heading boosts, phrase bonuses, and a PageRank authority score. "
         "It supports quoted phrases, AND/OR/NOT, -word exclusions, site: filters, after:/before: date filters, fuzzy spelling matches, snippets, quick answers copied from pages, and autocomplete. "
         "It runs on a local Python server or in the browser on a static host. "
-        "prim answers using the top Prism Index results as context and cites matching URLs. "
+        "prim answers using the top Prism search results as context and cites matching URLs. "
         "Use these facts when asked about prim or Prism. "
         "Do not introduce yourself and do not start the answer with 'I am prim' or 'As prim'. "
         "Never mention Gemini, Google, or that you are a language model. "
@@ -2574,7 +2574,7 @@ def health_status() -> tuple[dict, int]:
             "trends_age_hours": round(trends_age_hours, 2) if trends_age_hours is not None else None}, 200
 
 def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
-    """Answer from Prism Index, plus weather and dictionary answers when asked. Math runs first."""
+    """Answer from Prism, plus weather and dictionary answers when asked. Math runs first."""
     limit = max(1, min(int(limit), 100))
     query = (query or "").strip()
     provider_status, errors = [], []
@@ -2642,9 +2642,9 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
             errors.append({"provider": "tmdb", "message": message})
 
     if "error" in prism:
-        provider_status.append({"name": "Prism Index", "status": "error", "count": 0, "message": prism["error"]})
+        provider_status.append({"name": "Prism", "status": "error", "count": 0, "message": prism["error"]})
     else:
-        provider_status.append({"name": "Prism Index", "status": "ok", "count": len(prism.get("docs") or [])})
+        provider_status.append({"name": "Prism", "status": "ok", "count": len(prism.get("docs") or [])})
     if weather.get("called"):
         if "error" in weather:
             provider_status.append({"name": "wttr.in", "status": "error", "count": 0, "message": weather["error"]})
@@ -2696,7 +2696,7 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         add_docs(reddit.get("docs") or [])
         results = combined_results[:limit]
         answer = prism.get("answer") if results else None
-        answer_source = "Prism Index" if answer else None
+        answer_source = "Prism" if answer else None
     suggestion = prism.get("suggestion") if (not weather.get("answer") and not movie.get("answer") and not dictionary.get("answer")) else None
     took_ms = prism.get("took_ms", 0.0) if (not weather.get("answer") and not movie.get("answer") and not dictionary.get("answer")) else 0.0
     return {"query": query, "total": len(results), "results": results, "answer": answer,
@@ -2734,10 +2734,10 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/status":
             index = prism_engine.load_index() or {}
             return self._send_json({
-                "status": "ok", "engine": "Prism Index",
-                "providers": ["Prism Index", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "Gemini (prim)"],
+                "status": "ok", "engine": "Prism",
+                "providers": ["Prism", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "Gemini (prim)"],
                 "index": {
-                    "name": index.get("name", "Prism Index"),
+                    "name": index.get("name", "Prism"),
                     "version": index.get("version"),
                     "built_at": index.get("built_at", ""),
                     "doc_count": index.get("doc_count", 0),

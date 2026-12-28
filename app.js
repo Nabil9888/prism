@@ -171,7 +171,6 @@ function renderResults(data) {
     suggestionNode.innerHTML = '';
   }
   showAnswer(data);
-  document.getElementById('results-footer').hidden = !docs.length;
   requestAnimationFrame(() => applyDeepLinkHighlight());
   const listNode = document.getElementById('source-list');
   if (listNode && !listNode.dataset.clickBound) {
@@ -235,7 +234,6 @@ async function runSearch(raw, options = {}) {
   document.getElementById('search-suggestion').hidden = true;
   document.getElementById('results-title').textContent = query;
   document.getElementById('result-count').textContent = 'Searching…';
-  document.getElementById('results-footer').hidden = false;
   document.getElementById('source-list').innerHTML = '<div class="source-empty">Searching the web…</div>';
   window.scrollTo({top: 0, behavior: 'smooth'});
 
@@ -292,7 +290,6 @@ function resetSearchView() {
   document.getElementById('results-title').textContent = '';
   document.getElementById('result-count').textContent = '';
   document.getElementById('source-list').innerHTML = '';
-  document.getElementById('results-footer').hidden = false;
 }
 
 const autocompleteList = document.getElementById('autocomplete-list');

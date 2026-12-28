@@ -137,7 +137,7 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
             "text": page.get("text") or "",
             "published": page.get("published") or "",
             "fetched_at": page.get("fetched_at") or "",
-            "provider": "Prism Index",
+            "provider": "Prism",
             "language": page.get("language") or "",
             "site_name": page.get("site_name") or "",
             "favicon": page.get("favicon") or "",
@@ -145,7 +145,7 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
         })
     lexicon = {term: counter.most_common(1)[0][0] for term, counter in surface.items() if counter}
     return {
-        "name": "Prism Index",
+        "name": "Prism",
         "version": 4,
         "built_at": built_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "doc_count": len(stored),

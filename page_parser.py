@@ -348,7 +348,7 @@ def extract_doc(html_text: str, url: str, base_url: str | None = None) -> dict |
         "headings": headings,
         "published": parser.published,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "provider": "Prism Index",
+        "provider": "Prism",
         "robots": parser.robots,
         "canonical": canonical or "",
         "links": links,
