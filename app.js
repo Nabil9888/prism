@@ -172,8 +172,6 @@ function renderResults(data) {
   }
   showAnswer(data);
   document.getElementById('results-footer').hidden = !docs.length;
-  const copySearchLink = document.getElementById('copy-search-link');
-  if (copySearchLink) copySearchLink.hidden = !docs.length;
   requestAnimationFrame(() => applyDeepLinkHighlight());
   const listNode = document.getElementById('source-list');
   if (listNode && !listNode.dataset.clickBound) {
@@ -1252,22 +1250,6 @@ function applyDeepLinkHighlight() {
   card.classList.add('deep-link-highlight');
   setTimeout(() => card.classList.remove('deep-link-highlight'), 2000);
 }
-
-// Copy search link button.
-(function setupCopySearchLink() {
-  const button = document.getElementById('copy-search-link');
-  if (!button) return;
-  button.addEventListener('click', async () => {
-    const url = location.origin + location.pathname + '?q=' + encodeURIComponent(document.getElementById('results-title').textContent || '');
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(url);
-      else {
-        const t = document.createElement('textarea'); t.value = url; document.body.appendChild(t); t.select(); document.execCommand('copy'); document.body.removeChild(t);
-      }
-      if (typeof toast === 'function') toast('Link copied');
-    } catch {}
-  });
-})();
 
 // PWA install prompt.
 (function setupInstallPrompt() {

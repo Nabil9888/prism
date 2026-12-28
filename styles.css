@@ -667,14 +667,6 @@ body.searching .trending { display: none; }
   0% { background-color: #fef3c7; }
   100% { background-color: transparent; }
 }
-.copy-search-link {
-  margin-left: 0.75rem;
-  font-size: 0.8rem;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  color: #2563eb;
-}
 
 :root {
   --safe-top: env(safe-area-inset-top);
@@ -1113,7 +1105,6 @@ body {
   .source-list { grid-template-columns: 1fr; }
   .results { margin-top: 20px; }
   .results-head h2 { flex: 1 1 100%; }
-  .copy-search-link { min-height: 36px; padding: 4px 0; }
   .image-drop { width: 100%; justify-content: center; }
   .image-results { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
   .image-result img { height: 84px; }
