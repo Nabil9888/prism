@@ -701,3 +701,135 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     }
   });
 })();
+
+// Voice search.
+(function setupVoiceSearch() {
+  const button = document.getElementById('voice-button');
+  const status = document.getElementById('voice-status');
+  const input = document.getElementById('query-input');
+  if (!button || !input) return;
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    button.disabled = true;
+    button.title = 'Voice search not supported';
+    return;
+  }
+  let recognition = null;
+  let listening = false;
+  function setStatus(text) {
+    if (!status) return;
+    status.hidden = !text;
+    status.textContent = text || '';
+  }
+  function start() {
+    if (listening) return;
+    recognition = new SpeechRecognition();
+    recognition.lang = navigator.language || 'en-US';
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    recognition.onstart = () => { listening = true; button.classList.add('listening'); setStatus('Listening…'); };
+    recognition.onresult = event => {
+      let transcript = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) transcript += event.results[i][0].transcript;
+      input.value = transcript;
+      setStatus(transcript || 'Listening…');
+      if (event.results[event.results.length - 1].isFinal) {
+        setStatus('Heard: ' + transcript);
+        runSearch(transcript);
+      }
+    };
+    recognition.onerror = event => { setStatus('Voice error: ' + (event.error || 'unknown')); };
+    recognition.onend = () => { listening = false; button.classList.remove('listening'); };
+    try { recognition.start(); } catch { setStatus('Could not start voice search.'); }
+  }
+  button.addEventListener('click', start);
+  document.addEventListener('keydown', event => {
+    if (event.ctrlKey && event.shiftKey && (event.key === 'V' || event.key === 'v')) {
+      event.preventDefault();
+      start();
+    }
+  });
+})();
+
+// Image search (client-side preview + provider links).
+(function setupImageSearch() {
+  const input = document.getElementById('image-input');
+  const drop = document.getElementById('image-drop');
+  const preview = document.getElementById('image-preview');
+  const links = document.getElementById('image-links');
+  if (!input || !drop) return;
+  async function handleFile(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    const url = URL.createObjectURL(file);
+    if (preview) { preview.src = url; preview.hidden = false; }
+    // Resize to a small data URL for preview only.
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (links) {
+        links.hidden = false;
+        links.innerHTML = [
+          '<a href="https://lens.google.com/uploadbyurl?url=" target="_blank" rel="noopener">Google Lens</a>',
+          '<a href="https://tineye.com/" target="_blank" rel="noopener">TinEye</a>',
+          '<a href="https://www.bing.com/visualsearch" target="_blank" rel="noopener">Bing Visual Search</a>'
+        ].join(' · ');
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+  drop.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => handleFile(input.files && input.files[0]));
+  drop.addEventListener('dragover', event => { event.preventDefault(); drop.classList.add('dragover'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
+  drop.addEventListener('drop', event => {
+    event.preventDefault();
+    drop.classList.remove('dragover');
+    handleFile(event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]);
+  });
+  document.addEventListener('paste', event => {
+    const items = event.clipboardData && event.clipboardData.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type.startsWith('image/')) {
+        handleFile(item.getAsFile());
+        break;
+      }
+    }
+  });
+})();
+
+// Google Translate (lightweight, unofficial endpoint).
+(function setupTranslate() {
+  const select = document.getElementById('language-select');
+  if (!select) return;
+  const CACHE_KEY = 'prism-translations';
+  function loadCache() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '{}'); } catch { return {}; } }
+  function saveCache(cache) { try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch {} }
+  async function translateText(text, target) {
+    if (!target || !text) return text;
+    const cache = loadCache();
+    const key = target + ':' + text;
+    if (cache[key]) return cache[key];
+    try {
+      const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' + encodeURIComponent(target) + '&dt=t&q=' + encodeURIComponent(text);
+      const response = await fetch(url);
+      const data = await response.json();
+      const translated = (data && data[0] || []).map(part => part[0]).join('');
+      if (translated) {
+        cache[key] = translated;
+        saveCache(cache);
+        return translated;
+      }
+    } catch {}
+    return text;
+  }
+  select.addEventListener('change', async () => {
+    const target = select.value;
+    document.documentElement.dir = (target === 'ar') ? 'rtl' : 'ltr';
+    const titles = document.querySelectorAll('.source-title');
+    for (const node of titles) {
+      const original = node.getAttribute('data-original') || node.textContent;
+      node.setAttribute('data-original', original);
+      node.textContent = await translateText(original, target);
+    }
+  });
+})();
