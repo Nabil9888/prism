@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prism-static-v81';
+const CACHE_NAME = 'prism-static-v82';
 const PAGE = './index.html';
 const ASSET_PATHS = [
   './styles.css',

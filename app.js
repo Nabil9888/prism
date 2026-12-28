@@ -4,6 +4,7 @@ const themeButton = document.getElementById('theme-toggle');
 const STATIC_HOST = location.protocol === 'file:' || /(^|\.)github\.io$/i.test(location.hostname);
 let toastTimer;
 let searchSeq = 0;
+let renderedQuery = '';
 
 function updateThemeButton() {
   if (!themeButton || !window.prismTheme) return;
@@ -148,9 +149,7 @@ function renderSource(doc, query) {
 
 function renderResults(data) {
   const docs = data.results || [];
-  const isCalc = data.answer && data.answer.kind === 'calculation' && !docs.length;
-  document.getElementById('result-count').textContent = isCalc ? '' : `${data.total} ${data.total === 1 ? 'result' : 'results'}`;
-  if (data.query) document.getElementById('results-title').textContent = data.query;
+  if (data.query) renderedQuery = data.query;
   const suggestionNode = document.getElementById('search-suggestion');
   if (data.corrected_query) {
     suggestionNode.innerHTML = `Showing results for ${escapeHTML(data.corrected_query)}. Search instead for <a href="#" class="suggestion-link" id="suggestion-link">${escapeHTML(data.original_query || data.query)}</a>.`;
@@ -179,7 +178,7 @@ function renderResults(data) {
       const link = event.target.closest && event.target.closest('a.source-title');
       if (!link) return;
       const id = link.getAttribute('data-doc-id');
-      const query = document.getElementById('results-title').textContent || '';
+      const query = renderedQuery;
       if (id !== null && id !== '' && typeof window.prismRecordClick === 'function') {
         window.prismRecordClick(query, Number(id));
       }
@@ -232,8 +231,7 @@ async function runSearch(raw, options = {}) {
   results.hidden = false;
   document.getElementById('answer-card').hidden = true;
   document.getElementById('search-suggestion').hidden = true;
-  document.getElementById('results-title').textContent = query;
-  document.getElementById('result-count').textContent = 'Searching…';
+  renderedQuery = query;
   document.getElementById('source-list').innerHTML = '<div class="source-empty">Searching the web…</div>';
   window.scrollTo({top: 0, behavior: 'smooth'});
 
@@ -275,7 +273,6 @@ async function runSearch(raw, options = {}) {
     return;
   }
   document.getElementById('answer-card').hidden = true;
-  document.getElementById('result-count').textContent = 'Offline';
   document.getElementById('source-list').innerHTML = '<div class="source-empty">Search is not reachable right now. Check your connection and try again.</div>';
 }
 
@@ -287,8 +284,7 @@ function resetSearchView() {
   input.value = '';
   document.getElementById('answer-card').hidden = true;
   document.getElementById('search-suggestion').hidden = true;
-  document.getElementById('results-title').textContent = '';
-  document.getElementById('result-count').textContent = '';
+  renderedQuery = '';
   document.getElementById('source-list').innerHTML = '';
 }
 
