@@ -13,8 +13,10 @@ import html
 import json
 import math
 import datetime
+import hashlib
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -2227,6 +2229,121 @@ def click_boost_factor(query: str, doc_id: int) -> float:
     import math
     return 1.0 + min(0.25, 0.06 * math.log1p(clicks))
 
+def _sync_db_path() -> Path:
+    return Path(os.environ.get("SYNC_DB_PATH", str(ROOT / "sync.sqlite")))
+
+def _ensure_sync_schema(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token_hash TEXT NOT NULL UNIQUE,
+        salt TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS sync_blobs (
+        user_id INTEGER PRIMARY KEY,
+        blob TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id)
+    )""")
+
+def _hash_token(token: str, salt: str) -> str:
+    return hashlib.scrypt(token.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1).hex()
+
+def _user_id_for_token(token: str) -> int | None:
+    if not token or len(token) < 16:
+        return None
+    try:
+        conn = sqlite3.connect(str(_sync_db_path()))
+        _ensure_sync_schema(conn)
+        rows = conn.execute("SELECT id, salt, token_hash FROM users").fetchall()
+        conn.close()
+        for row in rows:
+            if _hash_token(token, row[1]) == row[2]:
+                return row[0]
+    except Exception:
+        return None
+    return None
+
+def sync_create_session(token: str) -> dict:
+    if not token or len(token) < 16:
+        return {"ok": False, "message": "Token too short."}
+    try:
+        conn = sqlite3.connect(str(_sync_db_path()))
+        _ensure_sync_schema(conn)
+        rows = conn.execute("SELECT id, salt, token_hash FROM users").fetchall()
+        for row in rows:
+            if _hash_token(token, row[1]) == row[2]:
+                conn.close()
+                return {"ok": True, "session_token": token}
+        salt = secrets.token_hex(16)
+        token_hash = _hash_token(token, salt)
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute("INSERT INTO users (token_hash, salt, created_at) VALUES (?, ?, ?)", (token_hash, salt, now))
+        conn.commit()
+        conn.close()
+        return {"ok": True, "session_token": token}
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
+
+def sync_get_blob(token: str) -> dict:
+    user_id = _user_id_for_token(token)
+    if user_id is None:
+        return {"ok": False, "message": "Unauthorized."}
+    try:
+        conn = sqlite3.connect(str(_sync_db_path()))
+        _ensure_sync_schema(conn)
+        row = conn.execute("SELECT blob, updated_at FROM sync_blobs WHERE user_id = ?", (user_id,)).fetchone()
+        conn.close()
+        if not row:
+            return {"ok": True, "blob": None, "updated_at": None}
+        return {"ok": True, "blob": row[0], "updated_at": row[1]}
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
+
+def sync_put_blob(token: str, blob: str, updated_at: str) -> dict:
+    user_id = _user_id_for_token(token)
+    if user_id is None:
+        return {"ok": False, "message": "Unauthorized."}
+    try:
+        conn = sqlite3.connect(str(_sync_db_path()))
+        _ensure_sync_schema(conn)
+        conn.execute("INSERT INTO sync_blobs (user_id, blob, updated_at) VALUES (?, ?, ?) "
+                     "ON CONFLICT(user_id) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at",
+                     (user_id, str(blob), str(updated_at)))
+        conn.commit()
+        conn.close()
+        return {"ok": True}
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
+
+def sync_delete_user(token: str) -> dict:
+    user_id = _user_id_for_token(token)
+    if user_id is None:
+        return {"ok": False, "message": "Unauthorized."}
+    try:
+        conn = sqlite3.connect(str(_sync_db_path()))
+        _ensure_sync_schema(conn)
+        conn.execute("DELETE FROM sync_blobs WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        conn.commit()
+        conn.close()
+        return {"ok": True}
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
+
+def merge_saved_items(local, remote):
+    """Merge saved-item lists by updated_at, honoring tombstones."""
+    merged = {}
+    for item in list(local or []) + list(remote or []):
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        existing = merged.get(item["id"])
+        item_time = item.get("updated_at") or item.get("saved_at") or ""
+        existing_time = (existing.get("updated_at") or existing.get("saved_at") or "") if existing else ""
+        if existing is None or item_time >= existing_time:
+            merged[item["id"]] = item
+    return list(merged.values())
+
 def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     """Answer from Prism Index, plus weather and dictionary answers when asked. Math runs first."""
     limit = max(1, min(int(limit), 100))
@@ -2443,6 +2560,10 @@ class Handler(SimpleHTTPRequestHandler):
             if data:
                 return self._send_json({"symbol": symbol, "data": data, "ok": True})
             return self._send_json({"symbol": symbol, "ok": False, "message": "No stock data available. Configure STOCK_API_KEY and STOCK_PROVIDER, or use a proxy."}, 200)
+        if parsed.path == "/api/sync":
+            auth = self.headers.get("Authorization", "")
+            token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+            return self._send_json(sync_get_blob(token))
         if parsed.path == "/api/metrics/summary":
             token = os.environ.get("ADMIN_TOKEN", "").strip()
             remote = self.client_address[0] if self.client_address else ""
@@ -2498,8 +2619,52 @@ class Handler(SimpleHTTPRequestHandler):
 
     _CLICK_RATE: dict[str, float] = {}
 
+    def do_DELETE(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/api/sync":
+            return self._send_json({"error": "API endpoint not found."}, 404)
+        auth = self.headers.get("Authorization", "")
+        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        return self._send_json(sync_delete_user(token))
+
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/auth/session":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            length = max(0, min(length, 4096))
+            raw = self.rfile.read(length) if length else b""
+            try:
+                payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+            except json.JSONDecodeError:
+                return self._send_json({"ok": False, "message": "Invalid JSON."}, 400)
+            token = payload.get("token") if isinstance(payload, dict) else None
+            result = sync_create_session(str(token or ""))
+            status = 200 if result.get("ok") else 400
+            return self._send_json(result, status)
+        if parsed.path == "/api/sync":
+            auth = self.headers.get("Authorization", "")
+            token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+            method = self.command
+            if method == "DELETE":
+                return self._send_json(sync_delete_user(token))
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            length = max(0, min(length, 1024 * 1024))
+            raw = self.rfile.read(length) if length else b""
+            try:
+                payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+            except json.JSONDecodeError:
+                return self._send_json({"ok": False, "message": "Invalid JSON."}, 400)
+            if not isinstance(payload, dict):
+                return self._send_json({"ok": False, "message": "Invalid payload."}, 400)
+            result = sync_put_blob(token, payload.get("blob", ""), payload.get("updated_at", ""))
+            status = 200 if result.get("ok") else 401
+            return self._send_json(result, status)
         if parsed.path == "/api/metrics":
             if _analytics_disabled():
                 return self._send_json({"ok": False, "message": "Analytics disabled."}, 204)

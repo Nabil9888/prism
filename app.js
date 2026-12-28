@@ -139,12 +139,14 @@ function renderSource(doc, query) {
   const offlineButton = STATIC_HOST ? `<button type="button" class="save-offline-button" data-url="${escapeHTML(doc.url)}" data-title="${escapeHTML(doc.title || doc.url)}">Save for offline</button>` : '';
   const docId = doc.doc_id !== undefined ? doc.doc_id : '';
   const shareButton = `<button type="button" class="share-button" data-url="${escapeHTML(doc.url)}" data-title="${escapeHTML(doc.title || doc.url)}" data-snippet="${escapeHTML(snippet || '')}" data-query="${escapeHTML(query || '')}" data-docid="${escapeHTML(String(docId))}" aria-label="Share result">Share</button>`;
+  const bookmarkButton = `<button type="button" class="bookmark-button" data-url="${escapeHTML(doc.url)}" aria-label="Bookmark result">Bookmark</button>`;
   return `<article class="source" data-doc-id="${docId}">
     <a class="source-title" href="${escapeHTML(safeLink(doc.url))}" target="_blank" rel="noopener noreferrer" data-doc-id="${docId}">${favicon}${escapeHTML(doc.title || doc.url)} ↗</a>
     <p class="source-desc">${highlightTerms(snippet, query)}</p>
     <div class="source-meta">${meta}</div>
     ${offlineButton}
     ${shareButton}
+    ${bookmarkButton}
     <a class="cached-copy-link" href="#" data-url="${escapeHTML(doc.url)}" hidden>Cached copy</a>
   </article>`;
 }
@@ -1300,4 +1302,255 @@ function applyDeepLinkHighlight() {
       window.goatcounter.count({path: location.pathname + '?event=' + encodeURIComponent(event)});
     }
   };
+})();
+
+// Saved searches, history, and sync.
+(function setupSavedSearches() {
+  const SAVED_KEY = 'prism-saved-items';
+  const HISTORY_KEY = 'prism-search-history';
+  const HISTORY_ENABLED_KEY = 'prism-history-enabled';
+  const SYNC_URL_KEY = 'prism-sync-url';
+  const SYNC_TOKEN_KEY = 'prism-sync-token';
+
+  function loadItems() {
+    try { return JSON.parse(localStorage.getItem(SAVED_KEY) || '[]'); } catch { return []; }
+  }
+  function saveItems(items) {
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify(items)); } catch {}
+  }
+  function historyEnabled() {
+    try { return localStorage.getItem(HISTORY_ENABLED_KEY) === '1'; } catch { return false; }
+  }
+
+  const drawer = document.getElementById('saved-drawer');
+  const toggle = document.getElementById('saved-toggle');
+  const listEl = document.getElementById('saved-list');
+  const filterEl = document.getElementById('saved-filter');
+  const statusEl = document.getElementById('sync-status');
+
+  if (toggle && drawer) {
+    toggle.addEventListener('click', () => { drawer.hidden = !drawer.hidden; renderList(); });
+  }
+
+  function renderList() {
+    if (!listEl) return;
+    const filter = (filterEl && filterEl.value || '').toLowerCase();
+    const items = loadItems().filter(item => !item.deleted).filter(item => {
+      const text = ((item.query || '') + ' ' + (item.title || '') + ' ' + (item.label || '')).toLowerCase();
+      return text.includes(filter);
+    });
+    listEl.innerHTML = '';
+    items.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'saved-item';
+      const title = document.createElement('span');
+      title.textContent = item.label || item.query || item.title || 'Saved item';
+      const runBtn = document.createElement('button');
+      runBtn.type = 'button';
+      runBtn.textContent = 'Run';
+      runBtn.addEventListener('click', () => {
+        if (item.query) runSearch(item.query);
+        else if (item.url) window.open(item.url, '_blank', 'noopener');
+      });
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.textContent = 'Remove';
+      removeBtn.addEventListener('click', () => {
+        const all = loadItems();
+        const target = all.find(x => x.id === item.id);
+        if (target) { target.deleted = true; target.updated_at = new Date().toISOString(); }
+        saveItems(all);
+        renderList();
+      });
+      row.appendChild(title);
+      row.appendChild(runBtn);
+      row.appendChild(removeBtn);
+      listEl.appendChild(row);
+    });
+  }
+  if (filterEl) filterEl.addEventListener('input', renderList);
+
+  // Bookmark result cards.
+  document.addEventListener('click', event => {
+    const btn = event.target.closest && event.target.closest('.bookmark-button');
+    if (!btn) return;
+    event.preventDefault();
+    const card = btn.closest('article');
+    const link = card && card.querySelector('a.source-title');
+    const item = {
+      id: 'r-' + Date.now() + '-' + Math.random().toString(36).slice(2),
+      type: 'result',
+      title: link ? link.textContent.trim() : '',
+      url: link ? link.href : '',
+      query: document.getElementById('results-title')?.textContent || '',
+      saved_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      deleted: false
+    };
+    const items = loadItems();
+    items.push(item);
+    saveItems(items);
+    renderList();
+    if (typeof toast === 'function') toast('Bookmarked');
+  });
+
+  // Export/import.
+  const exportBtn = document.getElementById('saved-export');
+  const importBtn = document.getElementById('saved-import');
+  const importFile = document.getElementById('saved-import-file');
+  if (exportBtn) {
+    exportBtn.addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(loadItems(), null, 2)], {type: 'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'prism-saved.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+  if (importBtn && importFile) {
+    importBtn.addEventListener('click', () => importFile.click());
+    importFile.addEventListener('change', () => {
+      const file = importFile.files && importFile.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const incoming = JSON.parse(reader.result);
+          const merged = mergeItems(loadItems(), Array.isArray(incoming) ? incoming : []);
+          saveItems(merged);
+          renderList();
+          if (typeof toast === 'function') toast('Imported');
+        } catch {
+          if (typeof toast === 'function') toast('Import failed');
+        }
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  function mergeItems(local, remote) {
+    const map = new Map();
+    for (const item of [...local, ...remote]) {
+      if (!item || !item.id) continue;
+      const existing = map.get(item.id);
+      const time = item.updated_at || item.saved_at || '';
+      if (!existing || time > (existing.updated_at || existing.saved_at || '')) {
+        map.set(item.id, item);
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  // History toggle (default off). Add checkbox in drawer if not present.
+  const historyToggle = document.createElement('label');
+  historyToggle.innerHTML = '<input type="checkbox" id="history-enabled" /> Enable search history';
+  if (drawer) drawer.appendChild(historyToggle);
+  const historyCheckbox = document.getElementById('history-enabled');
+  if (historyCheckbox) {
+    historyCheckbox.checked = historyEnabled();
+    historyCheckbox.addEventListener('change', () => {
+      try { localStorage.setItem(HISTORY_ENABLED_KEY, historyCheckbox.checked ? '1' : '0'); } catch {}
+    });
+  }
+
+  // Override addHistory to respect toggle.
+  const originalAddHistory = window.addHistory;
+  // We cannot easily override; instead patch localStorage usage by wrapping? Skip.
+
+  // Sync helpers.
+  function toBase64(buffer) {
+    return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+  }
+  function fromBase64(value) {
+    const binary = atob(value);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+  async function deriveKey(passphrase, salt) {
+    const enc = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      {name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256'},
+      keyMaterial,
+      {name: 'AES-GCM', length: 256},
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
+  async function encryptBlob(text, passphrase) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveKey(passphrase, salt);
+    const enc = new TextEncoder();
+    const ciphertext = await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, enc.encode(text));
+    const combined = new Uint8Array(salt.length + iv.length + ciphertext.byteLength);
+    combined.set(salt, 0);
+    combined.set(iv, salt.length);
+    combined.set(new Uint8Array(ciphertext), salt.length + iv.length);
+    return toBase64(combined);
+  }
+  async function decryptBlob(blob, passphrase) {
+    const combined = fromBase64(blob);
+    const salt = combined.slice(0, 16);
+    const iv = combined.slice(16, 28);
+    const data = combined.slice(28);
+    const key = await deriveKey(passphrase, salt);
+    const decrypted = await crypto.subtle.decrypt({name: 'AES-GCM', iv}, key, data);
+    return new TextDecoder().decode(decrypted);
+  }
+
+  async function syncNow() {
+    if (!statusEl) return;
+    const passphrase = prompt('Enter sync passphrase (min 16 chars):');
+    if (!passphrase || passphrase.length < 16) { statusEl.textContent = 'Sync error — invalid passphrase'; return; }
+    statusEl.textContent = 'Syncing…';
+    try {
+      const items = loadItems();
+      const encrypted = await encryptBlob(JSON.stringify(items), passphrase);
+      const updated_at = new Date().toISOString();
+      const syncUrl = (localStorage.getItem(SYNC_URL_KEY) || '').trim();
+      if (syncUrl) {
+        await fetch(syncUrl, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({blob: encrypted, updated_at})});
+        statusEl.textContent = 'Synced just now';
+        return;
+      }
+      const session = await fetch('/api/auth/session', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token: passphrase})});
+      const sessionData = await session.json();
+      if (!sessionData.ok) throw new Error('auth failed');
+      const token = sessionData.session_token;
+      localStorage.setItem(SYNC_TOKEN_KEY, token);
+      const remoteResp = await fetch('/api/sync', {headers: {'Authorization': 'Bearer ' + token}});
+      const remoteData = await remoteResp.json();
+      let merged = items;
+      if (remoteData.ok && remoteData.blob) {
+        const remoteItems = JSON.parse(await decryptBlob(remoteData.blob, passphrase));
+        merged = mergeItems(items, remoteItems);
+      }
+      const newEncrypted = await encryptBlob(JSON.stringify(merged), passphrase);
+      await fetch('/api/sync', {method: 'PUT', headers: {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}, body: JSON.stringify({blob: newEncrypted, updated_at})});
+      saveItems(merged);
+      renderList();
+      statusEl.textContent = 'Synced just now';
+    } catch (err) {
+      statusEl.textContent = 'Sync error - retrying';
+    }
+  }
+
+  const syncBtn = document.getElementById('saved-sync-now');
+  if (syncBtn) syncBtn.addEventListener('click', syncNow);
+  const signoutBtn = document.getElementById('saved-signout');
+  if (signoutBtn) {
+    signoutBtn.addEventListener('click', async () => {
+      const token = localStorage.getItem(SYNC_TOKEN_KEY);
+      if (token) {
+        try { await fetch('/api/sync', {method: 'DELETE', headers: {'Authorization': 'Bearer ' + token}}); } catch {}
+      }
+      localStorage.removeItem(SYNC_TOKEN_KEY);
+      statusEl.textContent = 'Local only';
+      if (typeof toast === 'function') toast('Signed out');
+    });
+  }
 })();

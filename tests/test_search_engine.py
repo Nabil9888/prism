@@ -1321,3 +1321,33 @@ class AnalyticsTests(unittest.TestCase):
         server.os.environ["DISABLE_ANALYTICS"] = "1"
         self.assertFalse(server.record_metric("search", "anything", 5))
         server.os.environ.pop("DISABLE_ANALYTICS", None)
+
+
+class SyncTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        server.os.environ["SYNC_DB_PATH"] = str(Path(self.tmp.name) / "sync.sqlite")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        server.os.environ.pop("SYNC_DB_PATH", None)
+
+    def test_merge_newer_timestamp_and_tombstone(self):
+        local = [{"id": "a", "query": "old", "updated_at": "2024-01-01T00:00:00Z", "deleted": False}]
+        remote = [{"id": "a", "query": "new", "updated_at": "2024-02-01T00:00:00Z", "deleted": True}]
+        merged = server.merge_saved_items(local, remote)
+        self.assertEqual(len(merged), 1)
+        self.assertTrue(merged[0]["deleted"])
+        self.assertEqual(merged[0]["query"], "new")
+
+    def test_auth_scoping_and_deletion(self):
+        token_a = "a" * 32
+        token_b = "b" * 32
+        self.assertTrue(server.sync_create_session(token_a)["ok"])
+        self.assertTrue(server.sync_create_session(token_b)["ok"])
+        self.assertTrue(server.sync_put_blob(token_a, "blob-a", "2024-01-01")["ok"])
+        self.assertEqual(server.sync_get_blob(token_a)["blob"], "blob-a")
+        self.assertIsNone(server.sync_get_blob(token_b)["blob"])
+        self.assertTrue(server.sync_delete_user(token_a)["ok"])
+        self.assertFalse(server.sync_get_blob(token_a)["ok"])

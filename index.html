@@ -124,6 +124,21 @@
       <button type="button" id="shortcuts-close">Close</button>
     </div>
   </div>
+  <section class="saved-drawer" id="saved-drawer" hidden>
+    <h2>Saved searches</h2>
+    <p>Sync is optional. Your saved searches stay on this device unless you enable sync.</p>
+    <input id="saved-filter" type="search" placeholder="Filter saved searches" />
+    <div id="saved-list"></div>
+    <div class="saved-actions">
+      <button type="button" id="saved-export">Export JSON</button>
+      <button type="button" id="saved-import">Import JSON</button>
+      <input type="file" id="saved-import-file" hidden accept="application/json" />
+      <button type="button" id="saved-sync-now">Sync now</button>
+      <button type="button" id="saved-signout">Sign out</button>
+    </div>
+    <div id="sync-status">Local only</div>
+  </section>
+  <button type="button" class="saved-toggle" id="saved-toggle">Saved</button>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=28"></script>
   <div id="lang-switcher-wrap" class="lang-switcher-wrap"></div>
