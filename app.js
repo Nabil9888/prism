@@ -728,7 +728,7 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
       overlay.className = 'image-result-overlay';
       const source = document.createElement('span');
       source.className = 'image-result-source';
-      source.textContent = String(item.source || '').trim() || hostnameOf(pageUrl || imageUrl);
+      source.textContent = String(item.source || '').trim() || hostnameOf(pageUrl || imageUrl) || 'Image';
       overlay.appendChild(source);
       if (item.resolution) {
         const res = document.createElement('span');
@@ -763,12 +763,10 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   function renderImageAnswer(answer) {
     if (!links) return;
     links.textContent = '';
-    const header = document.createElement('div');
-    header.className = 'image-answer-header';
     const description = document.createElement('p');
     description.className = 'image-description';
     description.textContent = answer.text || '';
-    header.appendChild(description);
+    links.appendChild(description);
     const tags = Array.isArray(answer.tags) ? answer.tags : [];
     if (tags.length) {
       const tagWrap = document.createElement('div');
@@ -779,9 +777,8 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
         chip.textContent = String(tag);
         tagWrap.appendChild(chip);
       });
-      header.appendChild(tagWrap);
+      links.appendChild(tagWrap);
     }
-    links.appendChild(header);
     const query = String(answer.query || '').trim();
     if (query) {
       const searchBtn = document.createElement('button');
@@ -804,6 +801,7 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   }
 
   async function handleFile(file) {
+    if (fileInput) fileInput.value = '';
     if (!file || !file.type.startsWith('image/')) return;
     let dataUrl;
     try { dataUrl = await toDataUrl(file); } catch { return; }
