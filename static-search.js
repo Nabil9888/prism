@@ -1007,14 +1007,12 @@
     const started = (typeof performance !== 'undefined' ? performance.now() : Date.now());
     let docs = searchPrismIndex(index, query, limit, synonyms);
     let correctedQuery = null;
-    if (!docs.length) {
-      const suggestion = prismSuggest(index, query);
-      if (suggestion && suggestion.toLowerCase() !== String(query || '').trim().toLowerCase()) {
-        const correctedDocs = searchPrismIndex(index, suggestion, limit, synonyms);
-        if (correctedDocs.length) {
-          correctedQuery = suggestion;
-          docs = correctedDocs;
-        }
+    const suggestion = prismSuggest(index, query);
+    if (!docs.length && suggestion && suggestion.toLowerCase() !== String(query || '').trim().toLowerCase()) {
+      const correctedDocs = searchPrismIndex(index, suggestion, limit, synonyms);
+      if (correctedDocs.length) {
+        correctedQuery = suggestion;
+        docs = correctedDocs;
       }
     }
     const tookMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started) * 10) / 10;
@@ -1030,7 +1028,7 @@
         };
       }
     }
-    return {docs, answer, suggestion: correctedQuery ? query : prismSuggest(index, query), corrected_query: correctedQuery, original_query: correctedQuery ? query : null, called: true, took_ms: tookMs};
+    return {docs, answer, suggestion: correctedQuery ? query : suggestion, corrected_query: correctedQuery, original_query: correctedQuery ? query : null, called: true, took_ms: tookMs};
   }
 
   function cleanDictionaryWord(raw) {

@@ -727,19 +727,18 @@ def search(query: str, limit: int = 10, index: dict | None = None) -> dict:
     parsed = parse_query(query)
     postings = index.get("postings") or {}
     has_exact = any(term in postings for term in parsed["terms"]) or bool(parsed["phrases"])
+    suggestion = suggest(query, index)
     corrected_query = None
-    if not has_exact:
-        corrected = suggest(query, index)
-        if corrected and corrected != query:
-            corrected_results = search_index(corrected, limit, index)
-            if corrected_results:
-                corrected_query = corrected
-                results = corrected_results
+    if not has_exact and suggestion and suggestion != query:
+        corrected_results = search_index(suggestion, limit, index)
+        if corrected_results:
+            corrected_query = suggestion
+            results = corrected_results
     if corrected_query:
         answer = extractive_answer(corrected_query, results) if results else None
     else:
         answer = extractive_answer(query, results) if results else None
-    suggestion = None if corrected_query else suggest(query, index)
+    suggestion = None if corrected_query else suggestion
     return {
         "query": query,
         "results": results,

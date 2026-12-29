@@ -78,7 +78,7 @@ async function askGemini(prompt, env, image = null) {
     } catch {
       // Timeout, network error, or bad JSON: retry once below.
     }
-    if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 600));
+    if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 200));
   }
   return null;
 }
@@ -159,7 +159,7 @@ async function searxngImageSearch(query, env, limit = 12) {
     const results = Array.isArray(payload && payload.results) ? payload.results : [];
     const images = [];
     for (const item of results) {
-      if (!item || typeof item !== 'object' || images.length >= 80) continue;
+      if (!item || typeof item !== 'object' || images.length >= 40) continue;
       const origin = resolveHttpUrl(item.url || '', base);
       const image = resolveHttpUrl(item.img_src || item.thumbnail_src || '', base);
       if (!origin || !image) continue;
@@ -443,6 +443,14 @@ export default {
       }
       const question = String(payload && payload.q || '').trim().slice(0, 500);
       if (!question) return json({error: 'Missing question.'}, 400);
+      const cacheStore = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+      const cacheKey = new Request('https://prism-cache/prim?q=' + encodeURIComponent(question), {method: 'GET'});
+      if (cacheStore) {
+        try {
+          const cached = await cacheStore.match(cacheKey);
+          if (cached) return cached;
+        } catch {}
+      }
       if (!(env.GEMINI_API_KEY || '').trim()) return json({error: 'AI answer unavailable.'}, 502);
       const context = cleanPrimContext(payload && payload.context);
       const limit = await checkRateLimit(env, request, 'prim');
@@ -475,7 +483,14 @@ export default {
         const entry = await askGemini(buildPrimPrompt(question, context), env);
         const answer = buildPrimAnswer(entry, context);
         if (!answer) return json({error: 'AI answer unavailable.'}, 502);
-        return json({answer}, 200, {'Cache-Control': 'no-store'});
+        const response = json({answer}, 200, {'Cache-Control': 'public, max-age=86400'});
+        if (cacheStore) {
+          try {
+            const put = cacheStore.put(cacheKey, response.clone()).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(put);
+          } catch {}
+        }
+        return response;
       } catch {
         return json({error: 'AI answer unavailable.'}, 502);
       }
