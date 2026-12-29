@@ -34,11 +34,16 @@ MAX_BYTES = 2_000_000
 
 X_URL = "https://api.fxtwitter.com/2/trends?type=trending&count=20"
 GOOGLE_URL = "https://trends.google.com/trending/rss?geo={geo}"
+NEWSAPI_URL = "https://newsapi.org/v2/top-headlines?country={country}&pageSize=30"
 BLUESKY_URL = "https://public.api.bsky.app/xrpc/app.bsky.unspecced.getTrendingTopics"
 MASTODON_URL = "https://mastodon.social/api/v1/trends/tags?limit=10"
 WIKIPEDIA_URL = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/{day}"
+HACKERNEWS_TOP_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
+HACKERNEWS_ITEM_URL = "https://hacker-news.firebaseio.com/v0/item/{id}.json"
+LEMMY_URL = "https://lemmy.world/api/v3/post/list?type=Local&sort=TopDay&limit=10"
+SPACEFLIGHT_URL = "https://api.spaceflightnewsapi.net/v4/articles/?limit=10"
 
-SOURCES = ("x", "google", "bluesky", "mastodon", "wikipedia")
+SOURCES = ("x", "google", "newsapi", "bluesky", "mastodon", "wikipedia", "hackernews", "lemmy", "spaceflight")
 
 MIN_TOPIC_SCORE = 5.0
 MIN_TOPIC_COVERAGE = 0.65
@@ -113,10 +118,11 @@ def clean_query(raw: str, max_words: int = 4) -> str:
     return query
 
 
-def fetch_text(url: str) -> str:
+def fetch_text(url: str, extra_headers: dict | None = None) -> str:
     request = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT,
         "Accept": "application/json, application/rss+xml, application/xml, text/xml, */*",
+        **(extra_headers or {}),
     })
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
         raw = response.read(MAX_BYTES + 1)
@@ -126,8 +132,8 @@ def fetch_text(url: str) -> str:
         return raw.decode(charset, "replace")
 
 
-def fetch_json(url: str):
-    return json.loads(fetch_text(url))
+def fetch_json(url: str, extra_headers: dict | None = None):
+    return json.loads(fetch_text(url, extra_headers))
 
 
 def parse_x(payload) -> list[str]:
@@ -158,6 +164,19 @@ def parse_google(xml_text: str) -> list[str]:
     return titles
 
 
+def parse_newsapi(payload) -> list[str]:
+    articles = payload.get("articles") if isinstance(payload, dict) else None
+    titles = []
+    for article in articles or []:
+        if not isinstance(article, dict):
+            continue
+        title = str(article.get("title") or "").strip()
+        title = re.sub(r"\s+[-–—|]\s+[^-–—|]{1,40}$", "", title).strip()
+        if title and title != "[Removed]":
+            titles.append(title)
+    return titles
+
+
 def parse_bluesky(payload) -> list[str]:
     items = payload.get("topics") if isinstance(payload, dict) else payload
     names = []
@@ -182,6 +201,26 @@ def parse_mastodon(payload) -> list[str]:
         if name:
             names.append(str(name))
     return names
+
+
+def parse_lemmy(payload) -> list[str]:
+    posts = payload.get("posts") if isinstance(payload, dict) else None
+    titles = []
+    for item in posts or []:
+        if isinstance(item, dict) and isinstance(item.get("post"), dict):
+            title = item["post"].get("name")
+            if title:
+                titles.append(str(title))
+    return titles
+
+
+def parse_spaceflight(payload) -> list[str]:
+    results = payload.get("results") if isinstance(payload, dict) else payload
+    titles = []
+    for item in results or []:
+        if isinstance(item, dict) and item.get("title"):
+            titles.append(str(item["title"]))
+    return titles
 
 
 def parse_wikipedia(payload) -> list[str]:
@@ -209,6 +248,14 @@ def fetch_google(geo: str) -> list[str]:
     return parse_google(fetch_text(GOOGLE_URL.format(geo=geo)))
 
 
+def fetch_newsapi(geo: str) -> list[str]:
+    key = os.environ.get("NEWSAPI_KEY", "").strip()
+    if not key:
+        return []
+    country = geo.lower() if re.fullmatch(r"[a-z]{2}", geo.lower()) else "us"
+    return parse_newsapi(fetch_json(NEWSAPI_URL.format(country=country), {"X-Api-Key": key}))
+
+
 def fetch_bluesky() -> list[str]:
     return parse_bluesky(fetch_json(BLUESKY_URL))
 
@@ -222,13 +269,39 @@ def fetch_wikipedia(day: datetime) -> list[str]:
     return parse_wikipedia(fetch_json(WIKIPEDIA_URL.format(day=yesterday)))
 
 
+def fetch_hackernews() -> list[str]:
+    ids = fetch_json(HACKERNEWS_TOP_URL)
+    titles = []
+    for story_id in (ids if isinstance(ids, list) else [])[:6]:
+        try:
+            item = fetch_json(HACKERNEWS_ITEM_URL.format(id=story_id))
+        except Exception as exc:  # noqa: BLE001 - keep the other stories
+            print("Hacker News item failed: " + type(exc).__name__, file=sys.stderr)
+            continue
+        if isinstance(item, dict) and item.get("title"):
+            titles.append(str(item["title"]))
+    return titles
+
+
+def fetch_lemmy() -> list[str]:
+    return parse_lemmy(fetch_json(LEMMY_URL))
+
+
+def fetch_spaceflight() -> list[str]:
+    return parse_spaceflight(fetch_json(SPACEFLIGHT_URL))
+
+
 def default_fetchers(geo: str, day: datetime) -> dict:
     return {
         "x": fetch_x,
         "google": lambda: fetch_google(geo),
+        "newsapi": lambda: fetch_newsapi(geo),
         "bluesky": fetch_bluesky,
         "mastodon": fetch_mastodon,
         "wikipedia": lambda: fetch_wikipedia(day),
+        "hackernews": fetch_hackernews,
+        "lemmy": fetch_lemmy,
+        "spaceflight": fetch_spaceflight,
     }
 
 

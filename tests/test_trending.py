@@ -38,6 +38,26 @@ class TrendingTests(unittest.TestCase):
         ]}]}
         self.assertEqual(update_trending.parse_wikipedia(payload), ["James Webb Space Telescope"])
 
+    def test_parse_newsapi_strips_source_suffix_and_noise(self):
+        payload = {"articles": [
+            {"title": "Solar storm hits Earth - NPR"},
+            {"title": "[Removed]"},
+            {"title": ""},
+            {"title": None},
+            {"title": "Election results | Reuters"},
+        ]}
+        self.assertEqual(update_trending.parse_newsapi(payload), ["Solar storm hits Earth", "Election results"])
+
+    def test_parse_lemmy_and_spaceflight(self):
+        self.assertEqual(
+            update_trending.parse_lemmy({"posts": [{"post": {"name": "Climate summit talks"}}, {"post": {}}]}),
+            ["Climate summit talks"],
+        )
+        self.assertEqual(
+            update_trending.parse_spaceflight({"results": [{"title": "Mars rover landing"}, {"title": ""}]}),
+            ["Mars rover landing"],
+        )
+
     def test_index_matches_requires_every_key_word(self):
         index = {"vocabulary": {"photosynthesis", "solar", "storm", "telescope"}}
         self.assertTrue(update_trending.index_matches("Photosynthesis", index))
@@ -175,24 +195,42 @@ const storeBinding = {
     },
   }),
 };
-globalThis.fetch = async url => {
+const headersSeen = {newsapiKey: '', calls: 0};
+globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
+  const headers = options.headers || {};
+  if (target.includes('newsapi.org')) {
+    headersSeen.calls += 1;
+    headersSeen.newsapiKey = headers['X-Api-Key'] || '';
+  }
   if (target.includes('fxtwitter')) return new Response(JSON.stringify({trends: [{name: '#AIUpdates'}, {name: 'Free giveaway'}]}), {status: 200});
   if (target.includes('trends.google.com')) return new Response('<rss><channel><item><title>Solar storm</title></item></channel></rss>', {status: 200});
+  if (target.includes('newsapi.org')) {
+    if (!headersSeen.newsapiKey) return new Response('', {status: 401});
+    return new Response(JSON.stringify({articles: [{title: 'Cuba strike talks - Reuters'}]}), {status: 200});
+  }
   if (target.includes('bsky.app')) return new Response(JSON.stringify({topics: [{topic: 'Photosynthesis'}]}), {status: 200});
   if (target.includes('mastodon.social')) return new Response(JSON.stringify([{name: 'OpenSource'}]), {status: 200});
   if (target.includes('wikimedia.org')) return new Response(JSON.stringify({items: [{articles: [{article: 'Main_Page'}, {article: 'James_Webb_Space_Telescope'}]}]}), {status: 200});
+  if (target.includes('hacker-news.firebaseio.com/v0/topstories.json')) return new Response(JSON.stringify([101]), {status: 200});
+  if (target.includes('hacker-news.firebaseio.com/v0/item/101.json')) return new Response(JSON.stringify({title: 'Open source compiler'}), {status: 200});
+  if (target.includes('lemmy.world')) return new Response(JSON.stringify({posts: [{post: {name: 'Climate summit talks'}}]}), {status: 200});
+  if (target.includes('spaceflightnewsapi.net')) return new Response(JSON.stringify({results: [{title: 'Mars rover landing'}]}), {status: 200});
   return new Response('', {status: 404});
 };
-const env = {TRENDING_STORE: storeBinding, TRENDS_GEO: 'US'};
+const env = {TRENDING_STORE: storeBinding, TRENDS_GEO: 'US', NEWSAPI_KEY: 'test-news-key'};
 await worker.scheduled({}, env, null);
 const response = await worker.fetch(new Request('https://prism-dict.arefin-nabil-988.workers.dev/api/trending', {headers: {Origin: 'https://nabil9888.github.io'}}), env);
 const body = await response.json();
 const options = await worker.fetch(new Request('https://prism-dict.arefin-nabil-988.workers.dev/api/trending', {method: 'OPTIONS'}), env);
+const storedTopics = stored && stored.topics ? stored.topics.length : 0;
+const callsWithKey = headersSeen.calls;
+await worker.scheduled({}, {...env, NEWSAPI_KEY: '   '}, null);
 process.stdout.write(JSON.stringify({
   status: response.status, body, optionsStatus: options.status,
-  storedTopics: stored && stored.topics ? stored.topics.length : 0,
+  storedTopics,
   cors: response.headers.get('access-control-allow-origin'),
+  newsapiCallsWithKey: callsWithKey, newsapiCallsWithoutKey: headersSeen.calls - callsWithKey,
 }));
 """
         completed = subprocess.run(
@@ -207,16 +245,22 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(body["date"], datetime.now(timezone.utc).date().isoformat())
         self.assertTrue(body["updated_at"].endswith("+00:00"))
         topics = body["topics"]
-        self.assertTrue(5 <= len(topics) <= 6)
+        self.assertTrue(5 <= len(topics) <= 12)
         self.assertEqual(payload["storedTopics"], len(topics))
         queries = [topic["query"].lower() for topic in topics]
         self.assertEqual(len(queries), len(set(queries)))
         self.assertNotIn("free", " ".join(queries))
-        self.assertEqual(queries[:5], ["ai updates", "solar storm", "photosynthesis", "open source", "james webb space telescope"])
+        self.assertEqual(queries, [
+            "ai updates", "solar storm", "cuba strike talks", "photosynthesis",
+            "open source", "james webb space telescope", "open source compiler",
+            "climate summit talks", "mars rover landing",
+        ])
         for topic in topics:
             self.assertEqual(set(topic), {"query", "label", "source"})
             self.assertIn(topic["source"], update_trending.SOURCES + ("index",))
         self.assertEqual(payload["optionsStatus"], 204)
+        self.assertEqual(payload["newsapiCallsWithKey"], 1)
+        self.assertEqual(payload["newsapiCallsWithoutKey"], 0)
 
 
 if __name__ == "__main__":

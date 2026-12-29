@@ -385,8 +385,12 @@ export class DictionaryDailyBudget {
   }
 }
 
-const TRENDING_SOURCES = ['x', 'google', 'bluesky', 'mastodon', 'wikipedia'];
-const TRENDING_LIMIT = 6;
+const TRENDING_SOURCES = [
+  'x', 'google', 'newsapi', 'bluesky', 'mastodon', 'wikipedia',
+  'hackernews', 'lemmy', 'spaceflight',
+];
+// Keep a wider pool than the page shows, so the page can pick the topics that match the Prism index.
+const TRENDING_LIMIT = 12;
 const TRENDING_MIN = 5;
 const TRENDING_USER_AGENT = 'PrismSearchTrends/1.0 (https://github.com/Nabil9888/prism; hourly trending worker)';
 const TRENDING_STOP_WORDS = new Set([
@@ -432,11 +436,12 @@ function cleanTrendQuery(raw, maxWords = 4) {
   return query;
 }
 
-async function fetchTrendText(url) {
+async function fetchTrendText(url, extraHeaders = {}) {
   const response = await fetch(url, {
     headers: {
       'User-Agent': TRENDING_USER_AGENT,
       'Accept': 'application/json, application/rss+xml, application/xml, text/xml, */*',
+      ...extraHeaders,
     },
     signal: AbortSignal.timeout(10000),
   });
@@ -446,8 +451,8 @@ async function fetchTrendText(url) {
   return text;
 }
 
-async function fetchTrendJson(url) {
-  return JSON.parse(await fetchTrendText(url));
+async function fetchTrendJson(url, extraHeaders = {}) {
+  return JSON.parse(await fetchTrendText(url, extraHeaders));
 }
 
 function trendNames(payload, key, fields) {
@@ -475,6 +480,21 @@ function parseTrendGoogle(xmlText) {
   return titles;
 }
 
+const parseTrendNewsApi = payload => trendNames(payload, 'articles', ['title'])
+  .map(title => title.replace(/\s+[-–—|]\s+[^-–—|]{1,40}$/, '').trim())
+  .filter(title => title && title !== '[Removed]');
+
+function parseTrendLemmy(payload) {
+  const posts = payload && Array.isArray(payload.posts) ? payload.posts : [];
+  const titles = [];
+  for (const item of posts) {
+    const title = item && item.post && typeof item.post === 'object' ? item.post.name : '';
+    if (title) titles.push(String(title));
+  }
+  return titles;
+}
+
+const parseTrendSpaceflight = payload => trendNames(payload, 'results', ['title']);
 const parseTrendBluesky = payload => trendNames(payload, 'topics', ['topic', 'displayName', 'name']);
 const parseTrendMastodon = payload => trendNames(payload, 'tags', ['name', 'displayName']);
 
@@ -497,12 +517,33 @@ async function fetchTrendSource(source, env) {
   const geo = String(env.TRENDS_GEO || 'US').trim().toUpperCase() || 'US';
   if (source === 'x') return parseTrendX(await fetchTrendJson('https://api.fxtwitter.com/2/trends?type=trending&count=20'));
   if (source === 'google') return parseTrendGoogle(await fetchTrendText('https://trends.google.com/trending/rss?geo=' + encodeURIComponent(geo)));
+  if (source === 'newsapi') {
+    const key = (env.NEWSAPI_KEY || '').trim();
+    if (!key) return [];
+    const country = /^[a-z]{2}$/.test(geo.toLowerCase()) ? geo.toLowerCase() : 'us';
+    return parseTrendNewsApi(await fetchTrendJson(
+      'https://newsapi.org/v2/top-headlines?country=' + country + '&pageSize=30',
+      {'X-Api-Key': key}
+    ));
+  }
   if (source === 'bluesky') return parseTrendBluesky(await fetchTrendJson('https://public.api.bsky.app/xrpc/app.bsky.unspecced.getTrendingTopics'));
   if (source === 'mastodon') return parseTrendMastodon(await fetchTrendJson('https://mastodon.social/api/v1/trends/tags?limit=10'));
   if (source === 'wikipedia') {
     const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10).replace(/-/g, '/');
     return parseTrendWikipedia(await fetchTrendJson('https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/' + day));
   }
+  if (source === 'hackernews') {
+    const ids = await fetchTrendJson('https://hacker-news.firebaseio.com/v0/topstories.json');
+    const top = (Array.isArray(ids) ? ids : []).slice(0, 6);
+    const items = await Promise.allSettled(top.map(id =>
+      fetchTrendJson('https://hacker-news.firebaseio.com/v0/item/' + encodeURIComponent(id) + '.json')
+    ));
+    return items
+      .map(result => result.status === 'fulfilled' && result.value && typeof result.value.title === 'string' ? result.value.title : '')
+      .filter(Boolean);
+  }
+  if (source === 'lemmy') return parseTrendLemmy(await fetchTrendJson('https://lemmy.world/api/v3/post/list?type=Local&sort=TopDay&limit=10'));
+  if (source === 'spaceflight') return parseTrendSpaceflight(await fetchTrendJson('https://api.spaceflightnewsapi.net/v4/articles/?limit=10'));
   return [];
 }
 

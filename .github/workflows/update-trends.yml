@@ -28,6 +28,8 @@ jobs:
           python-version: "3.12"
 
       - name: Update trending topics
+        env:
+          NEWSAPI_KEY: ${{ secrets.NEWSAPI_KEY }}
         run: python3 update_trending.py --mode index-matched
 
       - name: Sanity check trends JSON
