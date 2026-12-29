@@ -6,6 +6,12 @@ compatibility_date = "2026-12-01"
 DAILY_GEMINI_LIMIT = "200"
 # SearXNG instance URL with JSON format enabled, for image search results.
 SEARXNG_URL = "https://searx.ascosilinux.com"
+# Google Trends country code for the trending worker.
+TRENDS_GEO = "US"
+
+[triggers]
+# Rebuild trending topics every hour.
+crons = ["0 * * * *"]
 
 [[ratelimits]]
 name = "DICTIONARY_IP_LIMITER"
@@ -25,6 +31,14 @@ namespace_id = "78102"
 name = "DICTIONARY_DAILY_BUDGET"
 class_name = "DictionaryDailyBudget"
 
+[[durable_objects.bindings]]
+name = "TRENDING_STORE"
+class_name = "TrendingStore"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["DictionaryDailyBudget"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["TrendingStore"]

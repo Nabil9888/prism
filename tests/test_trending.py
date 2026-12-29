@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 import unittest.mock
@@ -153,6 +155,68 @@ class TrendingTests(unittest.TestCase):
         self.assertTrue(all(topic["source"] == "index" for topic in topics))
         queries = [topic["query"] for topic in topics]
         self.assertEqual(queries[:3], ["Top page", "Middle page", "Low page"])
+
+
+class WorkerTrendingTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_worker_scheduled_builds_and_serves_trending(self):
+        script = r"""
+import worker from './worker/worker.js';
+let stored = null;
+const storeBinding = {
+  idFromName: name => name,
+  get: () => ({
+    fetch: async (url, options) => {
+      if (options && options.method === 'POST') {
+        stored = JSON.parse(options.body);
+        return new Response(JSON.stringify({saved: true}), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      return new Response(JSON.stringify(stored), {status: 200, headers: {'Content-Type': 'application/json'}});
+    },
+  }),
+};
+globalThis.fetch = async url => {
+  const target = String(url);
+  if (target.includes('fxtwitter')) return new Response(JSON.stringify({trends: [{name: '#AIUpdates'}, {name: 'Free giveaway'}]}), {status: 200});
+  if (target.includes('trends.google.com')) return new Response('<rss><channel><item><title>Solar storm</title></item></channel></rss>', {status: 200});
+  if (target.includes('bsky.app')) return new Response(JSON.stringify({topics: [{topic: 'Photosynthesis'}]}), {status: 200});
+  if (target.includes('mastodon.social')) return new Response(JSON.stringify([{name: 'OpenSource'}]), {status: 200});
+  if (target.includes('wikimedia.org')) return new Response(JSON.stringify({items: [{articles: [{article: 'Main_Page'}, {article: 'James_Webb_Space_Telescope'}]}]}), {status: 200});
+  return new Response('', {status: 404});
+};
+const env = {TRENDING_STORE: storeBinding, TRENDS_GEO: 'US'};
+await worker.scheduled({}, env, null);
+const response = await worker.fetch(new Request('https://prism-dict.arefin-nabil-988.workers.dev/api/trending', {headers: {Origin: 'https://nabil9888.github.io'}}), env);
+const body = await response.json();
+const options = await worker.fetch(new Request('https://prism-dict.arefin-nabil-988.workers.dev/api/trending', {method: 'OPTIONS'}), env);
+process.stdout.write(JSON.stringify({
+  status: response.status, body, optionsStatus: options.status,
+  storedTopics: stored && stored.topics ? stored.topics.length : 0,
+  cors: response.headers.get('access-control-allow-origin'),
+}));
+"""
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], 200)
+        self.assertEqual(payload["cors"], "https://nabil9888.github.io")
+        body = payload["body"]
+        self.assertEqual(body["date"], datetime.now(timezone.utc).date().isoformat())
+        self.assertTrue(body["updated_at"].endswith("+00:00"))
+        topics = body["topics"]
+        self.assertTrue(5 <= len(topics) <= 6)
+        self.assertEqual(payload["storedTopics"], len(topics))
+        queries = [topic["query"].lower() for topic in topics]
+        self.assertEqual(len(queries), len(set(queries)))
+        self.assertNotIn("free", " ".join(queries))
+        self.assertEqual(queries[:5], ["ai updates", "solar storm", "photosynthesis", "open source", "james webb space telescope"])
+        for topic in topics:
+            self.assertEqual(set(topic), {"query", "label", "source"})
+            self.assertIn(topic["source"], update_trending.SOURCES + ("index",))
+        self.assertEqual(payload["optionsStatus"], 204)
 
 
 if __name__ == "__main__":

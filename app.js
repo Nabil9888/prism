@@ -520,21 +520,71 @@ async function buildFallbackTrending(day) {
   return items;
 }
 
+const TRENDING_API_URL = 'https://prism-dict.arefin-nabil-988.workers.dev/api/trending';
+const TRENDING_LIMIT = 6;
+
+async function hasPrismResults(query) {
+  if (typeof window.prismStaticHasResults === 'function') {
+    try {
+      return await window.prismStaticHasResults(query);
+    } catch {
+      return false;
+    }
+  }
+  if (typeof window.prismStaticSearch !== 'function') return true;
+  try {
+    const result = await window.prismStaticSearch(query, 1);
+    return !!(result && Array.isArray(result.results) && result.results.length);
+  } catch {
+    return false;
+  }
+}
+
+async function filterTrendingByIndex(topics, limit) {
+  const matched = [];
+  const seen = new Set();
+  for (const topic of (Array.isArray(topics) ? topics : [])) {
+    const query = String((topic && (topic.query || topic.label)) || '').trim();
+    const key = query.toLowerCase();
+    if (!query || seen.has(key)) continue;
+    seen.add(key);
+    if (!(await hasPrismResults(query))) continue;
+    matched.push(topic);
+    if (matched.length >= limit) break;
+  }
+  return matched;
+}
+
 async function loadTrending() {
   if (!trendingSection || !trendingList) return;
   const day = trendingDay();
   const hour = trendingHour();
-  try {
-    const response = await fetch('trending.json?v=' + encodeURIComponent(hour), {headers: {'Accept': 'application/json'}});
-    if (!response.ok) throw new Error('Trending request failed.');
-    const data = await response.json();
-    const topics = (data && Array.isArray(data.topics)) ? data.topics : [];
-    if (!topics.length) throw new Error('No trending topics.');
-    trendingSection.dataset.date = String(data.date || day);
-    renderTrending(topics);
-    return;
-  } catch {}
-  renderTrending(await buildFallbackTrending(day));
+  const sources = [TRENDING_API_URL, 'trending.json?v=' + encodeURIComponent(hour)];
+  let fallback = null;
+  for (const source of sources) {
+    try {
+      const response = await fetch(source, {headers: {'Accept': 'application/json'}});
+      if (!response.ok) throw new Error('Trending request failed.');
+      const data = await response.json();
+      const topics = await filterTrendingByIndex(data && data.topics, TRENDING_LIMIT);
+      if (!topics.length) throw new Error('No matching trending topics.');
+      const seen = new Set(topics.map(topic => String((topic.query || topic.label) || '').trim().toLowerCase()));
+      if (topics.length < TRENDING_LIMIT) {
+        fallback = fallback || await buildFallbackTrending(day);
+        for (const item of fallback) {
+          const key = String(item.query || '').trim().toLowerCase();
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          topics.push(item);
+          if (topics.length >= TRENDING_LIMIT) break;
+        }
+      }
+      trendingSection.dataset.date = String(data.date || day);
+      renderTrending(topics);
+      return;
+    } catch {}
+  }
+  renderTrending(fallback || await buildFallbackTrending(day));
 }
 
 loadTrending();
@@ -542,7 +592,7 @@ setInterval(loadTrending, 60 * 60 * 1000);
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js?v=97').catch(() => {});
+    navigator.serviceWorker.register('sw.js?v=99').catch(() => {});
   });
 }
 

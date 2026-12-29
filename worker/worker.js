@@ -385,6 +385,256 @@ export class DictionaryDailyBudget {
   }
 }
 
+const TRENDING_SOURCES = ['x', 'google', 'bluesky', 'mastodon', 'wikipedia'];
+const TRENDING_LIMIT = 6;
+const TRENDING_MIN = 5;
+const TRENDING_USER_AGENT = 'PrismSearchTrends/1.0 (https://github.com/Nabil9888/prism; hourly trending worker)';
+const TRENDING_STOP_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'but', 'by', 'for', 'from',
+  'has', 'have', 'he', 'here', 'her', 'his', 'how', 'i', 'if', 'in', 'into', 'is', 'it',
+  'its', 'just', 'live', 'new', 'of', 'on', 'or', 'our', 'out', 'over', 'said',
+  'says', 'she', 'so', 'than', 'that', 'the', 'their', 'them', 'then', 'there',
+  'these', 'they', 'this', 'those', 'to', 'today', 'up', 'video', 'was', 'watch',
+  'we', 'were', 'what', 'when', 'where', 'which', 'who', 'why', 'will', 'with',
+  'you', 'your',
+]);
+const TRENDING_SPAM_WORDS = new Set([
+  'free', 'giveaway', 'win', 'winner', 'click', 'subscribe', 'follow', 'followers',
+  'like', 'share', 'promo', 'discount', 'coupon', 'deal', 'deals', 'buy', 'sale',
+  'cheap', 'casino', 'betting', 'porn', 'xxx', 'http', 'https', 'www',
+]);
+const TRENDING_FALLBACK = [
+  'photosynthesis', 'machine learning', 'climate change', 'quantum computing',
+  'artificial intelligence', 'space exploration', 'renewable energy', 'web development',
+];
+const TREND_WORD_SPLIT_RE = /[\s_\-/|:;,.!?()\[\]{}"'“”‘’]+/;
+const TREND_CLEAN_TOKEN_RE = /[^\w'+#&]/gu;
+
+function splitTrendWords(text) {
+  let value = String(text || '').replace(/https?:\/\/\S+/g, ' ').replace(/#/g, ' ');
+  value = value.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  value = value.replace(TREND_WORD_SPLIT_RE, ' ');
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+function cleanTrendQuery(raw, maxWords = 4) {
+  const kept = [];
+  for (let token of splitTrendWords(raw).split(' ')) {
+    token = String(token || '').replace(TREND_CLEAN_TOKEN_RE, '').replace(/^[#&+]+|[#&+]+$/g, '');
+    if (!token || !/[\p{L}\p{N}]/u.test(token)) continue;
+    const low = token.toLowerCase();
+    if (TRENDING_STOP_WORDS.has(low) || TRENDING_SPAM_WORDS.has(low)) continue;
+    kept.push(token);
+    if (kept.length >= maxWords) break;
+  }
+  const query = kept.join(' ').trim();
+  if (!query || query.length > 60 || /(.)\1{4,}/.test(query)) return '';
+  return query;
+}
+
+async function fetchTrendText(url) {
+  const response = await fetch(url, {
+    headers: {
+      'User-Agent': TRENDING_USER_AGENT,
+      'Accept': 'application/json, application/rss+xml, application/xml, text/xml, */*',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error('Trend source status ' + response.status);
+  const text = await response.text();
+  if (text.length > 2000000) throw new Error('Trend source response is too large.');
+  return text;
+}
+
+async function fetchTrendJson(url) {
+  return JSON.parse(await fetchTrendText(url));
+}
+
+function trendNames(payload, key, fields) {
+  const items = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload[key] : payload;
+  const names = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const name = item && typeof item === 'object' ? fields.map(field => item[field]).find(Boolean) : item;
+    if (name) names.push(String(name));
+  }
+  return names;
+}
+
+const parseTrendX = payload => trendNames(payload, 'trends', ['name', 'query']);
+
+function parseTrendGoogle(xmlText) {
+  const titles = [];
+  const re = /<item\b[\s\S]*?<title[^>]*>([\s\S]*?)<\/title>/gi;
+  let match;
+  while ((match = re.exec(String(xmlText || '')))) {
+    const title = match[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").trim();
+    if (title) titles.push(title);
+  }
+  return titles;
+}
+
+const parseTrendBluesky = payload => trendNames(payload, 'topics', ['topic', 'displayName', 'name']);
+const parseTrendMastodon = payload => trendNames(payload, 'tags', ['name', 'displayName']);
+
+function parseTrendWikipedia(payload) {
+  const items = payload && Array.isArray(payload.items) ? payload.items : [];
+  const articles = items.length && items[0] && Array.isArray(items[0].articles) ? items[0].articles : [];
+  const titles = [];
+  for (const article of articles) {
+    if (!article || typeof article !== 'object') continue;
+    const title = String(article.article || article.title || '').trim();
+    if (!title) continue;
+    const low = title.toLowerCase();
+    if (low === 'main_page' || /^(special:|wikipedia:|file:|portal:|help:|talk:)/.test(low)) continue;
+    titles.push(title.replace(/_/g, ' '));
+  }
+  return titles;
+}
+
+async function fetchTrendSource(source, env) {
+  const geo = String(env.TRENDS_GEO || 'US').trim().toUpperCase() || 'US';
+  if (source === 'x') return parseTrendX(await fetchTrendJson('https://api.fxtwitter.com/2/trends?type=trending&count=20'));
+  if (source === 'google') return parseTrendGoogle(await fetchTrendText('https://trends.google.com/trending/rss?geo=' + encodeURIComponent(geo)));
+  if (source === 'bluesky') return parseTrendBluesky(await fetchTrendJson('https://public.api.bsky.app/xrpc/app.bsky.unspecced.getTrendingTopics'));
+  if (source === 'mastodon') return parseTrendMastodon(await fetchTrendJson('https://mastodon.social/api/v1/trends/tags?limit=10'));
+  if (source === 'wikipedia') {
+    const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10).replace(/-/g, '/');
+    return parseTrendWikipedia(await fetchTrendJson('https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/' + day));
+  }
+  return [];
+}
+
+async function collectTrendSources(env) {
+  const results = await Promise.allSettled(
+    TRENDING_SOURCES.map(source => fetchTrendSource(source, env))
+  );
+  const groups = {};
+  TRENDING_SOURCES.forEach((source, index) => {
+    const value = results[index];
+    groups[source] = value.status === 'fulfilled' && Array.isArray(value.value)
+      ? value.value.map(item => String(item || '').trim()).filter(Boolean)
+      : [];
+  });
+  return groups;
+}
+
+function selectTrendTopics(groups) {
+  const queues = {};
+  for (const source of TRENDING_SOURCES) queues[source] = Array.isArray(groups[source]) ? groups[source].slice(0, 20) : [];
+  const topics = [];
+  const seen = new Set();
+  while (topics.length < TRENDING_LIMIT && TRENDING_SOURCES.some(source => queues[source].length)) {
+    for (const source of TRENDING_SOURCES) {
+      if (topics.length >= TRENDING_LIMIT) break;
+      if (!queues[source].length) continue;
+      const query = cleanTrendQuery(queues[source].shift());
+      const key = query.toLowerCase();
+      if (!query || seen.has(key)) continue;
+      seen.add(key);
+      topics.push({query, label: query, source});
+    }
+  }
+  if (topics.length < TRENDING_MIN) {
+    for (const raw of TRENDING_FALLBACK) {
+      const query = cleanTrendQuery(raw);
+      const key = query.toLowerCase();
+      if (!query || seen.has(key)) continue;
+      seen.add(key);
+      topics.push({query, label: query, source: 'index'});
+      if (topics.length >= TRENDING_MIN) break;
+    }
+  }
+  return topics.slice(0, TRENDING_LIMIT);
+}
+
+async function buildTrendingPayload(env) {
+  const now = new Date();
+  const groups = await collectTrendSources(env);
+  const topics = selectTrendTopics(groups);
+  return {
+    updated_at: now.toISOString().replace(/\.\d{3}Z$/, '+00:00'),
+    date: now.toISOString().slice(0, 10),
+    topics,
+  };
+}
+
+export class TrendingStore {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(request) {
+    const headers = {'Content-Type': 'application/json; charset=utf-8'};
+    if (request.method === 'POST') {
+      let payload;
+      try {
+        payload = await request.json();
+      } catch {
+        payload = null;
+      }
+      if (!payload || !Array.isArray(payload.topics) || !payload.topics.length) {
+        return new Response(JSON.stringify({error: 'Invalid trending payload.'}), {status: 400, headers});
+      }
+      await this.state.storage.put('trending', payload);
+      return new Response(JSON.stringify({saved: true}), {status: 200, headers});
+    }
+    if (request.method === 'GET') {
+      const stored = await this.state.storage.get('trending');
+      return new Response(JSON.stringify(stored || null), {status: 200, headers});
+    }
+    return new Response(JSON.stringify({error: 'Method not allowed.'}), {status: 405, headers});
+  }
+}
+
+function trendingStoreStub(env) {
+  const binding = env.TRENDING_STORE;
+  if (!binding || typeof binding.idFromName !== 'function' || typeof binding.get !== 'function') return null;
+  try {
+    return binding.get(binding.idFromName('global'));
+  } catch {
+    return null;
+  }
+}
+
+async function readStoredTrending(env) {
+  const stub = trendingStoreStub(env);
+  if (!stub) return null;
+  try {
+    const response = await stub.fetch('https://trending.internal/trending', {method: 'GET'});
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data && Array.isArray(data.topics) && data.topics.length ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function storeTrending(env, payload) {
+  const stub = trendingStoreStub(env);
+  if (!stub) return false;
+  try {
+    const response = await stub.fetch('https://trending.internal/trending', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function refreshTrending(env, requireStore = false) {
+  const payload = await buildTrendingPayload(env);
+  if (!payload.topics.length) throw new Error('Trending topics are empty.');
+  const stored = await storeTrending(env, payload);
+  if (requireStore && !stored) throw new Error('Trending store unavailable.');
+  return payload;
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers: CORS_HEADERS});
@@ -499,6 +749,16 @@ export default {
     if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
     if (url.pathname === '/health') {
       return json({status: 'ok', timestamp: new Date().toISOString(), version: '1'}, 200, {'Cache-Control': 'no-store'});
+    }
+    if (url.pathname === '/api/trending') {
+      const stored = await readStoredTrending(env);
+      if (stored) return json(stored, 200, {'Cache-Control': 'public, max-age=300'});
+      try {
+        const payload = await refreshTrending(env);
+        return json(payload, 200, {'Cache-Control': 'public, max-age=300'});
+      } catch {
+        return json({error: 'Trending unavailable.'}, 502, {'Cache-Control': 'no-store'});
+      }
     }
     if (url.pathname === '/api/reddit') {
       const query = String(url.searchParams.get('q') || '').trim().slice(0, 300);
@@ -683,7 +943,7 @@ export default {
   },
   async scheduled(event, env, ctx) {
     try {
-      // placeholder for cron tasks
+      await refreshTrending(env, true);
     } catch (error) {
       const webhook = (env.ALERT_WEBHOOK_URL || '').trim();
       if (webhook) {

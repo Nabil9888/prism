@@ -2456,8 +2456,27 @@
     return suggestions;
   }
 
+  async function prismStaticHasResults(rawQuery) {
+    const query = String(rawQuery || '').trim();
+    if (!query) return false;
+    try {
+      const index = await loadPrismIndex();
+      const synonyms = await prismLoadSynonyms();
+      const prismQuery = dictionaryWord(query) || query;
+      if (searchPrismIndex(index, prismQuery, 1, synonyms).length) return true;
+      const suggestion = prismSuggest(index, query);
+      if (suggestion && suggestion.toLowerCase() !== prismQuery.toLowerCase()) {
+        return searchPrismIndex(index, suggestion, 1, synonyms).length > 0;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   window.prismStaticSearch = prismStaticSearch;
   window.prismStaticSuggest = prismStaticSuggest;
+  window.prismStaticHasResults = prismStaticHasResults;
   if (typeof location === 'undefined' || location.protocol === 'file:' || /(^|\.)github\.io$/i.test(location.hostname)) {
     loadPrismIndex().then(index => {
       const prepare = () => {
