@@ -1243,17 +1243,3 @@ code, pre, .token-badge {
   font-family: var(--font-mono);
 }
 
-/* Add a website (local server only) */
-.add-site { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; margin: 1.25rem auto 0; max-width: 640px; }
-.add-site[hidden] { display: none; }
-.add-site-toggle, .add-site-submit { font: inherit; font-size: 0.875rem; padding: 0.45rem 0.9rem; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--accent-text); cursor: pointer; }
-.add-site-toggle:hover, .add-site-submit:hover { border-color: var(--accent); background: var(--accent-soft); }
-.add-site-submit { background: var(--button-bg); border-color: var(--button-bg); color: var(--button-text); }
-.add-site-submit:disabled { opacity: 0.6; cursor: default; }
-.add-site-form { display: flex; gap: 0.5rem; width: 100%; }
-.add-site-form[hidden] { display: none; }
-.add-site-form { align-items: flex-end; }
-.add-site-form textarea { flex: 1; font: inherit; font-size: 0.9rem; line-height: 1.4; padding: 0.5rem 0.9rem; border-radius: 1rem; border: 1px solid var(--search-border); background: var(--surface); color: var(--text); resize: vertical; min-height: 5.2rem; }
-.add-site-form textarea:focus { outline: none; border-color: var(--focus-line); box-shadow: var(--focus-ring); }
-.add-site-status { margin: 0; font-size: 0.85rem; color: var(--muted); text-align: center; }
-.add-site-status[hidden] { display: none; }

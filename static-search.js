@@ -749,6 +749,11 @@
     const groups = parsed.groups;
     const queryStemmed = parsed.terms.join(' ');
     const multiTerm = parsed.terms.length > 1;
+    const urlKey = value => String(value || '').trim().toLowerCase()
+      .replace(/^https?:\/\/(?:www\.)?/, '').split('#')[0].split('?')[0].replace(/\/+$/, '');
+    const rawQueryTrimmed = String(query || '').trim();
+    const queryUrlKey = urlKey(rawQueryTrimmed);
+    const queryIsUrl = /^(?:https?:\/\/)?[\w.-]+\.[a-z]{2,}(?:\/|$)/i.test(rawQueryTrimmed) && !/\s/.test(rawQueryTrimmed);
     const clickCounts = prismClickCounts(query);
     const rank = relaxed => {
       const ranked = [];
@@ -784,6 +789,7 @@
           else if (rawFields.some(field => prismContainsSequence(field, phraseWords))) score += 1.0;
         }
         if (multiTerm && stemmedTitle === queryStemmed) score += 3.0;
+        if (queryIsUrl && urlKey(doc.url || '') === queryUrlKey) score += 5.0;
         for (const term of parsed.terms) {
           if (titleStemSet.has(term)) {
             score += 1.5;

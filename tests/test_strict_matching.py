@@ -184,6 +184,23 @@ vm.runInContext(fs.readFileSync('static-search.js', 'utf8'), context);
         self.assertIn("Say hi to friends", payload['"say hi"'])
         self.assertIn("Hi friends page", payload["hi friends"])
 
+    def test_exact_url_query_ranks_that_page_first(self):
+        pages = [
+            make_page("https://community.example/", "Example home",
+                      "Example home page. Read about the community, events and news for members.",
+                      text="Welcome to the community. The community has events and news for every member."),
+            make_page("https://community.example/community/", "Our Community",
+                      "Community page with events, groups and news for example members.",
+                      text="Find the community events, groups and news for example members."),
+        ]
+        index = self.make_index(pages)
+        result = prism_engine.search("https://community.example/community/", 5, index=index)
+        self.assertEqual(result["results"][0]["url"], "https://community.example/community/")
+        # A normal word query still works.
+        normal = prism_engine.search("community", 5, index=index)
+        self.assertEqual({doc["url"] for doc in normal["results"]},
+                         {"https://community.example/", "https://community.example/community/"})
+
 
 if __name__ == "__main__":
     unittest.main()

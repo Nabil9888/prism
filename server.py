@@ -32,7 +32,6 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import prism_engine
-import site_adder
 
 ROOT = Path(__file__).resolve().parent
 LIVE_TIMEOUT = 9
@@ -3013,34 +3012,6 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path == "/api/add-site":
-            remote = self.client_address[0] if self.client_address else ""
-            if remote not in ("127.0.0.1", "::1", "localhost"):
-                return self._send_json({"ok": False, "message": "Add website is only available on the local server."}, 403)
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                length = 0
-            length = max(0, min(length, 64 * 1024))
-            raw = self.rfile.read(length) if length else b""
-            try:
-                payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
-            except json.JSONDecodeError:
-                return self._send_json({"ok": False, "message": "Invalid JSON."}, 400)
-            if not isinstance(payload, dict):
-                return self._send_json({"ok": False, "message": "Enter at least one website URL."}, 400)
-            raw_urls = payload.get("urls", payload.get("url"))
-            if isinstance(raw_urls, str):
-                raw_urls = [raw_urls]
-            if not isinstance(raw_urls, list) or not any(isinstance(item, str) and item.strip() for item in raw_urls):
-                return self._send_json({"ok": False, "message": "Enter at least one website URL."}, 400)
-            try:
-                result = site_adder.add_sites(raw_urls)
-            except site_adder.AddSiteError as exc:
-                return self._send_json({"ok": False, "message": str(exc)}, 400)
-            except Exception:
-                return self._send_json({"ok": False, "message": "Could not add the website."}, 500)
-            return self._send_json(result)
         if parsed.path == "/api/auth/session":
             try:
                 length = int(self.headers.get("Content-Length", "0"))

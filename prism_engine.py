@@ -115,11 +115,27 @@ def contains_exact_phrase(text: str, phrase: str) -> bool:
     return re.search(pattern, str(text), flags=re.IGNORECASE | re.UNICODE) is not None
 
 
+def _url_match_key(value: str) -> str:
+    """Normalize a URL for exact-URL query matching."""
+    text = (value or "").strip().lower()
+    text = re.sub(r"^https?://(?:www\.)?", "", text)
+    text = text.split("#", 1)[0].split("?", 1)[0]
+    return text.rstrip("/")
+
+
+def _is_url_query(value: str) -> bool:
+    """True when the query looks like a single URL (no spaces)."""
+    text = (value or "").strip()
+    return bool(re.match(r"^(?:https?://)?[\w.-]+\.[a-z]{2,}(?:/|$)", text, re.I)) and " " not in text
+
+
 def strict_filter_and_rank(docs, query, index_exact=None):
     """Return only documents containing every query token as an exact whole word."""
     query_tokens = tokenize_exact(query)
     if not query_tokens:
         return []
+    query_url_key = _url_match_key(query)
+    query_is_url = _is_url_query(query)
 
     candidate_ids = None
     if index_exact is not None:
@@ -167,8 +183,10 @@ def strict_filter_and_rank(docs, query, index_exact=None):
         elif contains_exact_phrase(body, query):
             phrase_bonus += 5.0
 
+        url_bonus = 80.0 if (query_is_url and _url_match_key(url) == query_url_key) else 0.0
         relevance = (
-            phrase_bonus
+            url_bonus
+            + phrase_bonus
             + sum(title_tokens.count(token) for token in query_tokens) * 10.0
             + sum(heading_tokens.count(token) for token in query_tokens) * 5.0
             + sum(url_tokens.count(token) for token in query_tokens) * 4.0
@@ -550,6 +568,9 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
     groups = parsed["groups"]
     query_stemmed = " ".join(parsed["terms"])
     multi_term = len(parsed["terms"]) > 1
+    raw_query = (query or "").strip()
+    query_url_key = _url_match_key(raw_query)
+    query_is_url = _is_url_query(raw_query)
     def passes_filters(doc_id: int) -> bool:
         if doc_id in excluded:
             return False
@@ -603,6 +624,8 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     score += 1.0
             if multi_term and stemmed_title == query_stemmed:
                 score += 3.0
+            if query_is_url and _url_match_key(doc.get("url") or "") == query_url_key:
+                score += 5.0
             for term in parsed["terms"]:
                 if term in title_stem_set:
                     score += 1.5
