@@ -548,6 +548,8 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
     phrase_lower = [phrase.lower() for phrase in parsed["phrases"]]
     phrase_words = [words(phrase) for phrase in phrase_lower]
     groups = parsed["groups"]
+    query_stemmed = " ".join(parsed["terms"])
+    multi_term = len(parsed["terms"]) > 1
     def passes_filters(doc_id: int) -> bool:
         if doc_id in excluded:
             return False
@@ -599,6 +601,8 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     score += 3.0
                 elif _contains_subsequence(haystack_words, phrase):
                     score += 1.0
+            if multi_term and stemmed_title == query_stemmed:
+                score += 3.0
             for term in parsed["terms"]:
                 if term in title_stem_set:
                     score += 1.5

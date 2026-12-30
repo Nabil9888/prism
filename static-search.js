@@ -747,6 +747,8 @@
       return true;
     };
     const groups = parsed.groups;
+    const queryStemmed = parsed.terms.join(' ');
+    const multiTerm = parsed.terms.length > 1;
     const clickCounts = prismClickCounts(query);
     const rank = relaxed => {
       const ranked = [];
@@ -781,6 +783,7 @@
           if (prismContainsSequence(titleWords, phraseWords)) score += 3.0;
           else if (rawFields.some(field => prismContainsSequence(field, phraseWords))) score += 1.0;
         }
+        if (multiTerm && stemmedTitle === queryStemmed) score += 3.0;
         for (const term of parsed.terms) {
           if (titleStemSet.has(term)) {
             score += 1.5;
@@ -998,6 +1001,47 @@
       }
     }
     return {docs, answer, suggestion: correctedQuery ? query : suggestion, corrected_query: correctedQuery, original_query: correctedQuery ? query : null, called: true, took_ms: tookMs};
+  }
+
+  async function wikipediaFallback(query, limit = 5) {
+    const clean = String(query || '').trim().slice(0, 120);
+    if (!clean) return {docs: [], called: false};
+    try {
+      const params = new URLSearchParams({
+        action: 'query', generator: 'search', gsrsearch: clean,
+        gsrlimit: String(Math.max(1, Math.min(limit, 10))),
+        prop: 'extracts|info', exintro: '1', explaintext: '1', inprop: 'url',
+        format: 'json', origin: '*'
+      });
+      const options = {headers: {'Accept': 'application/json'}};
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) options.signal = AbortSignal.timeout(5000);
+      const response = await fetch('https://en.wikipedia.org/w/api.php?' + params.toString(), options);
+      if (!response.ok) return {docs: [], called: true};
+      const payload = await response.json();
+      const pages = payload && payload.query && payload.query.pages ? Object.values(payload.query.pages) : [];
+      const parsed = prismParseQuery(clean);
+      const terms = parsed.terms || [];
+      const groups = parsed.groups || [];
+      const docs = [];
+      for (const page of pages) {
+        if (!page || typeof page !== 'object' || docs.length >= limit) continue;
+        const title = String(page.title || '').trim();
+        const extract = String(page.extract || '').trim().slice(0, 700);
+        const pageUrl = String(page.fullurl || (title ? 'https://en.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')) : '')).trim();
+        if (!title || !extract || !/^https?:\/\//i.test(pageUrl)) continue;
+        const stemmed = new Set([...prismWords(title), ...prismWords(extract)].map(porterStem));
+        if (terms.length && !terms.every(term => stemmed.has(term))) continue;
+        if (groups.length && !groups.some(group => group.every(term => stemmed.has(term)))) continue;
+        docs.push({
+          url: pageUrl, domain: 'en.wikipedia.org', title, description: extract, snippet: extract, text: extract,
+          provider: 'Wikipedia', language: 'en', site_name: 'Wikipedia', fetched_at: '',
+          favicon: 'https://en.wikipedia.org/static/favicon/wikipedia.ico'
+        });
+      }
+      return {docs, called: true};
+    } catch {
+      return {docs: [], called: true};
+    }
   }
 
   function cleanDictionaryWord(raw) {
@@ -2375,8 +2419,13 @@
       .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
     const redditPromise = redditFallback(query, limit)
       .catch(error => ({docs: [], called: true, error: String(error && error.message || error).slice(0, 180)}));
+    const wikipediaPromise = wikipediaFallback(query, 5)
+      .catch(() => ({docs: [], called: true}));
 
-    const [prism, weather, movie, currency, time, stock, reddit] = await Promise.all([prismPromise, weatherPromise, moviePromise, currencyPromise, timePromise, stockPromise, redditPromise]);
+    const [prism, weather, movie, currency, time, stock, reddit, wikipedia] = await Promise.all([prismPromise, weatherPromise, moviePromise, currencyPromise, timePromise, stockPromise, redditPromise, wikipediaPromise]);
+    if (!prism.error && wikipedia.docs && wikipedia.docs.length) {
+      prism.docs = [...(prism.docs || []), ...wikipedia.docs];
+    }
     const prismErrors = prism.error ? [{provider: 'Prism', message: prism.error}] : [];
     const weatherErrors = weather.error ? [{provider: 'wttr.in', message: weather.error}] : [];
     const movieErrors = movie.error ? [{provider: 'TMDB', message: movie.error}] : [];

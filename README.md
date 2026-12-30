@@ -6,7 +6,7 @@ Prism is a small search engine built from scratch, using the pipeline from the [
 
 The engine, server and page use only the Python standard library and plain HTML, CSS and JavaScript. Crawling uses one of two browser crawlers, [Crawl4AI](https://github.com/unclecode/crawl4ai) (default) or [Crawlee](https://github.com/apify/crawlee) for Python (the `crawlee` package from [crawlee-python](https://github.com/apify/crawlee-python)). There is no build step for the page and no third-party search API.
 
-Prism builds its own index (`indexer.py`) and ranks results with its own query engine (`prism_engine.py` and its browser copy). It does not use search results, crawl data or indexes from any other search engine or crawler. The outside requests are page downloads by Crawl4AI or Crawlee (plus each site's own `robots.txt`), live weather from wttr.in, dictionary definitions from the Free Dictionary API and FreeDictionaryAPI.com (Wiktionary data), optional dictionary help from the Google Gemini API through the local server or the Cloudflare Worker proxy when configured, and no remote fonts or scripts in the page.
+Prism builds its own index (`indexer.py`) and ranks results with its own query engine (`prism_engine.py` and its browser copy). It does not use crawl data or indexes from any other search engine or crawler. It adds live results and images from the Wikipedia API. The outside requests are page downloads by Crawl4AI or Crawlee (plus each site's own `robots.txt`), Wikipedia API search and image results, live weather from wttr.in, dictionary definitions from the Free Dictionary API and FreeDictionaryAPI.com (Wiktionary data), optional dictionary help from the Google Gemini API through the local server or the Cloudflare Worker proxy when configured, and no remote fonts or scripts in the page.
 
 ## Run it
 
@@ -58,7 +58,7 @@ The proxy code is in `worker/worker.js` and runs as the Cloudflare Worker `prism
    - An inverted index: `term → [[page id, title count, body count], …]` plus true token-count document lengths for BM25. Stub pages (under 40 characters of content) are dropped. Index format version 4 stores page headings, language, site name and favicon.
    - **PageRank** over the link graph between indexed pages (damping 0.85, iterated to convergence), stored as a normalized `authority` score.
    - A small lexicon (stem → most common word) for spelling suggestions.
-   - Output: `prism-index.json` (about 1,100 pages and 14,700 terms in this snapshot).
+   - Output: `prism-index.json` (about 1,520 pages and 20,000 terms in this snapshot).
 
 4. **Query engine — `prism_engine.py` (and its browser copy in `static-search.js`)**
    - **BM25** ranking (`k1 = 1.2`, `b = 0.75`) with title and heading boosts, a phrase bonus, a definition bonus and a PageRank authority boost.

@@ -179,6 +179,50 @@ async function searxngImageSearch(query, env, limit = 12) {
   }
 }
 
+async function wikipediaImageSearch(query, limit = 12) {
+  const cleanQuery = String(query || '').trim().slice(0, 120);
+  if (!cleanQuery) return [];
+  try {
+    const params = new URLSearchParams({
+      action: 'query',
+      generator: 'search',
+      gsrsearch: cleanQuery,
+      gsrlimit: String(Math.min(limit, 20)),
+      prop: 'pageimages|info',
+      piprop: 'thumbnail',
+      pithumbsize: '320',
+      inprop: 'url',
+      format: 'json',
+      origin: '*',
+    });
+    const response = await fetch('https://en.wikipedia.org/w/api.php?' + params.toString(), {
+      headers: {'Accept': 'application/json', 'User-Agent': 'PrismSearch/2.0 (https://github.com/Nabil9888/prism)'},
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return [];
+    const payload = await response.json();
+    const pages = payload && payload.query && payload.query.pages ? payload.query.pages : {};
+    const images = [];
+    for (const page of Object.values(pages)) {
+      if (!page || typeof page !== 'object' || images.length >= limit) continue;
+      const thumbnail = page.thumbnail && page.thumbnail.source ? page.thumbnail.source : '';
+      const pageUrl = page.fullurl || ('https://en.wikipedia.org/wiki/' + encodeURIComponent(String(page.title || '').replace(/ /g, '_')));
+      if (!/^https?:\/\//i.test(thumbnail) || !/^https?:\/\//i.test(pageUrl)) continue;
+      images.push({
+        title: String(page.title || '').trim().slice(0, 200),
+        url: pageUrl.slice(0, 500),
+        image: thumbnail.slice(0, 500),
+        thumbnail: thumbnail.slice(0, 500),
+        source: 'Wikipedia',
+        resolution: '',
+      });
+    }
+    return images.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
 function cleanPrimContext(value) {
   if (!Array.isArray(value)) return [];
   const items = [];
@@ -719,7 +763,17 @@ export default {
         const answer = buildImageAnswer(entry);
         if (!answer) return json({error: 'Image search unavailable.'}, 502);
         if (answer.query) {
-          const images = await searxngImageSearch(answer.query, env);
+          const searxImages = await searxngImageSearch(answer.query, env);
+          const wikiImages = await wikipediaImageSearch(answer.query);
+          const seen = new Set();
+          const images = [];
+          for (const item of [...searxImages, ...wikiImages]) {
+            const key = item.image || item.url;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            images.push(item);
+            if (images.length >= 12) break;
+          }
           if (images.length) answer.images = images;
         }
         return json({answer}, 200, {'Cache-Control': 'no-store'});

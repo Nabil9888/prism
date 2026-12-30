@@ -451,6 +451,69 @@ def prism_live(query: str, limit: int = 10) -> dict:
     return live_cache("prism:" + query.lower() + f":{limit}", load)
 
 
+def wikipedia_live(query: str, limit: int = 5) -> dict:
+    """Fetch live Wikipedia search results from the MediaWiki API."""
+    query = (query or "").strip()[:120]
+    if not query:
+        return {"docs": [], "called": False}
+
+    def load():
+        params = urllib.parse.urlencode({
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": query,
+            "gsrlimit": max(1, min(int(limit), 10)),
+            "prop": "extracts|info",
+            "exintro": 1,
+            "explaintext": 1,
+            "inprop": "url",
+            "format": "json",
+            "origin": "*",
+        })
+        try:
+            raw = live_get(
+                "https://en.wikipedia.org/w/api.php?" + params,
+                accept="application/json",
+                headers={"User-Agent": "PrismSearch/2.0 (https://github.com/Nabil9888/prism)"},
+            )
+            payload = json.loads(raw)
+        except Exception:
+            return {"docs": [], "called": True}
+        pages = ((payload or {}).get("query") or {}).get("pages") or {}
+        parsed = prism_engine.parse_query(query)
+        docs = []
+        for page in pages.values():
+            if not isinstance(page, dict):
+                continue
+            title = str(page.get("title") or "").strip()
+            url = str(page.get("fullurl") or "").strip()
+            if not url and title:
+                url = "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"), safe="_()")
+            extract = clean_live_text(page.get("extract") or "", 700)
+            if not title or not url or not extract:
+                continue
+            doc = live_doc(url, title, extract, "", "Wikipedia")
+            if not doc:
+                continue
+            doc_stems = {
+                prism_engine.stemmer.stem(word)
+                for word in prism_engine.words(" ".join(str(doc.get(field) or "") for field in ("title", "description", "text")))
+            }
+            terms = parsed["terms"]
+            if terms and not all(term in doc_stems for term in terms):
+                continue
+            groups = parsed["groups"]
+            if groups and not any(all(term in doc_stems for term in group) for group in groups):
+                continue
+            doc["text"] = extract
+            docs.append(doc)
+            if len(docs) >= limit:
+                break
+        return {"docs": docs, "called": True}
+
+    return live_cache("wikipedia:" + query.lower() + f":{limit}", load)
+
+
 def _normalize_dictionary_word(raw: str) -> str:
     word = re.sub(r"\s+", " ", (raw or "").strip()).strip(DICTIONARY_STRIP_CHARS)
     word = word.strip("'’- \t")
@@ -697,6 +760,61 @@ def searxng_image_search(query: str, limit: int = 12) -> list[dict]:
             "thumbnail": thumb[:500],
             "source": str(item.get("source") or "").strip()[:120],
             "resolution": str(item.get("resolution") or "").strip()[:40],
+        })
+    return images
+
+
+def wikipedia_image_search(query: str, limit: int = 12) -> list[dict]:
+    """Fetch thumbnail images for Wikipedia pages matching query."""
+    query = (query or "").strip()[:120]
+    if not query:
+        return []
+    params = urllib.parse.urlencode({
+        "action": "query",
+        "generator": "search",
+        "gsrsearch": query,
+        "gsrlimit": min(limit, 20),
+        "prop": "pageimages|info",
+        "piprop": "thumbnail",
+        "pithumbsize": 320,
+        "inprop": "url",
+        "format": "json",
+        "origin": "*",
+    })
+    request = urllib.request.Request(
+        "https://en.wikipedia.org/w/api.php?" + params,
+        headers={"Accept": "application/json", "User-Agent": "PrismSearch/2.0 (https://github.com/Nabil9888/prism)"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+    except Exception:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    pages = (payload.get("query") or {}).get("pages") or {}
+    images = []
+    seen = set()
+    for page in pages.values():
+        if not isinstance(page, dict) or len(images) >= limit:
+            continue
+        thumbnail = ((page.get("thumbnail") or {}).get("source") or "").strip()
+        page_url = str(page.get("fullurl") or "").strip()
+        if not page_url:
+            title = str(page.get("title") or "").strip().replace(" ", "_")
+            page_url = "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title, safe="_()")
+        if not thumbnail.startswith(("http://", "https://")) or not page_url.startswith(("http://", "https://")):
+            continue
+        if thumbnail in seen:
+            continue
+        seen.add(thumbnail)
+        images.append({
+            "title": str(page.get("title") or "").strip()[:200],
+            "url": page_url[:500],
+            "image": thumbnail[:500],
+            "thumbnail": thumbnail[:500],
+            "source": "Wikipedia",
+            "resolution": "",
         })
     return images
 
@@ -2603,13 +2721,15 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     dictionary: dict = {}
     reddit: dict = {}
     movie: dict = {}
+    wikipedia: dict = {}
     prism_query = dictionary_word(query) or query
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         prism_future = pool.submit(prism_live, prism_query, limit)
         weather_future = pool.submit(weather_live, query)
         dictionary_future = pool.submit(dictionary_live, query, lang)
         reddit_future = pool.submit(reddit_live, query)
         movie_future = pool.submit(movie_live, query)
+        wikipedia_future = pool.submit(wikipedia_live, query, 5)
         try:
             prism = prism_future.result()
         except Exception as exc:
@@ -2640,6 +2760,10 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
             message = str(exc)[:180] or exc.__class__.__name__
             movie = {"docs": [], "answer": None, "called": True, "error": message}
             errors.append({"provider": "tmdb", "message": message})
+        try:
+            wikipedia = wikipedia_future.result()
+        except Exception:
+            wikipedia = {"docs": [], "called": True}
 
     if "error" in prism:
         provider_status.append({"name": "Prism", "status": "error", "count": 0, "message": prism["error"]})
@@ -2693,6 +2817,9 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         answer, answer_source = dictionary["answer"], "Dictionary"
     else:
         add_docs(prism.get("docs") or [])
+        if "error" not in prism and wikipedia.get("docs"):
+            add_docs(wikipedia.get("docs") or [])
+            provider_status.append({"name": "Wikipedia", "status": "ok", "count": len(wikipedia["docs"])})
         add_docs(reddit.get("docs") or [])
         results = combined_results[:limit]
         answer = prism.get("answer") if results else None
@@ -2963,7 +3090,18 @@ class Handler(SimpleHTTPRequestHandler):
             if not answer:
                 return self._send_json({"ok": False, "error": "Image search unavailable."}, 502)
             if answer.get("query"):
-                images = searxng_image_search(answer["query"])
+                searx_images = searxng_image_search(answer["query"])
+                wiki_images = wikipedia_image_search(answer["query"])
+                seen = set()
+                images = []
+                for item in searx_images + wiki_images:
+                    key = item.get("image") or item.get("url")
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    images.append(item)
+                    if len(images) >= 12:
+                        break
                 if images:
                     answer["images"] = images
             return self._send_json({"ok": True, "answer": answer})
