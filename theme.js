@@ -13,7 +13,7 @@
 
   function updateMeta(theme) {
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#192F52' : '#EBF5FF');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#213D69' : '#EBF5FF');
   }
 
   function applyTheme() {
