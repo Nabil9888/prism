@@ -1473,7 +1473,7 @@ class RelevanceImprovementTests(unittest.TestCase):
             "lengths": [5, 3],
         }
         results = prism_engine.search_index("js", 5, index)
-        self.assertTrue(any("JavaScript" in (doc.get("title") or "") for doc in results))
+        self.assertEqual(results, [])
 
     def test_auto_correct_query_when_no_results(self):
         index = {

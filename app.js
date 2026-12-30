@@ -42,11 +42,11 @@ const HIGHLIGHT_SKIP = new Set(['the', 'and', 'for', 'with', 'what', 'when', 'wh
 
 function highlightTerms(text, query) {
   const raw = String(text || '');
-  const terms = [...new Set(String(query || '').toLowerCase().match(/[a-z0-9]+/g) || [])]
+  const terms = [...new Set(String(query || '').toLowerCase().match(/[\p{L}\p{N}]+(?:\+\+|#)?/gu) || [])]
     .filter(term => term.length > 1 && !HIGHLIGHT_SKIP.has(term))
     .sort((a, b) => b.length - a.length);
   if (!terms.length) return escapeHTML(raw);
-  const pattern = new RegExp('(' + terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  const pattern = new RegExp(terms.map(term => '(?<![\\p{L}\\p{N}_])' + term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}_])').join('|'), 'giu');
   return raw.split(pattern).map((part, index) => index % 2 ? `<mark>${escapeHTML(part)}</mark>` : escapeHTML(part)).join('');
 }
 
@@ -205,7 +205,9 @@ function renderResults(data) {
     return;
   }
   const errors = (data.errors || []).map(error => `${error.provider}: ${String(error.message || '').slice(0, 80)}`).join('; ');
-  list.innerHTML = `<div class="source-empty">No results found${errors ? ` (${escapeHTML(errors)})` : ''}. Try different words or check the spelling.</div>`;
+  const query = data.query ? escapeHTML(data.query) : '';
+  const emptyMessage = query ? `No exact results found for '${query}'.` : 'No exact results found.';
+  list.innerHTML = `<div class="source-empty">${emptyMessage}${errors ? ` (${escapeHTML(errors)})` : ''} Try different words or check the spelling.</div>`;
   const resultsSection = document.getElementById('results');
   if (resultsSection && !resultsSection.hidden) resultsSection.focus({preventScroll: true});
 }

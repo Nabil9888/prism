@@ -37,12 +37,13 @@ STOP_WORDS = {
     "very",
 }
 
-WORD_RE = re.compile(r"[a-z0-9]+(?:\+\+|#)?")
+WORD_RE = re.compile(r"[^\W_]+(?:\+\+|#)?", re.UNICODE)
+TOKEN_RE = WORD_RE
+MIN_FUZZY_LENGTH = 4
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 K1, B = 1.2, 0.75
 TITLE_WEIGHT = 3.0
-AUTHORITY_WEIGHT = 0.3
-FUZZY_PENALTY = 0.55
+AUTHORITY_WEIGHT = 0.001
 
 _cache_lock = threading.Lock()
 _cache: dict[str, object] = {"mtime": None, "data": None}
@@ -58,6 +59,126 @@ def words(text: str) -> list[str]:
 def tokenize(text: str) -> list[str]:
     """Stemmed, stop-word-free query terms."""
     return [stemmer.stem(raw) for raw in words(text) if raw not in STOP_WORDS]
+
+
+def _contains_subsequence(tokens: list[str], needle: list[str]) -> bool:
+    """True when needle appears as a contiguous run inside tokens."""
+    if not needle:
+        return True
+    if len(needle) > len(tokens):
+        return False
+    for index in range(len(tokens) - len(needle) + 1):
+        if tokens[index:index + len(needle)] == needle:
+            return True
+    return False
+
+
+def doc_contains_term(doc: dict, term: str) -> bool:
+    """True when term is a whole-word token in one of the document fields."""
+    fields = (doc.get("title"), doc.get("headings"), doc.get("url"),
+              doc.get("description"), doc.get("text"))
+    return any(term in {stemmer.stem(word) for word in words(value or "")}
+               for value in fields)
+
+
+def doc_contains_phrase(doc: dict, phrase: str) -> bool:
+    """True when phrase appears as whole words in one document field."""
+    needle = words(phrase)
+    if not needle:
+        return True
+    for value in (doc.get("title"), doc.get("headings"), doc.get("url"),
+                  doc.get("description"), doc.get("text")):
+        if _contains_subsequence(words(value or ""), needle):
+            return True
+    return False
+
+
+def tokenize_exact(text: str) -> list[str]:
+    """Return lowercase unstemmed whole-word tokens. Never drop short words like 'hi'."""
+    if not text:
+        return []
+    return [token.lower() for token in TOKEN_RE.findall(str(text))]
+
+
+def allow_fuzzy_or_prefix(token: str) -> bool:
+    """Block prefix/fuzzy expansion for short tokens (<= 3 chars)."""
+    return len(token) >= MIN_FUZZY_LENGTH
+
+
+def contains_exact_phrase(text: str, phrase: str) -> bool:
+    """Check whole-word phrase boundaries so 'hi' never matches 'his' or 'Buddhist'."""
+    phrase_tokens = tokenize_exact(phrase)
+    if not phrase_tokens:
+        return False
+    boundary = r"[^\W_]"
+    pattern = r"(?<!" + boundary + r")" + r"\W+".join(re.escape(token) for token in phrase_tokens) + r"(?!" + boundary + r")"
+    return re.search(pattern, str(text), flags=re.IGNORECASE | re.UNICODE) is not None
+
+
+def strict_filter_and_rank(docs, query, index_exact=None):
+    """Return only documents containing every query token as an exact whole word."""
+    query_tokens = tokenize_exact(query)
+    if not query_tokens:
+        return []
+
+    candidate_ids = None
+    if index_exact is not None:
+        for token in query_tokens:
+            postings = index_exact.get(token)
+            if not postings:
+                return []
+            if isinstance(postings, dict):
+                ids = set(postings.keys())
+            else:
+                ids = {entry[0] if isinstance(entry, (list, tuple)) else entry
+                       for entry in postings}
+            candidate_ids = ids if candidate_ids is None else (candidate_ids & ids)
+            if not candidate_ids:
+                return []
+
+    ranked = []
+    for index, doc in enumerate(docs):
+        doc_id = doc.get("id", doc.get("doc_id", index))
+        if candidate_ids is not None and doc_id not in candidate_ids:
+            continue
+
+        title = doc.get("title", "")
+        raw_headings = doc.get("headings", "")
+        headings = " ".join(raw_headings) if isinstance(raw_headings, list) else str(raw_headings or "")
+        url = doc.get("url", "")
+        body = doc.get("body")
+        if body is None:
+            body = (doc.get("text") or "") + " " + (doc.get("description") or "")
+
+        title_tokens = tokenize_exact(title)
+        heading_tokens = tokenize_exact(headings)
+        url_tokens = tokenize_exact(url)
+        body_tokens = tokenize_exact(body)
+
+        all_tokens = set(title_tokens) | set(heading_tokens) | set(url_tokens) | set(body_tokens)
+        if not all(token in all_tokens for token in query_tokens):
+            continue
+
+        phrase_bonus = 0.0
+        if contains_exact_phrase(title, query):
+            phrase_bonus += 50.0
+        elif contains_exact_phrase(headings, query):
+            phrase_bonus += 20.0
+        elif contains_exact_phrase(body, query):
+            phrase_bonus += 5.0
+
+        relevance = (
+            phrase_bonus
+            + sum(title_tokens.count(token) for token in query_tokens) * 10.0
+            + sum(heading_tokens.count(token) for token in query_tokens) * 5.0
+            + sum(url_tokens.count(token) for token in query_tokens) * 4.0
+            + min(sum(body_tokens.count(token) for token in query_tokens), 20) * 1.0
+        )
+        score = relevance + float(doc.get("pagerank", doc.get("authority", 0.0)) or 0.0) * 0.05
+        ranked.append((score, doc))
+
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [doc for _, doc in ranked]
 
 
 def load_index(path: str | Path = INDEX_PATH) -> dict | None:
@@ -110,25 +231,8 @@ def edit_distance(left: str, right: str, limit: int) -> int:
 
 
 def resolve_term(postings: dict, term: str) -> list[str]:
-    """Return posting keys for a term. Falls back to near spellings (fuzzy match)."""
-    if term in postings:
-        return [term]
-    if len(term) < 4 or term.isdigit():
-        return []
-    limit = 1 if len(term) <= 5 else 2
-    best_distance, best_keys = limit + 1, []
-    for key in postings:
-        if abs(len(key) - len(term)) > limit:
-            continue
-        distance = edit_distance(term, key, limit)
-        if distance < best_distance:
-            best_distance, best_keys = distance, [key]
-        elif distance == best_distance:
-            best_keys.append(key)
-    if best_distance > limit:
-        return []
-    best_keys.sort(key=lambda key: (-len(postings.get(key) or []), key))
-    return best_keys[:2]
+    """Return the exact posting key for term, or an empty list."""
+    return [term] if term in postings else []
 
 
 def _build_trie(counts: dict[str, int]) -> dict:
@@ -171,7 +275,7 @@ def _spelling_data(index: dict) -> tuple[dict[str, int], dict]:
 
 def correct_word(word: str, vocabulary: dict[str, int], trie: dict | None = None) -> str:
     """Return the closest common word in the index when word is not in it."""
-    if word in vocabulary or len(word) < 4 or word.isdigit():
+    if word in vocabulary or not allow_fuzzy_or_prefix(word) or word.isdigit():
         return word
     limit = 1 if len(word) <= 5 else 2
     best_word, best_score = word, 0.0
@@ -311,7 +415,7 @@ def make_snippet(doc: dict, parsed: dict) -> str:
     if len(snippet) > 260:
         lower = snippet.lower()
         anchor = -1
-        for match in re.finditer(r"[a-z0-9]+(?:\+\+|#)?", lower):
+        for match in WORD_RE.finditer(lower):
             if stemmer.stem(match.group(0)) in terms:
                 anchor = match.start()
                 break
@@ -351,21 +455,6 @@ def load_synonyms() -> dict[str, list[str]]:
 
 SYNONYMS = load_synonyms()
 
-def _synonym_terms(parsed_terms, postings):
-    """Return list of (original_term, [synonym_stems]) for expansion."""
-    result = []
-    for term in parsed_terms:
-        if term in postings:
-            continue
-        for synonym in SYNONYMS.get(term, []):
-            stems = [stemmer.stem(word) for word in words(synonym)]
-            if not stems:
-                continue
-            if all(stem in postings for stem in stems):
-                result.append((term, stems))
-                break
-    return result
-
 def _click_db_path():
     return Path(os.environ.get("CLICK_DB_PATH", str(ROOT / "clicks.sqlite3")))
 
@@ -400,15 +489,11 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
     total_docs = len(docs)
 
     term_keys: dict[str, list[str]] = {}
-    fuzzy_penalty: dict[str, float] = {}
     for term in parsed["terms"]:
         keys = resolve_term(postings, term)
         if keys:
             term_keys[term] = keys
-            if term not in keys:
-                fuzzy_penalty[term] = FUZZY_PENALTY
-    synonym_terms = _synonym_terms(parsed["terms"], postings)
-    if not term_keys and not synonym_terms and not parsed["phrases"]:
+    if not term_keys and not parsed["phrases"]:
         return []
 
     sites = parsed["sites"]
@@ -444,7 +529,6 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
     scores: dict[int, float] = defaultdict(float)
     matched: dict[int, set[str]] = defaultdict(set)
     for term, keys in term_keys.items():
-        factor = fuzzy_penalty.get(term, 1.0) / len(keys)
         for key in keys:
             entries = postings.get(key) or []
             df = len(entries)
@@ -458,38 +542,12 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     continue
                 dl = lengths[doc_id] if doc_id < len(lengths) else avgdl
                 denom = tf + K1 * (1 - B + B * dl / max(avgdl, 1))
-                scores[doc_id] += factor * idf * tf * (K1 + 1) / denom
-                matched[doc_id].add(term)
-
-    for term, keys in synonym_terms:
-        factor = 0.5 / len(keys)
-        for key in keys:
-            entries = postings.get(key) or []
-            df = len(entries)
-            if not df:
-                continue
-            idf = math.log(1 + (total_docs - df + 0.5) / (df + 0.5))
-            for entry in entries:
-                doc_id, title_tf, body_tf = entry[0], entry[1], entry[2]
-                tf = title_tf * TITLE_WEIGHT + body_tf
-                if tf <= 0:
-                    continue
-                dl = lengths[doc_id] if doc_id < len(lengths) else avgdl
-                denom = tf + K1 * (1 - B + B * dl / max(avgdl, 1))
-                scores[doc_id] += factor * idf * tf * (K1 + 1) / denom
+                scores[doc_id] += idf * tf * (K1 + 1) / denom
                 matched[doc_id].add(term)
 
     phrase_lower = [phrase.lower() for phrase in parsed["phrases"]]
+    phrase_words = [words(phrase) for phrase in phrase_lower]
     groups = parsed["groups"]
-    min_relaxed_coverage = 0.5 if len(term_keys) == len(parsed["terms"]) else 0.6
-    haystacks: dict[int, str] = {}
-
-    def haystack(doc_id: int) -> str:
-        if doc_id not in haystacks:
-            doc = docs[doc_id]
-            haystacks[doc_id] = ((doc.get("title") or "") + " " + (doc.get("description") or "") + " " + (doc.get("text") or "")).lower()
-        return haystacks[doc_id]
-
     def passes_filters(doc_id: int) -> bool:
         if doc_id in excluded:
             return False
@@ -498,8 +556,8 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
         if date_ids is not None and doc_id not in date_ids:
             return False
         if phrase_lower:
-            text = haystack(doc_id)
-            if not all(phrase in text for phrase in phrase_lower):
+            doc = docs[doc_id]
+            if not all(doc_contains_phrase(doc, phrase) for phrase in phrase_lower):
                 return False
         return True
 
@@ -514,33 +572,41 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
         for doc_id, base in candidates:
             if not passes_filters(doc_id):
                 continue
-            have = matched.get(doc_id, set())
-            if parsed["terms"] and not have:
-                continue
-            if groups and not relaxed:
-                if not any(all(term in have for term in group) for group in groups):
-                    continue
-            if relaxed and len(parsed["terms"]) >= 2 and len(have) / len(parsed["terms"]) < min_relaxed_coverage:
-                continue
-            coverage = len(have) / max(len(parsed["terms"]), 1) if parsed["terms"] else 1.0
-            score = base * (0.55 + 0.45 * coverage)
             doc = docs[doc_id]
             title_l = (doc.get("title") or "").lower()
-            for phrase in phrase_lower:
-                if phrase in title_l:
-                    score += 3.0
-                elif phrase in haystack(doc_id):
-                    score += 1.0
-            title_stems = [stemmer.stem(word) for word in words(title_l)]
+            title_words = words(title_l)
+            title_stems = [stemmer.stem(word) for word in title_words]
             title_stem_set = set(title_stems)
             stemmed_title = " ".join(title_stems)
-            heading_stem_set = _stem_set(doc.get("headings") or "") if doc.get("headings") else set()
+            heading_words = words(doc.get("headings") or "")
+            heading_stem_set = {stemmer.stem(word) for word in heading_words}
+            url_words = words(doc.get("url") or "")
+            url_stem_set = {stemmer.stem(word) for word in url_words}
+            body_words = words((doc.get("description") or "") + " " + (doc.get("text") or ""))
+            body_stem_set = {stemmer.stem(word) for word in body_words}
+            doc_stem_set = title_stem_set | heading_stem_set | url_stem_set | body_stem_set
+            have = {term for term in parsed["terms"] if term in doc_stem_set}
+            if parsed["terms"] and not have:
+                continue
+            if groups:
+                if not any(all(term in have for term in group) for group in groups):
+                    continue
+            coverage = len(have) / max(len(parsed["terms"]), 1) if parsed["terms"] else 1.0
+            score = base * (0.55 + 0.45 * coverage)
+            haystack_words = title_words + body_words
+            for phrase in phrase_words:
+                if _contains_subsequence(title_words, phrase):
+                    score += 3.0
+                elif _contains_subsequence(haystack_words, phrase):
+                    score += 1.0
             for term in parsed["terms"]:
                 if term in title_stem_set:
                     score += 1.5
                     if stemmed_title == term or stemmed_title.startswith(term + " "):
                         score += 1.0
                 if term in heading_stem_set:
+                    score += 1.0
+                if term in url_stem_set:
                     score += 1.0
             description_l = (doc.get("description") or "").lower()
             # Definition patterns use the raw query words ("programming is"),
@@ -551,7 +617,7 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     score += 1.2
                     break
             authority = float(doc.get("authority") or 0.0)
-            score *= 1 + AUTHORITY_WEIGHT * authority
+            score += AUTHORITY_WEIGHT * authority
             clicks = click_counts.get(doc_id, 0)
             if clicks:
                 score *= 1 + min(0.25, 0.06 * math.log1p(clicks))
@@ -560,8 +626,6 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
 
     click_counts = _click_counts_for(query)
     ranked = rank(relaxed=False)
-    if not ranked and groups:
-        ranked = rank(relaxed=True)
     ranked.sort(key=lambda item: (-item[0], item[1]))
     results = []
     for score, doc_id in ranked[:limit]:
@@ -612,7 +676,7 @@ def complete(query: str, limit: int = 8, index: dict | None = None) -> list[str]
         return []
     prefix = match.group(1)
     base = raw[:match.start(1)].strip()
-    if len(prefix) < 2:
+    if not allow_fuzzy_or_prefix(prefix):
         return []
     index = index if index is not None else load_index()
     if not index:
@@ -637,7 +701,7 @@ def complete(query: str, limit: int = 8, index: dict | None = None) -> list[str]
                 if key != "":
                     stack.append(child)
     if not found:
-        if not base and len(prefix) >= 3:
+        if not base:
             fixed = correct_word(prefix, counts, trie)
             if fixed != prefix:
                 return [fixed]
@@ -725,15 +789,14 @@ def search(query: str, limit: int = 10, index: dict | None = None) -> dict:
                 "suggestion": None, "took_ms": 0.0}
     results = search_index(query, limit, index)
     parsed = parse_query(query)
-    postings = index.get("postings") or {}
-    has_exact = any(term in postings for term in parsed["terms"]) or bool(parsed["phrases"])
     suggestion = suggest(query, index)
     corrected_query = None
-    if not has_exact and suggestion and suggestion != query:
+    if not results and suggestion and suggestion != query:
         corrected_results = search_index(suggestion, limit, index)
         if corrected_results:
-            corrected_query = suggestion
             results = corrected_results
+            if len(parsed["pairs"]) <= 1:
+                corrected_query = suggestion
     if corrected_query:
         answer = extractive_answer(corrected_query, results) if results else None
     else:

@@ -298,10 +298,9 @@
   const PRISM_TITLE_WEIGHT = 3.0;
   const PRISM_K1 = 1.2;
   const PRISM_B = 0.75;
-  const PRISM_AUTHORITY_WEIGHT = 0.3;
-  const PRISM_FUZZY_PENALTY = 0.55;
+  const PRISM_AUTHORITY_WEIGHT = 0.001;
 
-  const prismWords = text => String(text || '').toLowerCase().match(/[a-z0-9]+(?:\+\+|#)?/g) || [];
+  const prismWords = text => String(text || '').toLowerCase().match(/[\p{L}\p{N}]+(?:\+\+|#)?/gu) || [];
 
   class PorterStemmer {
     constructor() { this.b = ''; this.k = 0; this.j = 0; }
@@ -546,25 +545,8 @@
     return previous[width];
   }
 
-  function prismResolveTerm(postings, postingKeys, term) {
-    if (has(postings, term)) return [term];
-    if (term.length < 4 || /^\d+$/.test(term)) return [];
-    const limit = term.length <= 5 ? 1 : 2;
-    let bestDistance = limit + 1;
-    let bestKeys = [];
-    for (const key of postingKeys) {
-      if (Math.abs(key.length - term.length) > limit) continue;
-      const distance = prismEditDistance(term, key, limit);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        bestKeys = [key];
-      } else if (distance === bestDistance) {
-        bestKeys.push(key);
-      }
-    }
-    if (bestDistance > limit) return [];
-    bestKeys.sort((a, b) => (postings[b] || []).length - (postings[a] || []).length || (a < b ? -1 : a > b ? 1 : 0));
-    return bestKeys.slice(0, 2);
+  function prismResolveTerm(postings, term) {
+    return has(postings, term) ? [term] : [];
   }
 
   function prismParseQuery(rawQuery) {
@@ -629,6 +611,24 @@
   }
 
   const prismStemSet = text => new Set(prismWords(text).map(porterStem));
+  function prismContainsSequence(tokens, needle) {
+    if (!needle.length) return true;
+    if (needle.length > tokens.length) return false;
+    for (let index = 0; index <= tokens.length - needle.length; index++) {
+      let match = true;
+      for (let offset = 0; offset < needle.length; offset++) {
+        if (tokens[index + offset] !== needle[offset]) { match = false; break; }
+      }
+      if (match) return true;
+    }
+    return false;
+  }
+  function prismDocHasPhrase(doc, phrase) {
+    const needle = prismWords(phrase);
+    if (!needle.length) return true;
+    const fields = [doc.title, doc.headings, doc.url, doc.description, doc.text];
+    return fields.some(value => prismContainsSequence(prismWords(String(value || '')), needle));
+  }
 
   function prismMakeSnippet(doc, parsed) {
     const terms = new Set(parsed.terms.concat(prismTokenize(parsed.phrases.join(' '))));
@@ -647,7 +647,7 @@
     if (snippet.length > 260) {
       const lower = snippet.toLowerCase();
       let anchor = -1;
-      for (const match of lower.matchAll(/[a-z0-9]+(?:\+\+|#)?/g)) {
+      for (const match of lower.matchAll(/[\p{L}\p{N}]+(?:\+\+|#)?/gu)) {
         if (terms.has(porterStem(match[0]))) { anchor = match.index; break; }
       }
       if (anchor > 140) {
@@ -674,32 +674,12 @@
     const lengths = index.lengths || docs.map(() => 1);
     const avgdl = lengths.reduce((sum, value) => sum + value, 0) / Math.max(lengths.length, 1);
     const totalDocs = docs.length;
-    const postingKeys = Object.keys(postings);
     const termKeys = new Map();
-    const fuzzyPenalty = new Map();
     for (const term of parsed.terms) {
-      const keys = prismResolveTerm(postings, postingKeys, term);
-      if (keys.length) {
-        termKeys.set(term, keys);
-        if (!keys.includes(term)) fuzzyPenalty.set(term, PRISM_FUZZY_PENALTY);
-      }
+      const keys = prismResolveTerm(postings, term);
+      if (keys.length) termKeys.set(term, keys);
     }
-    const synonymTerms = [];
-    const synonymMap = synonyms || new Map();
-    for (const term of parsed.terms) {
-      if (termKeys.has(term)) continue;
-      const syns = synonymMap.get(term) || [];
-      for (const syn of syns) {
-        const stems = prismWords(String(syn).toLowerCase()).map(porterStem);
-        if (!stems.length) continue;
-        const keys = stems.filter(stem => has(postings, stem));
-        if (keys.length === stems.length && keys.length) {
-          synonymTerms.push([term, keys]);
-          break;
-        }
-      }
-    }
-    if (!termKeys.size && !synonymTerms.length && !parsed.phrases.length) return [];
+    if (!termKeys.size && !parsed.phrases.length) return [];
     let siteIds = null;
     if (parsed.sites.length) {
       siteIds = new Set();
@@ -729,7 +709,6 @@
     const scores = new Map();
     const matched = new Map();
     for (const [term, keys] of termKeys) {
-      const factor = (fuzzyPenalty.has(term) ? fuzzyPenalty.get(term) : 1.0) / keys.length;
       for (const key of keys) {
         const entries = postings[key] || [];
         const df = entries.length;
@@ -741,26 +720,7 @@
           if (tf <= 0) continue;
           const dl = docId < lengths.length ? lengths[docId] : avgdl;
           const denom = tf + PRISM_K1 * (1 - PRISM_B + PRISM_B * dl / Math.max(avgdl, 1));
-          scores.set(docId, (scores.get(docId) || 0) + factor * idf * tf * (PRISM_K1 + 1) / denom);
-          if (!matched.has(docId)) matched.set(docId, new Set());
-          matched.get(docId).add(term);
-        }
-      }
-    }
-    for (const [term, keys] of synonymTerms) {
-      const factor = 0.5 / keys.length;
-      for (const key of keys) {
-        const entries = postings[key] || [];
-        const df = entries.length;
-        if (!df) continue;
-        const idf = Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
-        for (const entry of entries) {
-          const docId = entry[0];
-          const tf = entry[1] * PRISM_TITLE_WEIGHT + entry[2];
-          if (tf <= 0) continue;
-          const dl = docId < lengths.length ? lengths[docId] : avgdl;
-          const denom = tf + PRISM_K1 * (1 - PRISM_B + PRISM_B * dl / Math.max(avgdl, 1));
-          scores.set(docId, (scores.get(docId) || 0) + factor * idf * tf * (PRISM_K1 + 1) / denom);
+          scores.set(docId, (scores.get(docId) || 0) + idf * tf * (PRISM_K1 + 1) / denom);
           if (!matched.has(docId)) matched.set(docId, new Set());
           matched.get(docId).add(term);
         }
@@ -775,14 +735,14 @@
       return haystacks.get(docId);
     };
     const phraseLower = parsed.phrases.map(phrase => phrase.toLowerCase());
-    const minRelaxedCoverage = termKeys.size === parsed.terms.length ? 0.5 : 0.6;
+    const phraseTokens = phraseLower.map(phrase => prismWords(phrase));
     const passesFilters = docId => {
       if (excluded.has(docId)) return false;
       if (siteIds && !siteIds.has(docId)) return false;
       if (dateIds && !dateIds.has(docId)) return false;
       if (phraseLower.length) {
-        const text = haystack(docId);
-        if (!phraseLower.every(phrase => text.includes(phrase))) return false;
+        const doc = docs[docId];
+        if (!phraseLower.every(phrase => prismDocHasPhrase(doc, phrase))) return false;
       }
       return true;
     };
@@ -795,30 +755,39 @@
         : (phraseLower.length ? docs.map((_, id) => [id, 0]) : []);
       for (const [docId, base] of candidates) {
         if (!docs[docId] || !passesFilters(docId)) continue;
-        const have = matched.get(docId) || new Set();
-        if (parsed.terms.length && !have.size) continue;
-        if (groups.length && !relaxed) {
-          if (!groups.some(group => group.every(term => have.has(term)))) continue;
-        }
-        if (relaxed && parsed.terms.length >= 2 && have.size / parsed.terms.length < minRelaxedCoverage) continue;
-        const coverage = parsed.terms.length ? have.size / parsed.terms.length : 1;
-        let score = base * (0.55 + 0.45 * coverage);
         const doc = docs[docId];
         const titleLower = String(doc.title || '').toLowerCase();
-        for (const phrase of phraseLower) {
-          if (titleLower.includes(phrase)) score += 3.0;
-          else if (haystack(docId).includes(phrase)) score += 1.0;
-        }
-        const titleStems = prismWords(titleLower).map(porterStem);
+        const titleWords = prismWords(titleLower);
+        const titleStems = titleWords.map(porterStem);
         const titleStemSet = new Set(titleStems);
         const stemmedTitle = titleStems.join(' ');
-        const headingStemSet = doc.headings ? prismStemSet(doc.headings) : new Set();
+        const headingWords = prismWords(doc.headings || '');
+        const headingStemSet = new Set(headingWords.map(porterStem));
+        const urlWords = prismWords(doc.url || '');
+        const urlStemSet = new Set(urlWords.map(porterStem));
+        const bodyWords = prismWords((doc.description || '') + ' ' + (doc.text || ''));
+        const bodyStemSet = new Set(bodyWords.map(porterStem));
+        const docStemSet = new Set([...titleStemSet, ...headingStemSet, ...urlStemSet, ...bodyStemSet]);
+        const have = new Set(parsed.terms.filter(term => docStemSet.has(term)));
+        if (parsed.terms.length && !have.size) continue;
+        if (groups.length) {
+          if (!groups.some(group => group.every(term => have.has(term)))) continue;
+        }
+        const coverage = parsed.terms.length ? have.size / parsed.terms.length : 1;
+        let score = base * (0.55 + 0.45 * coverage);
+        const rawFields = [titleWords, headingWords, urlWords, bodyWords];
+        for (let index = 0; index < phraseLower.length; index++) {
+          const phraseWords = phraseTokens[index];
+          if (prismContainsSequence(titleWords, phraseWords)) score += 3.0;
+          else if (rawFields.some(field => prismContainsSequence(field, phraseWords))) score += 1.0;
+        }
         for (const term of parsed.terms) {
           if (titleStemSet.has(term)) {
             score += 1.5;
             if (stemmedTitle === term || stemmedTitle.startsWith(term + ' ')) score += 1.0;
           }
-                    if (headingStemSet.has(term)) score += 1.0;
+          if (headingStemSet.has(term)) score += 1.0;
+          if (urlStemSet.has(term)) score += 1.0;
         }
         const descriptionLower = String(doc.description || '').toLowerCase();
         const rawTerms = (parsed.pairs && parsed.pairs.length ? parsed.pairs.map(pair => String(pair[0]).toLowerCase()) : parsed.terms);
@@ -829,7 +798,7 @@
           }
         }
         const authority = Number(doc.authority || 0);
-        score *= 1 + PRISM_AUTHORITY_WEIGHT * authority;
+        score += PRISM_AUTHORITY_WEIGHT * authority;
         const clicks = clickCounts.get(docId) || 0;
         if (clicks) score *= 1 + Math.min(0.25, 0.06 * Math.log1p(clicks));
         ranked.push([score, docId]);
@@ -837,7 +806,6 @@
       return ranked;
     };
     let ranked = rank(false);
-    if (!ranked.length && groups.length) ranked = rank(true);
     ranked.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
     return ranked.slice(0, limit).map(([score, docId]) => {
       const doc = {...docs[docId], provider: 'Prism', score: Math.round(score * 10000) / 10000, doc_id: docId};
@@ -1008,11 +976,12 @@
     let docs = searchPrismIndex(index, query, limit, synonyms);
     let correctedQuery = null;
     const suggestion = prismSuggest(index, query);
+    const parsed = prismParseQuery(query);
     if (!docs.length && suggestion && suggestion.toLowerCase() !== String(query || '').trim().toLowerCase()) {
       const correctedDocs = searchPrismIndex(index, suggestion, limit, synonyms);
       if (correctedDocs.length) {
-        correctedQuery = suggestion;
         docs = correctedDocs;
+        if ((parsed.pairs || []).length <= 1) correctedQuery = suggestion;
       }
     }
     const tookMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started) * 10) / 10;
@@ -2432,7 +2401,7 @@
     if (!match) return [];
     const prefix = match[1];
     const base = query.slice(0, match.index).trim();
-    if (prefix.length < 2) return [];
+    if (prefix.length < 4) return [];
     const index = await loadPrismIndex();
     const data = prismSpellingData(index);
     const found = [];
