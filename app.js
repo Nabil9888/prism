@@ -592,7 +592,7 @@ setInterval(loadTrending, 60 * 60 * 1000);
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js?v=101').catch(() => {});
+    navigator.serviceWorker.register('sw.js?v=104').catch(() => {});
   });
 }
 
