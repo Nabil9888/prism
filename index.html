@@ -28,7 +28,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="preload" href="prism-index.json?v=4" as="fetch" type="application/json" crossorigin="anonymous" />
   <script src="theme.js?v=6"></script>
-  <link rel="stylesheet" href="styles.css?v=91" />
+  <link rel="stylesheet" href="styles.css?v=93" />
 </head>
 <body>
   <svg class="prim-logo-sprite" width="0" height="0" aria-hidden="true" focusable="false">
@@ -94,6 +94,15 @@
     </div>
     <div id="image-links" class="image-links" hidden></div>
 
+    <section class="add-site" id="add-site" hidden aria-label="Add a website">
+      <button type="button" class="add-site-toggle" id="add-site-toggle" aria-expanded="false" aria-controls="add-site-form">Add a website</button>
+      <form class="add-site-form" id="add-site-form" hidden>
+        <textarea id="add-site-input" rows="3" inputmode="url" placeholder="https://example.com/page&#10;https://example.org/guide" aria-label="Website URLs, one per line" autocomplete="off"></textarea>
+        <button type="submit" class="add-site-submit">Add</button>
+      </form>
+      <p class="add-site-status" id="add-site-status" role="status" hidden></p>
+    </section>
+
     <section class="trending" id="trending" aria-label="Trending today" hidden>
       <h2 class="recommendations-label trending-label">Trending today</h2>
       <ul class="recommendation-list trending-list" id="trending-list"></ul>
@@ -155,6 +164,6 @@
   </div>
   <div class="toast" id="toast" role="status"></div>
   <script src="static-search.js?v=32"></script>
-  <script src="app.js?v=76"></script>
+  <script src="app.js?v=78"></script>
 </body>
 </html>

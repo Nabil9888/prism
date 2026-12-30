@@ -21,6 +21,73 @@ if (themeButton && window.prismTheme) {
   document.addEventListener('prism-theme-change', updateThemeButton);
 }
 
+const addSiteSection = document.getElementById('add-site');
+const addSiteToggle = document.getElementById('add-site-toggle');
+const addSiteForm = document.getElementById('add-site-form');
+const addSiteInput = document.getElementById('add-site-input');
+const addSiteStatus = document.getElementById('add-site-status');
+
+if (addSiteSection && !STATIC_HOST) addSiteSection.hidden = false;
+
+function setAddSiteStatus(message) {
+  if (!addSiteStatus) return;
+  addSiteStatus.textContent = message || '';
+  addSiteStatus.hidden = !message;
+}
+
+addSiteToggle?.addEventListener('click', () => {
+  const open = addSiteForm.hidden;
+  addSiteForm.hidden = !open;
+  addSiteToggle.setAttribute('aria-expanded', String(open));
+  if (open) addSiteInput.focus();
+});
+
+addSiteForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const urls = (addSiteInput.value || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (!urls.length) {
+    setAddSiteStatus('Enter at least one website URL.');
+    return;
+  }
+  const submit = addSiteForm.querySelector('.add-site-submit');
+  if (submit) submit.disabled = true;
+  setAddSiteStatus(urls.length === 1
+    ? 'Fetching the page and adding it to the index…'
+    : `Fetching ${urls.length} URLs and adding them to the index…`);
+  try {
+    const response = await fetch('/api/add-site', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({urls}),
+    });
+    const data = await response.json().catch(() => ({}));
+    const results = Array.isArray(data.results) ? data.results : [];
+    if (response.ok && results.length) {
+      const failed = results.filter(item => !item.ok);
+      const total = results.length;
+      let message = `Added ${data.added || 0} of ${total} URLs. ${data.doc_count || 0} pages in the index.`;
+      if (failed.length) {
+        const shown = failed.slice(0, 3).map(item => `${item.url}: ${item.message}`).join(' · ');
+        message += ` Not added: ${shown}${failed.length > 3 ? ` (+${failed.length - 3} more)` : ''}`;
+        addSiteInput.value = failed.map(item => item.url).join('\n');
+      } else {
+        addSiteInput.value = '';
+      }
+      setAddSiteStatus(message);
+      toast((data.added || 0) > 0 ? `Added ${data.added || 0} of ${total} URLs.` : 'No URLs were added.');
+    } else {
+      const message = data.message || data.error || 'Could not add the websites.';
+      setAddSiteStatus(message);
+      toast(message);
+    }
+  } catch {
+    setAddSiteStatus('Could not reach the Prism server.');
+    toast('Could not reach the Prism server.');
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+});
+
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
 function safeLink(raw) {
