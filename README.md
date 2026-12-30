@@ -58,7 +58,7 @@ The proxy code is in `worker/worker.js` and runs as the Cloudflare Worker `prism
    - An inverted index: `term → [[page id, title count, body count], …]` plus true token-count document lengths for BM25. Stub pages (under 40 characters of content) are dropped. Index format version 4 stores page headings, language, site name and favicon.
    - **PageRank** over the link graph between indexed pages (damping 0.85, iterated to convergence), stored as a normalized `authority` score.
    - A small lexicon (stem → most common word) for spelling suggestions.
-   - Output: `prism-index.json` (about 1,520 pages and 20,000 terms in this snapshot).
+   - Output: `prism-index.json` (about 1,750 pages and 22,500 terms in this snapshot).
 
 4. **Query engine — `prism_engine.py` (and its browser copy in `static-search.js`)**
    - **BM25** ranking (`k1 = 1.2`, `b = 0.75`) with title and heading boosts, a phrase bonus, a definition bonus and a PageRank authority boost.
