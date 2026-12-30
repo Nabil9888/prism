@@ -245,15 +245,16 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(body["date"], datetime.now(timezone.utc).date().isoformat())
         self.assertTrue(body["updated_at"].endswith("+00:00"))
         topics = body["topics"]
-        self.assertTrue(5 <= len(topics) <= 12)
+        self.assertTrue(5 <= len(topics) <= 18)
         self.assertEqual(payload["storedTopics"], len(topics))
         queries = [topic["query"].lower() for topic in topics]
         self.assertEqual(len(queries), len(set(queries)))
         self.assertNotIn("free", " ".join(queries))
         self.assertEqual(queries, [
-            "ai updates", "solar storm", "cuba strike talks", "photosynthesis",
-            "open source", "james webb space telescope", "open source compiler",
-            "climate summit talks", "mars rover landing",
+            "ai updates", "solar storm", "cuba strike talks",
+            "james webb space telescope", "open source compiler",
+            "climate summit talks", "mars rover landing", "photosynthesis",
+            "open source",
         ])
         for topic in topics:
             self.assertEqual(set(topic), {"query", "label", "source"})

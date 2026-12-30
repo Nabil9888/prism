@@ -385,12 +385,14 @@ export class DictionaryDailyBudget {
   }
 }
 
+// Sources with more Prism index hits come first, so the page finds its 6 chips early.
+// Bluesky and Mastodon hashtags often have no index results, so they go last.
 const TRENDING_SOURCES = [
-  'x', 'google', 'newsapi', 'bluesky', 'mastodon', 'wikipedia',
-  'hackernews', 'lemmy', 'spaceflight',
+  'x', 'google', 'newsapi', 'wikipedia', 'hackernews', 'lemmy',
+  'spaceflight', 'bluesky', 'mastodon',
 ];
 // Keep a wider pool than the page shows, so the page can pick the topics that match the Prism index.
-const TRENDING_LIMIT = 12;
+const TRENDING_LIMIT = 18;
 const TRENDING_MIN = 5;
 const TRENDING_USER_AGENT = 'PrismSearchTrends/1.0 (https://github.com/Nabil9888/prism; hourly trending worker)';
 const TRENDING_STOP_WORDS = new Set([
