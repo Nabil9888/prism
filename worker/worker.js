@@ -790,6 +790,9 @@ export default {
       }
       const question = String(payload && payload.q || '').trim().slice(0, 500);
       if (!question) return json({error: 'Missing question.'}, 400);
+      if (question.toLowerCase() === 'hi') {
+        return json({answer: {text: 'Hi there, I am prim. What can I do for you?', citations: [], kind: 'ai', label: 'prim', note: 'Answered by prim. Check the cited pages.'}}, 200, {'Cache-Control': 'public, max-age=86400'});
+      }
       const cacheStore = typeof caches !== 'undefined' && caches.default ? caches.default : null;
       const cacheKey = new Request('https://prism-cache/prim?q=' + encodeURIComponent(question), {method: 'GET'});
       if (cacheStore) {
