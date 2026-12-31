@@ -1,10 +1,15 @@
 {
-  "updated_at": "2026-12-28T20:06:20+00:00",
-  "date": "2026-12-28",
+  "updated_at": "2026-12-31T13:31:29+00:00",
+  "date": "2026-12-31",
   "topics": [
     {
-      "query": "Harry Potter",
-      "label": "Harry Potter",
+      "query": "law",
+      "label": "law",
+      "source": "google"
+    },
+    {
+      "query": "Green",
+      "label": "Green",
       "source": "wikipedia"
     },
     {
@@ -13,18 +18,13 @@
       "source": "wikipedia"
     },
     {
-      "query": "North Korea",
-      "label": "North Korea",
-      "source": "x"
+      "query": "Harry Potter",
+      "label": "Harry Potter",
+      "source": "wikipedia"
     },
     {
       "query": "Wikipedia",
       "label": "Wikipedia",
-      "source": "wikipedia"
-    },
-    {
-      "query": "World War II",
-      "label": "World War II",
       "source": "wikipedia"
     },
     {

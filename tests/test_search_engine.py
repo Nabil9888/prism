@@ -944,8 +944,8 @@ const ok = await worker.fetch(makeRequest('/api/prim', 'POST', {
   context: [{title: 'Photosynthesis', url: 'https://example.org/p', domain: 'example.org', text: 'Plants use sunlight.'}]
 }), env);
 const body = await ok.json();
-const missing = await worker.fetch(makeRequest('/api/prim', 'POST', {q: 'hi'}), {GEMINI_API_KEY: ''});
-const getFallback = await worker.fetch(makeRequest('/api/prim?q=hi', 'GET'), env);
+const missing = await worker.fetch(makeRequest('/api/prim', 'POST', {q: 'hello'}), {GEMINI_API_KEY: ''});
+const getFallback = await worker.fetch(makeRequest('/api/prim?q=hello', 'GET'), env);
 const options = await worker.fetch(makeRequest('/api/prim', 'OPTIONS'), env);
 process.stdout.write(JSON.stringify({
   status: ok.status, answer: body.answer, geminiUrl: calls[0] && calls[0].url,

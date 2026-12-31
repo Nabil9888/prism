@@ -30,25 +30,24 @@ def check_site(base_url, max_trend_age_hours, min_pages):
         results.append(("prism-index.json", ok, f"HTTP {status}, pages={pages}"))
     except Exception as exc:
         results.append(("prism-index.json", False, str(exc)))
-    # trends
-    for name in ("global.json", "BD.json", "GB.json"):
-        url = base_url.rstrip("/") + "/trends/" + name
-        try:
-            status, headers, body = fetch(url)
-            data = json.loads(body.decode("utf-8"))
-            topics = data.get("topics") if isinstance(data, dict) else None
-            updated_at = data.get("updated_at") if isinstance(data, dict) else None
-            fresh = True
-            if updated_at:
-                try:
-                    parsed = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
-                    fresh = (datetime.now(timezone.utc) - parsed).total_seconds() / 3600.0 <= max_trend_age_hours
-                except ValueError:
-                    fresh = False
-            ok = status == 200 and isinstance(topics, list) and len(topics) > 0 and fresh
-            results.append((f"trends/{name}", ok, f"HTTP {status}, topics={len(topics) if isinstance(topics, list) else 0}, fresh={fresh}"))
-        except Exception as exc:
-            results.append((f"trends/{name}", False, str(exc)))
+    # trending
+    url = base_url.rstrip("/") + "/trending.json"
+    try:
+        status, headers, body = fetch(url)
+        data = json.loads(body.decode("utf-8"))
+        topics = data.get("topics") if isinstance(data, dict) else None
+        updated_at = data.get("updated_at") if isinstance(data, dict) else None
+        fresh = True
+        if updated_at:
+            try:
+                parsed = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                fresh = (datetime.now(timezone.utc) - parsed).total_seconds() / 3600.0 <= max_trend_age_hours
+            except ValueError:
+                fresh = False
+        ok = status == 200 and isinstance(topics, list) and len(topics) > 0 and fresh
+        results.append(("trending.json", ok, f"HTTP {status}, topics={len(topics) if isinstance(topics, list) else 0}, fresh={fresh}"))
+    except Exception as exc:
+        results.append(("trending.json", False, str(exc)))
     return results
 
 def check_worker(worker_url, timeout):
