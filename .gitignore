@@ -16,3 +16,8 @@ crawl-data/
 # Runtime databases
 clicks.sqlite3
 sync.sqlite
+
+
+# Added by cargo
+
+/target
