@@ -871,6 +871,8 @@ def gemini_prim_answer(question: str) -> dict | None:
     question = (question or "").strip()
     if not question:
         return None
+    if question.lower() == "hi":
+        return {"text": "hi there i am prim . what can i do for you.", "citations": [], "kind": "ai", "label": "prim", "note": "Answered by prim. Check the cited pages."}
     context, _ = _prim_context(question)
     sources = "\n\n".join(
         f"[{index}] {item['title']}\nURL: {item['url']}\n{item['text']}"
