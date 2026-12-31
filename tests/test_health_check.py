@@ -13,7 +13,7 @@ class HealthCheckTests(unittest.TestCase):
     def test_stale_trend_detection(self):
         old = (datetime.now(timezone.utc) - timedelta(hours=40)).isoformat()
         def fake_fetch(url, timeout=10):
-            if url.endswith("trends/global.json"):
+            if url.endswith("trending.json"):
                 return 200, {}, ('{"topics":["a"],"updated_at":"%s"}' % old).encode()
             if url.endswith("index.html"):
                 return 200, {}, b"<html></html>"
@@ -22,7 +22,7 @@ class HealthCheckTests(unittest.TestCase):
             raise Exception("not found")
         health_check.fetch = fake_fetch
         results = health_check.check_site("https://example.com/", 36, 100)
-        trend = [r for r in results if r[0] == "trends/global.json"][0]
+        trend = [r for r in results if r[0] == "trending.json"][0]
         self.assertFalse(trend[1])
 
     def test_corrupt_index_detection(self):
@@ -31,7 +31,7 @@ class HealthCheckTests(unittest.TestCase):
                 return 200, {}, b"{bad json"
             if url.endswith("index.html"):
                 return 200, {}, b"<html></html>"
-            if "trends/" in url:
+            if url.endswith("trending.json"):
                 return 200, {}, b'{"topics":["a"],"updated_at":"2026-01-01T00:00:00Z"}'
             raise Exception("not found")
         health_check.fetch = fake_fetch
