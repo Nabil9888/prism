@@ -1959,3 +1959,11 @@ https://www.koreaherald.com
 https://www.thehindu.com
 https://indianexpress.com
 https://timesofindia.indiatimes.com
+
+# Auto-discovered seeds (2026-12-31 23:03 UTC)
+https://af.wikipedia.org/wiki/Python_(programmeertaal)
+https://river.ai/river-1-base
+https://en.wikipedia.org/wiki/.xxx
+https://mas.to/@skeletor/117882781356755323
+https://als.wikipedia.org/wiki/Python_(Programmiersprache)
+

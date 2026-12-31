@@ -30,7 +30,7 @@ jobs:
         env:
           NEWSAPI_KEY: ${{ secrets.NEWSAPI_KEY }}
           TRENDS_GEO: ${{ vars.TRENDS_GEO || 'US' }}
-        run: python3 discover_seeds.py --limit 20 --max-per-domain 3
+        run: python3 discover_seeds.py --limit 20 --max-per-domain 3 --delay 1.0 --max-seed-pages 8 --seed-time-budget 300
 
       - name: Commit and push new seeds
         run: |

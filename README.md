@@ -105,6 +105,30 @@ Crawler options: `--engine crawl4ai|crawlee`, `--depth` (link levels to follow),
 
 The bundled snapshot was built from `seeds.txt` with a page cap of about 1,100 and a short per-host delay so it finishes quickly. Use the default `--delay 1.0` for a slower, more polite crawl.
 
+### Discover new seeds automatically
+
+`discover_seeds.py` finds new page URLs and appends them to `seeds.txt` under an `# Auto-discovered seeds` block. It uses three sources:
+
+- **Seed sites** — fetches each seed site's sitemap (`robots.txt` `Sitemap:` lines and common paths), RSS/Atom feeds, and the seed page itself. External links (new domains) come first, then sitemap pages, then feed entries.
+- **Public lists** — Hacker News, Wikipedia pageviews, Reddit, Mastodon and NewsAPI (when `NEWSAPI_KEY` is set).
+
+It checks `robots.txt` with an RFC 9309 parser (`robots_parser.py`: longest-match precedence, `Allow` wins ties, `*` and `$` patterns, specific user-agent groups win over `*`). A missing file (404) allows all; 401/403, 5xx, timeouts and network errors deny all (fail safe). Each rejection is logged with the exact rule, for example `robots.txt rejected https://example.com/private: Disallow: /private/ (line 2, user-agent: *)`. Set `TRUSTED_DOMAINS=localhost,staging.local` (comma-separated hostnames) to skip robots.txt checks for your own local or staging hosts only. It waits `--delay` seconds between requests to one host, and handles timeouts, HTTP errors, bad TLS certificates and broken XML without stopping. URLs are cleaned: relative links become absolute, `#fragments`, trailing slashes and tracking parameters (`utm_*`, `fbclid`, `gclid`, `ref`, …) are removed. It drops non-HTML assets (images, PDFs, archives, CSS, JS) and low-value pages (login, search, tag, category, archive, calendar). A per-domain quota (`--max-per-domain`) stops one site from flooding the list. `--seed-time-budget` caps the total seconds spent on seed-site discovery (default 300, 0 = no limit); when it runs out, the worker stops fetching and uses what it has.
+
+The URL store is `frontier.db` (SQLite, schema in `schema.sql`). Manual seeds and auto-discovered URLs share the `urls` table and differ by `source` (`manual` or `auto`). The `url` column has a `UNIQUE` constraint, so duplicates are rejected by the database. The file is a local working store and is ignored by git; the worker reloads `seeds.txt` into it on start.
+
+```sh
+# One run: scan up to 8 seed sites, add at most 20 URLs, max 3 per domain
+python3 discover_seeds.py --limit 20 --max-per-domain 3 --delay 1.0 --max-seed-pages 8 --seed-time-budget 300
+
+# Dry run: print what would be added, change nothing
+python3 discover_seeds.py --dry-run
+
+# Run forever as a background worker (every hour)
+python3 discover_seeds.py --loop --interval 3600
+```
+
+The GitHub Actions workflow `.github/workflows/discover-seeds.yml` runs the worker every Monday and commits the new `seeds.txt` lines. For cron on a server, run the same command at the interval you want, for example `0 * * * * cd /path/to/prism && python3 discover_seeds.py --limit 20 >> discover.log 2>&1`. To verify a run: check the added URLs in the output and in `seeds.txt`, then look at `frontier.db` with `sqlite3 frontier.db "select source, count(*) from urls group by source;"` and `select domain, count(*) from urls where source='auto' group by domain;`.
+
 ## Query examples
 
 | Query | What it does |

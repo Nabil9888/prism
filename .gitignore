@@ -16,6 +16,9 @@ crawl-data/
 # Runtime databases
 clicks.sqlite3
 sync.sqlite
+frontier.db
+frontier.db-shm
+frontier.db-wal
 
 
 # Added by cargo
