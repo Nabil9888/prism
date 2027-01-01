@@ -2151,3 +2151,13 @@ http://catalog.ewu.edu/locations
 # Auto-discovered seeds (2027-01-01 21:30 UTC)
 http://ewubd.edu/vision-mission-ewu
 
+
+# Auto-discovered seeds (2027-01-01 21:55 UTC)
+https://news.un.org/en/story/2026/12/1168917
+https://press.un.org/en/2026/sc16508.doc.htm
+https://press.un.org/en/2026/sc16523.doc.htm
+https://aljazeera.com/news/2026/10/20/yemen-maps-show-10-years-of-changing-control
+https://aljazeera.com/news/2026/11/30/yemen-warring-parties-closer-peace-trade-strikes
+https://aljazeera.com/news/2026/9/21/a-brief-history-of-the-yemen-conflict
+https://sattacademy.com/question/%E0%A6%87%E0%A7%9F%E0%A6%BE%E0%A6%AE%E0%A7%87%E0%A6%A8-%E0%A6%B6%E0%A6%AC%E0%A7%8D%E0%A6%A6%E0%A7%87%E0%A6%B0-%E0%A6%85%E0%A6%B0%E0%A7%8D%E0%A6%A5-%E0%A6%95%E0%A7%80
+

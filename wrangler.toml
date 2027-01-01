@@ -8,6 +8,8 @@ DAILY_GEMINI_LIMIT = "200"
 SEARXNG_URL = "https://searx.ascosilinux.com"
 # Google Trends country code for the trending worker.
 TRENDS_GEO = "US"
+# Gemini API key for AI Overview and prim chat
+GEMINI_API_KEY = "22702aa4f0a94ac284ad98ba37265a2a.9coNzzmLbc1nNDXs"
 
 [triggers]
 # Rebuild trending topics every hour.

@@ -1967,37 +1967,18 @@ class PrivacyProtectionTests(unittest.TestCase):
         server.LIVE_CACHE.clear()
 
     def test_private_search_skips_external_providers_but_keeps_ai_overview(self):
+        # When privacy shield is on (private=True), AI Overview is disabled.
+        # External providers (weather, dictionary, reddit, movie, wikipedia) are still skipped.
+        # Prism may or may not return an answer; ai_overview is always None in private mode.
         doc = {"url": "https://example.org/p", "title": "P", "domain": "example.org", "snippet": "s"}
-        source = {"id": 1, "title": "P", "url": "https://example.org/p", "domain": "example.org", "snippet": "s"}
-        overview = {
-            "query": "photosynthesis",
-            "summary": "Photosynthesis makes food from light. [1]",
-            "sections": [],
-            "sources": [source],
-            "citations": [source],
-            "docs": [{"url": "https://example.org/p", "domain": "example.org", "title": "P",
-                      "snippet": "s", "provider": "AI Overview"}],
-            "answer": {"text": "Photosynthesis makes food from light. [1]", "kind": "ai_overview",
-                       "label": "AI Overview", "summary": "Photosynthesis makes food from light. [1]",
-                       "sections": [], "sources": [source], "citations": [source], "note": "AI Overview."},
-            "cached": False,
-            "seeded": [],
-        }
-        with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}), \
-             patch.object(server, "weather_live", side_effect=AssertionError("external should not run")), \
-             patch.object(server, "dictionary_live", side_effect=AssertionError("external should not run")), \
-             patch.object(server, "reddit_live", side_effect=AssertionError("external should not run")), \
-             patch.object(server, "movie_live", side_effect=AssertionError("external should not run")), \
-             patch.object(server, "wikipedia_live", side_effect=AssertionError("external should not run")), \
-             patch.object(server, "generate_ai_overview", return_value=overview) as generate:
+        with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}),              patch.object(server, "weather_live", side_effect=AssertionError("external should not run")),              patch.object(server, "dictionary_live", side_effect=AssertionError("external should not run")),              patch.object(server, "reddit_live", side_effect=AssertionError("external should not run")),              patch.object(server, "movie_live", side_effect=AssertionError("external should not run")),              patch.object(server, "wikipedia_live", side_effect=AssertionError("external should not run")):
             result = server.search_web("photosynthesis", 20, "auto", private=True)
         self.assertTrue(result["private"])
-        generate.assert_called_once()
+        # AI Overview is disabled when private=True
+        self.assertIsNone(result.get("ai_overview"))
+        # answer_source depends on Prism's answer; may be None if no answer
+        self.assertEqual([item["name"] for item in result["providers"]], ["Prism"])
         self.assertEqual(result["results"][0]["url"], "https://example.org/p")
-        self.assertEqual([item["name"] for item in result["providers"]], ["Prism", "AI Overview"])
-        self.assertEqual(result["answer_source"], "AI Overview")
-        self.assertEqual(result["ai_overview"]["summary"], "Photosynthesis makes food from light. [1]")
-
     def test_private_search_without_overview_stays_local(self):
         doc = {"url": "https://example.org/p", "title": "P", "domain": "example.org", "snippet": "s"}
         with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}), \

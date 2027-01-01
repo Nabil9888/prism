@@ -3255,7 +3255,7 @@ def search_web(query: str, limit: int = 20, lang: str = "auto", private: bool = 
     if calculation:
         return {"query": query, "total": 0, "results": [], "answer": calculation, "answer_source": "Local calculator",
                 "suggestion": None, "providers": [{"name": "Local calculator", "status": "ok", "count": 1}],
-                "errors": [], "took_ms": 0.0}
+                "errors": [], "took_ms": 0.0, "ai_overview": None}
     instant_fns = [(unit_convert_live, "Unit conversion"), (timezone_live, "Time zone")]
     if not private:
         instant_fns += [(currency_live, "Currency conversion"), (stock_live, "Stock quote")]
@@ -3267,7 +3267,7 @@ def search_web(query: str, limit: int = 20, lang: str = "auto", private: bool = 
         if result:
             return {"query": query, "total": 0, "results": [], "answer": result, "answer_source": source,
                     "suggestion": None, "providers": [{"name": source, "status": "ok", "count": 1}],
-                    "errors": [], "took_ms": 0.0}
+                    "errors": [], "took_ms": 0.0, "ai_overview": None}
 
     prism: dict = {}
     weather: dict = {}
@@ -3292,44 +3292,15 @@ def search_web(query: str, limit: int = 20, lang: str = "auto", private: bool = 
         answer_source = "Prism" if answer else None
         secondary_answer = answer
         secondary_answer_source = answer_source
-        overview = None
-        try:
-            overview = generate_ai_overview(query, prism.get("docs") or [],
-                                            len(prism.get("docs") or []), min(limit, 5))
-        except Exception:
-            overview = None
+        overview = None  # AI Overview disabled when privacy shield is on
         ai_overview_payload = None
         ai_fallback_payload = None
-        if overview:
-            seen = {doc.get("url") for doc in results if isinstance(doc, dict)}
-            for doc in overview.get("docs") or []:
-                url = (doc or {}).get("url")
-                if url and url in seen:
-                    continue
-                if url:
-                    seen.add(url)
-                results.append(doc)
-            results = results[:limit]
-            if answer and answer_source != "AI Overview":
-                secondary_answer = answer
-                secondary_answer_source = answer_source
-            if overview.get("answer"):
-                answer, answer_source = overview["answer"], "AI Overview"
-            provider_status.append({"name": "AI Overview", "status": "ok",
-                                    "count": len(overview.get("sources") or [])})
-            ai_overview_payload = overview
-            ai_fallback_payload = {
-                "summary": overview.get("summary") or "",
-                "sources": overview.get("sources") or [],
-                "cached": bool(overview.get("cached")),
-                "seeded": list(overview.get("seeded") or []),
-            }
         return {"query": query, "total": len(results), "results": results, "answer": answer,
-                "answer_source": answer_source, "suggestion": prism.get("suggestion"),
-                "providers": provider_status, "ai_overview": ai_overview_payload,
-                "ai_fallback": ai_fallback_payload, "secondary_answer": secondary_answer,
-                "secondary_answer_source": secondary_answer_source,
-                "errors": errors, "took_ms": prism.get("took_ms", 0.0), "private": True}
+            "answer_source": answer_source, "suggestion": prism.get("suggestion"),
+            "providers": provider_status, "ai_overview": ai_overview_payload,
+            "ai_fallback": ai_fallback_payload, "secondary_answer": secondary_answer,
+            "secondary_answer_source": secondary_answer_source,
+            "errors": errors, "took_ms": prism.get("took_ms", 0.0), "private": True}
     with ThreadPoolExecutor(max_workers=6) as pool:
         prism_future = pool.submit(prism_live, prism_query, limit)
         weather_future = pool.submit(weather_live, query)
