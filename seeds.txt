@@ -2206,3 +2206,8 @@ https://state.gov/releases/office-of-the-spokesman/2026/12/secretary-of-state-ma
 https://en.wikipedia.org/wiki/Bellevue,_Washington
 https://en.wikipedia.org/wiki/Information_privacy
 
+
+# Auto-discovered seeds (2027-01-01 22:58 UTC)
+https://reuters.com/world/middle-east/who-is-fighting-yemen-2026-01-02
+https://learnorbis.com/conflicts/yemen-war
+

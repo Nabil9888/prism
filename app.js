@@ -548,15 +548,14 @@ async function runSearch(raw, options = {}) {
   document.getElementById('source-list').innerHTML = '<div class="source-empty">Searching the web…</div>';
   window.scrollTo({top: 0, behavior: 'smooth'});
 
-  if (!STATIC_HOST) {
-    try {
+  try {
       const params = new URLSearchParams({q: query, limit: '20'});
       const response = await fetch('/api/search?' + params);
       let data;
       try {
         data = JSON.parse(await response.text());
       } catch {
-        throw new Error('The local search server is not available.');
+        throw new Error('The search server is not available.');
       }
       if (!response.ok || data.error) throw new Error(data.error || 'Search request failed.');
       if (seq !== searchSeq) return;
@@ -566,7 +565,6 @@ async function runSearch(raw, options = {}) {
     } catch (error) {
       if (seq !== searchSeq) return;
     }
-  }
 
   let fallback = null;
   if (typeof window.prismStaticSearch === 'function') {
