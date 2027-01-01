@@ -42,7 +42,7 @@ function updatePrivacyButton() {
   privacyButton.setAttribute('aria-pressed', String(privacyShield));
   privacyButton.setAttribute('aria-label', privacyShield ? 'Turn privacy shield off' : 'Turn privacy shield on');
   privacyButton.title = privacyShield
-    ? 'Privacy shield on: local search only. No history, no external AI, no trackers.'
+    ? 'Privacy shield on: AI Overview can use AI and web providers. No history, URL, clicks, or trackers.'
     : 'Privacy shield off: history and external AI are on. Click to protect your searches.';
   privacyButton.classList.toggle('is-off', !privacyShield);
 }

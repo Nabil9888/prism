@@ -3779,8 +3779,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "Invalid JSON."}, 400)
             if not isinstance(payload, dict):
                 return self._send_json({"ok": False, "error": "Invalid payload."}, 400)
-            if self._request_private(urllib.parse.parse_qs(parsed.query)) or payload.get("private"):
-                return self._send_json({"ok": False, "error": "Privacy shield is on. Turn it off to chat about AI Overview."}, 403)
+            # AI Overview follow-up may run with the privacy shield on, like AI Overview
+            # itself. It only sends the current question and answer context to the AI
+            # provider; it does not save history, URLs, clicks, or analytics.
             if not (os.environ.get("GEMINI_API_KEY", "").strip() or _groq_key() or _zai_key()):
                 return self._send_json({"ok": False, "error": "AI Overview follow-up needs GEMINI_API_KEY, GROQ_API_KEY or ZAI_API_KEY."}, 503)
             question = str(payload.get("question") or "").strip()[:500]
