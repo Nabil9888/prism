@@ -373,7 +373,16 @@ function showAnswer(data) {
         snippet: source.snippet || '',
       })),
     };
-    resetOverviewFollowup();
+    // Show the "Chat about this answer" follow-up form for AI Overview
+    if (followup) {
+      followup.hidden = false;
+      if (form) form.querySelector('button[type="submit"]')?.removeAttribute('disabled');
+      const input = document.getElementById('overview-followup-input');
+      if (input) {
+        input.value = '';
+        input.focus();
+      }
+    }
     const secondary = data.secondary_answer
       || (answer && answer.kind !== 'ai_overview' ? answer : null);
     const secondarySource = data.secondary_answer_source
