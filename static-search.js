@@ -2577,8 +2577,12 @@
     let calculation = null;
     try { calculation = calculatorFallback(query); } catch (error) { calculation = null; }
     if (calculation) {
-      return {query, total: 0, results: [], answer: calculation, answer_source: 'Local calculator',
-        providers: [{name: 'Local calculator', status: 'ok', count: 1}], errors: []};
+      try {
+        const overview = await overviewFallback(query, []);
+        return attachStaticOverview({query, total: 0, results: [], answer: calculation, answer_source: 'Local calculator', providers: [{name: 'Local calculator', status: 'ok', count: 1}], errors: []}, overview);
+      } catch {
+        return {query, total: 0, results: [], answer: calculation, answer_source: 'Local calculator', providers: [{name: 'Local calculator', status: 'ok', count: 1}], errors: [], ai_overview: null};
+      }
     }
 
     const prismQuery = dictionaryWord(query) || query;
