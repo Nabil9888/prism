@@ -374,7 +374,6 @@ function showAnswer(data) {
       })),
     };
     resetOverviewFollowup();
-    if (followup) followup.hidden = STATIC_HOST;
     const secondary = data.secondary_answer
       || (answer && answer.kind !== 'ai_overview' ? answer : null);
     const secondarySource = data.secondary_answer_source
