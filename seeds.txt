@@ -2161,3 +2161,43 @@ https://aljazeera.com/news/2026/11/30/yemen-warring-parties-closer-peace-trade-s
 https://aljazeera.com/news/2026/9/21/a-brief-history-of-the-yemen-conflict
 https://sattacademy.com/question/%E0%A6%87%E0%A7%9F%E0%A6%BE%E0%A6%AE%E0%A7%87%E0%A6%A8-%E0%A6%B6%E0%A6%AC%E0%A7%8D%E0%A6%A6%E0%A7%87%E0%A6%B0-%E0%A6%85%E0%A6%B0%E0%A7%8D%E0%A6%A5-%E0%A6%95%E0%A7%80
 
+
+# Auto-discovered seeds (2027-01-01 22:14 UTC)
+https://reuters.com/world/us-campaign-against-yemens-houthis-2025-04-28
+https://defense.gov/News/News-Stories/Article/Article/3962944/centcom-conducts-strikes-in-yemen-syria
+https://defense.gov/News/Releases/Release/Article/3643830/statement-by-secretary-of-defense-lloyd-j-austin-iii-on-coalition-strikes-in-ho
+https://centcom.mil/MEDIA/STATEMENTS/Statements-View/Article/4121382/centcom-forces-launch-large-scale-operation-against-iran-backed-houthis-in-yemen
+https://congress.gov/crs-product/IN12301
+https://govinfo.gov/content/pkg/DCPD-202400496/html/DCPD-202400496.htm
+https://govinfo.gov/content/pkg/DCPD-202401055/html/DCPD-202401055.htm
+
+
+# Auto-discovered seeds (2027-01-01 22:14 UTC)
+https://reuters.com/world/middle-east/saudi-led-coalition-says-yemens-houthis-have-begun-laying-naval-mines-southern-2026-12-31
+
+
+# Auto-discovered seeds (2027-01-01 22:16 UTC)
+https://apnews.com/582e0b5d51be06f0ed630fac24f39b72
+https://apnews.com/article/iran-iraq-us-drone-strike-hezbollah-militia-058cf9a85800b18c3d2d453c118da459
+https://war.gov/News/News-Stories/Article/Article/4660964/centcom-forces-destroy-iranian-sea-drone-in-strait-of-hormuz
+https://congress.gov/crs-product/IN12347
+https://state.gov/releases/office-of-the-spokesman/2026/11/joint-statement-on-the-g7-foreign-ministers-meeting-in-paris
+https://state.gov/releases/office-of-the-spokesman/2026/11/secretary-of-state-marco-rubio-remarks-to-the-press-23
+
+
+# Auto-discovered seeds (2027-01-01 22:16 UTC)
+http://apnews.com/article/iran-trump-strikes-war-where-things-stand-3a8d6e7932bd765ac519cd7775c17223
+https://press.un.org/en/2024/sc15942.doc.htm
+https://nytimes.com/2026/12/02/us/politics/iran-trump-iran-war-hormuz.html?unlocked_article_code=1
+https://usun.usmission.gov/remarks-at-a-un-security-council-meeting-on-the-situation-in-the-middle-east-5
+https://centcom.mil/MEDIA/PUBLIC-RELEASES/Article/4660734/us-forces-destroy-irgc-sea-drone-to-disrupt-mine-laying-attempt-in-strait-of-ho
+
+
+# Auto-discovered seeds (2027-01-01 22:16 UTC)
+https://apnews.com/article/iran-us-timeline-trump-hormuz-war-ceasefire-04da58cbae991183f8b52ef5bf615963
+https://reuters.com/world/middle-east/israeli-military-has-begun-limited-raids-against-hezbollah-targets-border-area-2024-09-30
+http://reuters.com/world/middle-east/explosions-heard-iran-syria-middle-east-braces-israeli-retaliation-2024-10-25
+https://congress.gov/crs-product/R48887
+https://congress.gov/crs-product/R48971
+https://state.gov/releases/office-of-the-spokesman/2026/12/secretary-of-state-marco-rubio-remarks-to-the-press-25
+

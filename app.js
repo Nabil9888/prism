@@ -289,7 +289,7 @@ async function submitOverviewFollowup(event) {
     }
     if (pending) {
       pending.className = 'overview-message assistant';
-      pending.innerHTML = renderOverviewText(data.answer.text, currentOverview.sources);
+      pending.innerHTML = renderOverviewText(data.answer.text, data.answer.sources || data.answer.citations || currentOverview.sources);
     }
   } catch (error) {
     if (pending) {
