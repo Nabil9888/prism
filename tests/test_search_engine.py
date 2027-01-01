@@ -1961,58 +1961,6 @@ class AnalyticsTests(unittest.TestCase):
         self.assertFalse(server.record_metric("search", "anything", 5))
         server.os.environ.pop("DISABLE_ANALYTICS", None)
 
-
-class PrivacyProtectionTests(unittest.TestCase):
-    def setUp(self):
-        server.LIVE_CACHE.clear()
-
-    def test_private_search_skips_external_providers_but_keeps_ai_overview(self):
-        # When privacy shield is on (private=True), AI Overview is disabled.
-        # External providers (weather, dictionary, reddit, movie, wikipedia) are still skipped.
-        # Prism may or may not return an answer; ai_overview is always None in private mode.
-        doc = {"url": "https://example.org/p", "title": "P", "domain": "example.org", "snippet": "s"}
-        with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}),              patch.object(server, "weather_live", side_effect=AssertionError("external should not run")),              patch.object(server, "dictionary_live", side_effect=AssertionError("external should not run")),              patch.object(server, "reddit_live", side_effect=AssertionError("external should not run")),              patch.object(server, "movie_live", side_effect=AssertionError("external should not run")),              patch.object(server, "wikipedia_live", side_effect=AssertionError("external should not run")):
-            result = server.search_web("photosynthesis", 20, "auto", private=True)
-        self.assertTrue(result["private"])
-        # AI Overview is disabled when private=True
-        self.assertIsNone(result.get("ai_overview"))
-        # answer_source depends on Prism's answer; may be None if no answer
-        self.assertEqual([item["name"] for item in result["providers"]], ["Prism"])
-        self.assertEqual(result["results"][0]["url"], "https://example.org/p")
-    def test_private_search_without_overview_stays_local(self):
-        doc = {"url": "https://example.org/p", "title": "P", "domain": "example.org", "snippet": "s"}
-        with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}), \
-             patch.object(server, "generate_ai_overview", return_value=None):
-            result = server.search_web("photosynthesis", 20, "auto", private=True)
-        self.assertTrue(result["private"])
-        self.assertEqual([item["name"] for item in result["providers"]], ["Prism"])
-        self.assertIsNone(result["ai_overview"])
-
-    def test_private_search_skips_external_instant_answers(self):
-        with patch.object(server, "currency_live", side_effect=AssertionError("external should not run")), \
-             patch.object(server, "stock_live", side_effect=AssertionError("external should not run")), \
-             patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True, "took_ms": 1.0}), \
-             patch.object(server, "generate_ai_overview", return_value=None):
-            result = server.search_web("10 usd to eur", 20, "auto", private=True)
-        self.assertTrue(result["private"])
-        self.assertEqual(result["total"], 0)
-
-    def test_click_learning_stores_only_hashed_query(self):
-        import sqlite3
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "clicks.sqlite3"
-            with patch.dict(os.environ, {"CLICK_DB_PATH": str(db), "DISABLE_CLICK_LEARNING": ""}, clear=False):
-                self.assertTrue(server.record_click("secret search", 3))
-                self.assertEqual(server.click_counts_for("secret search").get(3), 1)
-                conn = sqlite3.connect(str(db))
-                stored = conn.execute("SELECT query FROM clicks").fetchall()
-                conn.close()
-        self.assertEqual(len(stored), 1)
-        self.assertNotEqual(stored[0][0], "secret search")
-        self.assertEqual(len(stored[0][0]), 64)
-
-
 class SyncTests(unittest.TestCase):
     def setUp(self):
         import tempfile

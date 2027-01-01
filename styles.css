@@ -116,8 +116,7 @@ html { scroll-behavior: smooth; }
 .search-box,
 .autocomplete-list,
 .answer-card,
-.theme-toggle,
-.privacy-toggle {
+.theme-toggle {
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
   backdrop-filter: blur(20px) saturate(180%);
@@ -161,30 +160,7 @@ button { color: inherit; }
 .theme-toggle svg { width: 18px; height: 18px; display: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .theme-toggle[data-theme="dark"] .theme-icon-sun { display: block; }
 .theme-toggle:not([data-theme="dark"]) .theme-icon-moon { display: block; }
-.privacy-toggle {
-  position: fixed;
-  right: 16px;
-  bottom: 70px;
-  z-index: 30;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border-radius: 50%;
-  color: var(--accent-text);
-  cursor: pointer;
-  box-shadow: var(--small-shadow);
-  opacity: .95;
-  transition: opacity .15s ease, background-color .15s ease, border-color .15s ease, color .15s ease;
-}
-.privacy-toggle:hover, .privacy-toggle:focus-visible { opacity: 1; border-color: var(--focus-line); background: var(--accent-soft); }
-.privacy-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.privacy-toggle.is-off { color: var(--muted); opacity: .7; }
-.privacy-toggle.is-off svg path:last-child { opacity: .25; }
 .theme-toggle:focus-visible,
-.privacy-toggle:focus-visible,
 .search-button:focus-visible,
 .dict-pronounce:focus-visible,
 .answer-citations a:focus-visible,

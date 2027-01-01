@@ -3256,9 +3256,7 @@ def search_web(query: str, limit: int = 20, lang: str = "auto", private: bool = 
         return {"query": query, "total": 0, "results": [], "answer": calculation, "answer_source": "Local calculator",
                 "suggestion": None, "providers": [{"name": "Local calculator", "status": "ok", "count": 1}],
                 "errors": [], "took_ms": 0.0, "ai_overview": None}
-    instant_fns = [(unit_convert_live, "Unit conversion"), (timezone_live, "Time zone")]
-    if not private:
-        instant_fns += [(currency_live, "Currency conversion"), (stock_live, "Stock quote")]
+    instant_fns = [(unit_convert_live, "Unit conversion"), (timezone_live, "Time zone"), (currency_live, "Currency conversion"), (stock_live, "Stock quote")]
     for live_fn, source in instant_fns:
         try:
             result = live_fn(query)
@@ -3276,31 +3274,6 @@ def search_web(query: str, limit: int = 20, lang: str = "auto", private: bool = 
     movie: dict = {}
     wikipedia: dict = {}
     prism_query = dictionary_word(query) or query
-    if private:
-        try:
-            prism = prism_live(prism_query, limit)
-        except Exception as exc:
-            message = str(exc)[:180] or exc.__class__.__name__
-            prism = {"docs": [], "answer": None, "called": True, "error": message}
-            errors.append({"provider": "prism", "message": message})
-        if "error" in prism:
-            provider_status.append({"name": "Prism", "status": "error", "count": 0, "message": prism["error"]})
-        else:
-            provider_status.append({"name": "Prism", "status": "ok", "count": len(prism.get("docs") or [])})
-        results = list(prism.get("docs") or [])[:limit]
-        answer = prism.get("answer") if results else None
-        answer_source = "Prism" if answer else None
-        secondary_answer = answer
-        secondary_answer_source = answer_source
-        overview = None  # AI Overview disabled when privacy shield is on
-        ai_overview_payload = None
-        ai_fallback_payload = None
-        return {"query": query, "total": len(results), "results": results, "answer": answer,
-            "answer_source": answer_source, "suggestion": prism.get("suggestion"),
-            "providers": provider_status, "ai_overview": ai_overview_payload,
-            "ai_fallback": ai_fallback_payload, "secondary_answer": secondary_answer,
-            "secondary_answer_source": secondary_answer_source,
-            "errors": errors, "took_ms": prism.get("took_ms", 0.0), "private": True}
     with ThreadPoolExecutor(max_workers=6) as pool:
         prism_future = pool.submit(prism_live, prism_query, limit)
         weather_future = pool.submit(weather_live, query)
@@ -3456,17 +3429,10 @@ class Handler(SimpleHTTPRequestHandler):
         super().log_message(fmt, *args)
 
     def _request_private(self, params=None) -> bool:
-        """True when the client asks for private, local-only search."""
-        if params:
-            for key in ("private", "privacy"):
-                value = str(params.get(key, [""])[0] or "").strip().lower()
-                if value in {"1", "true", "yes", "on"}:
-                    return True
+        """Privacy shield removed; only browser-level GPC/DNT remain."""
         if (self.headers.get("Sec-GPC") or "").strip() == "1":
             return True
         if (self.headers.get("DNT") or "").strip() == "1":
-            return True
-        if (self.headers.get("X-Privacy-Shield") or "").strip() == "1":
             return True
         return False
 

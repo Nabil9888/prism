@@ -2201,3 +2201,8 @@ https://congress.gov/crs-product/R48887
 https://congress.gov/crs-product/R48971
 https://state.gov/releases/office-of-the-spokesman/2026/12/secretary-of-state-marco-rubio-remarks-to-the-press-25
 
+
+# Auto-discovered seeds (2027-01-01 22:32 UTC)
+https://en.wikipedia.org/wiki/Bellevue,_Washington
+https://en.wikipedia.org/wiki/Information_privacy
+

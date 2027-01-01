@@ -22,61 +22,7 @@ if (themeButton && window.prismTheme) {
   document.addEventListener('prism-theme-change', updateThemeButton);
 }
 
-const PRIVACY_KEY = 'prism-privacy-shield';
-const privacyButton = document.getElementById('privacy-toggle');
-function readPrivacyShield() {
-  try { return localStorage.getItem(PRIVACY_KEY) !== '0'; } catch { return true; }
-}
-let privacyShield = false;
-function privacyEnabled() { return privacyShield; }
-window.prismPrivacyEnabled = privacyEnabled;
-if (privacyShield) {
-  try {
-    localStorage.removeItem('prism-search-history');
-    localStorage.removeItem('prism-clicks');
-  } catch {}
-}
-
-function updatePrivacyButton() {
-  if (!privacyButton) return;
-  privacyButton.setAttribute('aria-pressed', String(privacyShield));
-  privacyButton.setAttribute('aria-label', privacyShield ? 'Turn privacy shield off' : 'Turn privacy shield on');
-  privacyButton.title = privacyShield
-    ? 'Privacy shield on: local search only. No history, no external AI, no trackers.'
-    : 'Privacy shield off: AI Overview and history are on. Click to protect your searches.';
-  privacyButton.classList.toggle('is-off', !privacyShield);
-}
-
-function clearPrivateTraces() {
-  try {
-    localStorage.removeItem('prism-search-history');
-    localStorage.removeItem('prism-clicks');
-    localStorage.removeItem('prism-visits');
-  } catch {}
-  if (typeof window.prismResetLearnedRankings === 'function') window.prismResetLearnedRankings();
-  searchHistory = [];
-  const url = new URL(location.href);
-  if (url.searchParams.has('q')) {
-    url.searchParams.delete('q');
-    history.replaceState({}, '', url.toString());
-  }
-}
-
-if (privacyButton) {
-  updatePrivacyButton();
-  privacyButton.addEventListener('click', () => {
-    privacyShield = !privacyShield;
-    try { localStorage.setItem(PRIVACY_KEY, privacyShield ? '1' : '0'); } catch {}
-    updatePrivacyButton();
-    if (privacyShield) {
-      clearPrivateTraces();
-      hideAutocomplete();
-      toast('Privacy shield on. Searches stay on this device.');
-    } else {
-      toast('Privacy shield off. AI answers and history are on.');
-    }
-  });
-}
+function privacyEnabled() { return false; }
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
@@ -613,7 +559,6 @@ async function runSearch(raw, options = {}) {
   if (!STATIC_HOST) {
     try {
       const params = new URLSearchParams({q: query, limit: '20'});
-      if (privacyEnabled()) params.set('private', '1');
       const response = await fetch('/api/search?' + params);
       let data;
       try {
@@ -1234,13 +1179,6 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   async function handleFile(file) {
     if (fileInput) fileInput.value = '';
     if (!file || !file.type.startsWith('image/')) return;
-    if (privacyEnabled()) {
-      if (links) {
-        links.hidden = false;
-        links.textContent = 'Privacy shield is on. Turn it off to search by image.';
-      }
-      return;
-    }
     let dataUrl;
     try { dataUrl = await toDataUrl(file); } catch { return; }
     if (preview) { preview.src = dataUrl; preview.hidden = false; }
@@ -1439,11 +1377,6 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     event.preventDefault();
     const query = input.value.trim();
     if (!query) return;
-    if (privacyEnabled()) {
-      input.value = '';
-      addMessage('Privacy shield is on. Turn it off to use prim.', 'assistant');
-      return;
-    }
     stopSpeaking();
     input.value = '';
     addMessage(query, 'user');
