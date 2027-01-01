@@ -22,7 +22,6 @@ if (themeButton && window.prismTheme) {
   document.addEventListener('prism-theme-change', updateThemeButton);
 }
 
-function privacyEnabled() { return false; }
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
@@ -480,7 +479,7 @@ function renderResults(data) {
       if (!link) return;
       const id = link.getAttribute('data-doc-id');
       const query = renderedQuery;
-      if (!privacyEnabled() && id !== null && id !== '' && typeof window.prismRecordClick === 'function') {
+      if (id !== null && id !== '' && typeof window.prismRecordClick === 'function') {
         window.prismRecordClick(query, Number(id));
       }
     });
@@ -526,13 +525,7 @@ async function runSearch(raw, options = {}) {
     input.focus();
     return;
   }
-  if (privacyEnabled()) {
-    const url = new URL(location.href);
-    if (url.searchParams.has('q')) {
-      url.searchParams.delete('q');
-      history.replaceState({}, '', url.toString());
-    }
-  } else if (options.updateUrl !== false) {
+  if (options.updateUrl !== false) {
     const url = new URL(location.href);
     if (url.searchParams.get('q') !== query) {
       url.searchParams.set('q', query);
@@ -681,16 +674,13 @@ async function updateAutocomplete() {
 }
 const HISTORY_KEY = 'prism-search-history';
 let searchHistory = [];
-if (!privacyEnabled()) {
-  try { searchHistory = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch {}
-}
+try { searchHistory = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch {}
 if (!Array.isArray(searchHistory)) searchHistory = [];
 
 function persistHistory() {
   try { localStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory)); } catch {}
 }
 function addHistory(query) {
-  if (privacyEnabled()) return;
   const value = String(query || '').trim();
   if (!value) return;
   searchHistory = [value, ...searchHistory.filter(item => item.toLowerCase() !== value.toLowerCase())].slice(0, 8);
@@ -1759,13 +1749,11 @@ function applyDeepLinkHighlight() {
     obs.observe(sourceList, { childList: true });
   }
   // 2nd visit tracking
-  if (!privacyEnabled()) {
-    try {
-      const visits = Number(localStorage.getItem('prism-visits') || 0) + 1;
-      localStorage.setItem('prism-visits', String(visits));
-      if (visits >= 2) markEngaged();
-    } catch {}
-  }
+  try {
+    const visits = Number(localStorage.getItem('prism-visits') || 0) + 1;
+    localStorage.setItem('prism-visits', String(visits));
+    if (visits >= 2) markEngaged();
+  } catch {}
 })();
 
 // Optional static-host analytics (off by default).
@@ -1777,9 +1765,9 @@ function applyDeepLinkHighlight() {
     if (navigator.doNotTrack === '1') return true;
     return false;
   }
-  window.prismAnalyticsEnabled = function () { return !!config && !privacyEnabled() && !optedOut(); };
+  window.prismAnalyticsEnabled = function () { return !!config && !optedOut(); };
   window.prismTrack = function (event, key, latencyMs) {
-    if (!config || privacyEnabled() || optedOut()) return;
+    if (!config || optedOut()) return;
     if (config.endpoint) {
       fetch(config.endpoint, {
         method: 'POST',

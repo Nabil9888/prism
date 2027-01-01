@@ -3530,7 +3530,7 @@ class Handler(SimpleHTTPRequestHandler):
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
             if self._request_private(params):
-                return self._send_json({"error": "Privacy shield is on. Turn it off to use prim."}, 403)
+                return self._send_json({"error": "This endpoint is always public."}, 403)
             if not (os.environ.get("GEMINI_API_KEY", "").strip() or _groq_key() or _zai_key()):
                 return self._send_json({"error": "prim needs GEMINI_API_KEY, GROQ_API_KEY or ZAI_API_KEY. Set it in .env or in Worker secrets."}, 503)
             try:
@@ -3657,7 +3657,7 @@ class Handler(SimpleHTTPRequestHandler):
             if not isinstance(payload, dict):
                 return self._send_json({"ok": False, "message": "Invalid payload."}, 400)
             if self._request_private(urllib.parse.parse_qs(parsed.query)) or payload.get("private"):
-                return self._send_json({"ok": False, "message": "Not recorded: privacy shield is on."})
+                return self._send_json({"ok": False, "message": "Not recorded: no privacy mode."})
             event = str(payload.get("event") or "").strip()
             key = payload.get("key", "")
             latency = payload.get("latency_ms")
@@ -3676,7 +3676,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "Invalid JSON."}, 400)
             if self._request_private(urllib.parse.parse_qs(parsed.query)) or (
                     isinstance(payload, dict) and payload.get("private")):
-                return self._send_json({"ok": False, "error": "Privacy shield is on. Turn it off to search by image."}, 403)
+                return self._send_json({"ok": False, "error": "Image search is always public."}, 403)
             image = payload.get("image") if isinstance(payload, dict) else None
             if not isinstance(image, str) or not image:
                 return self._send_json({"ok": False, "error": "Missing image."}, 400)
@@ -3716,7 +3716,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "Invalid JSON."}, 400)
             if not isinstance(payload, dict):
                 return self._send_json({"ok": False, "error": "Invalid payload."}, 400)
-            # AI Overview follow-up may run with the privacy shield on, like AI Overview
+            # AI Overview always runs; no privacy shield
             # itself. It only sends the current question and answer context to the AI
             # provider; it does not save history, URLs, clicks, or analytics.
             if not (os.environ.get("GEMINI_API_KEY", "").strip() or _groq_key() or _zai_key()):
