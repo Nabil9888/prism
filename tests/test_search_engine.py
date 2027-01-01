@@ -191,7 +191,8 @@ class ServerTests(unittest.TestCase):
 
     def test_search_web_uses_prism_index(self):
         with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
-             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}):
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "generate_ai_overview", return_value=None):
             result = server.search_web("photosynthesis", 5)
         self.assertGreater(result["total"], 0)
         self.assertEqual(result["results"][0]["provider"], "Prism")
@@ -214,7 +215,8 @@ class ServerTests(unittest.TestCase):
         with patch.object(server, "prism_live", side_effect=RuntimeError("index unreadable")), \
              patch.object(server, "ai_search_fallback", return_value=None), \
              patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
-             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}):
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "generate_ai_overview", return_value=None):
             result = server.search_web("photosynthesis")
         self.assertEqual(result["total"], 0)
         self.assertEqual(result["errors"][0]["provider"], "prism")
@@ -319,7 +321,8 @@ class ServerTests(unittest.TestCase):
         answer = {"text": "Right now in Paris: light rain, 10°C.",
                   "citations": [{"title": "wttr.in", "url": rain["url"], "domain": "wttr.in"}],
                   "kind": "weather", "label": "Live weather", "note": "Check local warnings."}
-        with patch.object(server, "weather_live", return_value={"docs": [rain], "answer": answer, "called": True}):
+        with patch.object(server, "weather_live", return_value={"docs": [rain], "answer": answer, "called": True}), \
+             patch.object(server, "generate_ai_overview", return_value=None):
             result = server.search_web("weather in Paris")
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["results"][0]["provider"], "wttr.in")
@@ -577,9 +580,10 @@ class IdiomAndWeatherTests(unittest.TestCase):
     def test_idiom_search_web_keeps_prism_results_under_answer(self):
         doc = {"url": "https://example.org/rain", "title": "Rain", "domain": "example.org"}
         with patch.object(server, "weather_live", side_effect=AssertionError("weather should not run")), \
+             patch.object(server, "generate_ai_overview", return_value=None), \
              patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}) as prism_live:
             result = server.search_web("raining cats and dogs")
-        prism_live.assert_called_once_with("raining cats and dogs", 20)
+        prism_live.assert_any_call("raining cats and dogs", 20)
         self.assertEqual(result["answer_source"], "Dictionary")
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["results"][0]["url"], doc["url"])
@@ -589,12 +593,79 @@ class IdiomAndWeatherTests(unittest.TestCase):
         doc = {"url": "https://example.org/hello", "title": "Hello", "domain": "example.org"}
         with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
              patch.object(server, "dictionary_live", return_value={"docs": [], "answer": server.build_dictionary_answer("hello", payload), "called": True}), \
+             patch.object(server, "generate_ai_overview", return_value=None), \
              patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}) as prism_live:
             result = server.search_web("define hello", 20)
-        prism_live.assert_called_once_with("hello", 20)
+        prism_live.assert_any_call("hello", 20)
         self.assertEqual(result["answer_source"], "Dictionary")
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["results"][0]["url"], doc["url"])
+
+    def test_search_web_adds_ai_overview_to_dictionary_answers(self):
+        doc = {"url": "https://example.org/hello", "title": "Hello", "domain": "example.org"}
+        payload = [{"word": "hello", "meanings": [{"partOfSpeech": "interjection", "definitions": [{"definition": "A greeting."}]}]}]
+        answer = server.build_dictionary_answer("hello", payload)
+        source = {"id": 1, "title": "Hello", "url": "https://example.org/hello",
+                  "domain": "example.org", "snippet": "A greeting."}
+        overview = {
+            "query": "define hello",
+            "summary": "Hello is a greeting. [1]",
+            "sections": [{"type": "bullets", "items": ["It is used to greet someone. [1]"]}],
+            "sources": [source],
+            "citations": [source],
+            "docs": [{"url": "https://example.org/hello", "domain": "example.org", "title": "Hello",
+                      "snippet": "A greeting.", "provider": "AI Overview"}],
+            "answer": {"text": "Hello is a greeting. [1]", "kind": "ai_overview", "label": "AI Overview",
+                       "summary": "Hello is a greeting. [1]", "sections": [{"type": "bullets", "items": ["It is used to greet someone. [1]"]}],
+                       "sources": [source], "citations": [source], "note": "AI Overview built from sources."},
+            "cached": False,
+            "seeded": [],
+        }
+        with patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": answer, "called": True}), \
+             patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}), \
+             patch.object(server, "generate_ai_overview", return_value=overview) as generate:
+            result = server.search_web("define hello", 20)
+        generate.assert_called_once()
+        self.assertEqual(result["answer_source"], "AI Overview")
+        self.assertEqual(result["ai_overview"]["summary"], "Hello is a greeting. [1]")
+        self.assertEqual(result["answer"]["kind"], "ai_overview")
+        self.assertEqual(result["secondary_answer_source"], "Dictionary")
+        self.assertEqual(result["secondary_answer"]["kind"], "dictionary")
+        self.assertEqual(result["secondary_answer"]["word"], "hello")
+        self.assertEqual(result["providers"][-1]["name"], "AI Overview")
+
+    def test_search_web_keeps_weather_answer_below_ai_overview(self):
+        rain = server.live_doc("https://wttr.in/Paris", "Current weather in Paris", "Rain, 10°C.", "", "wttr.in")
+        weather_answer = {"text": "Right now in Paris: light rain, 10°C.",
+                          "citations": [{"title": "wttr.in", "url": rain["url"], "domain": "wttr.in"}],
+                          "kind": "weather", "label": "Live weather", "note": "Check local warnings."}
+        source = {"id": 1, "title": "Weather", "url": rain["url"], "domain": "wttr.in", "snippet": "Rain."}
+        overview = {
+            "query": "weather in Paris",
+            "summary": "Paris has light rain and a temperature near 10°C. [1]",
+            "sections": [],
+            "sources": [source],
+            "citations": [source],
+            "docs": [{"url": rain["url"], "domain": "wttr.in", "title": "Weather",
+                      "snippet": "Rain.", "provider": "AI Overview"}],
+            "answer": {"text": "Paris has light rain and a temperature near 10°C. [1]",
+                       "kind": "ai_overview", "label": "AI Overview",
+                       "summary": "Paris has light rain and a temperature near 10°C. [1]",
+                       "sections": [], "sources": [source], "citations": [source], "note": "AI Overview built from sources."},
+            "cached": False,
+            "seeded": [],
+        }
+        with patch.object(server, "weather_live", return_value={"docs": [rain], "answer": weather_answer, "called": True}), \
+             patch.object(server, "generate_ai_overview", return_value=overview) as generate:
+            result = server.search_web("weather in Paris")
+        generate.assert_called_once()
+        self.assertEqual(result["answer_source"], "AI Overview")
+        self.assertEqual(result["answer"]["kind"], "ai_overview")
+        self.assertEqual(result["secondary_answer_source"], "Live weather")
+        self.assertEqual(result["secondary_answer"]["kind"], "weather")
+        self.assertEqual(result["secondary_answer"]["text"], weather_answer["text"])
+        self.assertEqual(result["results"][0]["url"], rain["url"])
 
     def test_weather_false_positive_guard_for_lowercase_phrase(self):
         result = server.weather_live("raining cats and dogs")
@@ -657,10 +728,10 @@ class GeminiDictionaryTests(unittest.TestCase):
                          "They met by pure serendipity.")
         self.assertIn("chance", answer["synonyms"])
         self.assertEqual(answer["citations"], [])
-        self.assertEqual(answer["note"], "AI-assisted definitions powered by Google Gemini.")
+        self.assertEqual(answer["note"], "AI-assisted definitions.")
 
     def test_gemini_dictionary_answer_returns_none_without_key_or_on_network_error(self):
-        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}), \
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GROQ_API_KEY": ""}), \
              patch.object(server.urllib.request, "urlopen", side_effect=AssertionError("network should not run")):
             self.assertIsNone(server.gemini_dictionary_answer("serendipity"))
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), \
@@ -676,7 +747,7 @@ class GeminiDictionaryTests(unittest.TestCase):
              patch.object(server, "live_get", side_effect=AssertionError("Wiktionary should not run")):
             result = server.dictionary_live("hello")
         self.assertEqual(result["answer"]["word"], "hello")
-        self.assertEqual(result["answer"]["note"], "AI-assisted definitions powered by Google Gemini.")
+        self.assertEqual(result["answer"]["note"], "AI-assisted definitions.")
 
         server.LIVE_CACHE.clear()
         payload = [{"word": "hello", "meanings": [{"partOfSpeech": "interjection", "definitions": [
@@ -708,32 +779,36 @@ class GeminiSearchFallbackTests(unittest.TestCase):
     @staticmethod
     def _sdk_response():
         from types import SimpleNamespace
-        chunks = [
-            SimpleNamespace(web=SimpleNamespace(uri="https://www.reuters.com/world/yemen-story", title="Reuters")),
-            SimpleNamespace(web=SimpleNamespace(uri="https://en.wikipedia.org/wiki/Yemen", title="Wikipedia")),
-            SimpleNamespace(web=SimpleNamespace(uri="https://www.reuters.com/world/yemen-story", title="Duplicate")),
-            SimpleNamespace(web=None),
+        annotations = [
+            SimpleNamespace(type="url_citation", url="https://www.reuters.com/world/yemen-story", title="Reuters"),
+            SimpleNamespace(type="url_citation", url="https://en.wikipedia.org/wiki/Yemen", title="Wikipedia"),
+            SimpleNamespace(type="url_citation", url="https://www.reuters.com/world/yemen-story", title="Duplicate"),
+            SimpleNamespace(type="image_annotation", url="https://example.org/image.png", title="Image"),
         ]
-        candidate = SimpleNamespace(grounding_metadata=SimpleNamespace(grounding_chunks=chunks))
-        return SimpleNamespace(text="Talks continued while fighting went on.", candidates=[candidate])
+        step = SimpleNamespace(
+            type="model_output",
+            content=[SimpleNamespace(type="text", text="Talks continued while fighting went on.",
+                                     annotations=annotations)],
+        )
+        thought = SimpleNamespace(type="thought", content=[])
+        return SimpleNamespace(output_text="Talks continued while fighting went on.", steps=[thought, step])
 
-    def test_gemini_web_search_uses_sdk_with_google_search_grounding(self):
+    def test_gemini_web_search_uses_interactions_api_with_google_search(self):
         with patch.dict(os.environ, {"GEMINI_SEARCH_MODEL": "gemini-search-test"}, clear=False), \
              patch("google.genai.Client") as client_class:
-            client_class.return_value.models.generate_content.return_value = self._sdk_response()
+            client_class.return_value.interactions.create.return_value = self._sdk_response()
             result = server.gemini_web_search("usa yemen war", 5)
         client_class.assert_called_once()
         client_kwargs = client_class.call_args.kwargs
         self.assertEqual(client_kwargs["api_key"], "test-key")
         self.assertIn("http_options", client_kwargs)
-        generate_kwargs = client_class.return_value.models.generate_content.call_args.kwargs
-        self.assertEqual(generate_kwargs["model"], "gemini-search-test")
-        self.assertIn("usa yemen war", generate_kwargs["contents"])
-        self.assertIn("Wikipedia", generate_kwargs["contents"])
-        self.assertIn("major news outlets", generate_kwargs["contents"])
-        config = generate_kwargs["config"]
-        self.assertEqual(len(config.tools), 1)
-        self.assertIsNotNone(config.tools[0].google_search)
+        self.assertEqual(client_kwargs["http_options"].retry_options.attempts, 1)
+        create_kwargs = client_class.return_value.interactions.create.call_args.kwargs
+        self.assertEqual(create_kwargs["model"], "gemini-search-test")
+        self.assertIn("usa yemen war", create_kwargs["input"])
+        self.assertIn("Wikipedia", create_kwargs["input"])
+        self.assertIn("major news outlets", create_kwargs["input"])
+        self.assertEqual(create_kwargs["tools"], [{"type": "google_search"}])
         self.assertEqual(result["summary"], "Talks continued while fighting went on.")
         self.assertEqual([item["url"] for item in result["sources"]],
                          ["https://www.reuters.com/world/yemen-story", "https://en.wikipedia.org/wiki/Yemen"])
@@ -744,13 +819,110 @@ class GeminiSearchFallbackTests(unittest.TestCase):
         self.assertEqual(len(result["answer"]["citations"]), 2)
         self.assertEqual(result["docs"][0]["provider"], "Gemini Search")
 
+    def test_gemini_json_uses_groq_when_gemini_fails(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GROQ_API_KEY": "groq-key"}, clear=False), \
+             patch.object(server, "_gemini_response", return_value=None), \
+             patch.object(server, "_groq_chat", return_value='{"ok": true}') as groq:
+            entry = server._gemini_json("Return JSON.")
+        self.assertEqual(entry, {"ok": True})
+        self.assertTrue(groq.call_args.kwargs["json_mode"])
+
+    def test_gemini_json_uses_zai_when_gemini_and_groq_fail(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GROQ_API_KEY": "",
+                                     "ZAI_API_KEY": "zai-key"}, clear=False), \
+             patch.object(server, "_gemini_response", return_value=None), \
+             patch.object(server, "_groq_chat", return_value=None), \
+             patch.object(server, "_zai_chat", return_value='{"ok": true}') as zai:
+            entry = server._gemini_json("Return JSON.")
+        self.assertEqual(entry, {"ok": True})
+        self.assertTrue(zai.call_args.kwargs["json_mode"])
+
+    def test_gemini_web_search_falls_back_to_groq_browser_search(self):
+        reply = "Fighting continued【1†L5-L9】.\n\n**Sources**\n- https://www.reuters.com/world/yemen-story\n- https://example.org/old"
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GROQ_API_KEY": "groq-key"}, clear=False), \
+             patch.object(server, "_groq_chat", return_value=reply) as groq:
+            result = server.gemini_web_search("usa yemen war", 5)
+        self.assertEqual(groq.call_args.kwargs["tools"], [{"type": "browser_search"}])
+        self.assertNotIn("†", result["summary"])
+        self.assertEqual(result["sources"][0]["url"], "https://www.reuters.com/world/yemen-story")
+        self.assertEqual(result["docs"][0]["provider"], "Groq Search")
+        self.assertIn("Groq", result["answer"]["note"])
+
+    def test_gemini_web_search_falls_back_to_parallel_search(self):
+        parallel_result = {"summary": "", "sources": [], "answer": None,
+                           "docs": [{"url": "https://example.org/p", "provider": "Parallel Search"}],
+                           "provider": "Parallel Search"}
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GROQ_API_KEY": ""}, clear=False), \
+             patch.object(server, "parallel_web_search", return_value=parallel_result) as parallel:
+            result = server.gemini_web_search("usa yemen war", 5)
+        self.assertIs(result, parallel_result)
+        parallel.assert_called_once_with("usa yemen war", 5)
+
+    def test_parallel_web_search_maps_results_and_sends_key(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                body = {"results": [
+                    {"url": "https://www.reuters.com/world/yemen", "title": "Yemen talks",
+                     "publish_date": "2026-12-31", "excerpts": ["Talks continued.", "Fighting went on."]},
+                    {"url": "https://example.org/x", "title": "X", "excerpts": []},
+                ]}
+                return json.dumps(body).encode("utf-8")
+
+        captured = {}
+
+        def fake_urlopen(request, timeout=0):
+            captured["url"] = request.full_url
+            captured["headers"] = {key.lower(): value for key, value in request.header_items()}
+            captured["body"] = json.loads(request.data.decode("utf-8"))
+            return FakeResponse()
+
+        with patch.dict(os.environ, {"PARALLEL_API_KEY": "parallel-key"}, clear=False), \
+             patch.object(server.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = server.parallel_web_search("usa yemen war", 2)
+        self.assertEqual(captured["url"], server.PARALLEL_API_URL)
+        self.assertEqual(captured["headers"]["x-api-key"], "parallel-key")
+        self.assertEqual(captured["body"]["advanced_settings"]["max_results"], 2)
+        self.assertIn("usa yemen war", captured["body"]["objective"])
+        self.assertEqual(captured["body"]["search_queries"], ["usa yemen war"])
+        self.assertEqual(result["provider"], "Parallel Search")
+        self.assertEqual(result["docs"][0]["provider"], "Parallel Search")
+        self.assertIn("Talks continued.", result["docs"][0]["description"])
+        self.assertEqual(result["sources"][0]["url"], "https://www.reuters.com/world/yemen")
+
+    def test_parallel_web_search_returns_none_without_key_or_on_error(self):
+        with patch.dict(os.environ, {"PARALLEL_API_KEY": ""}, clear=False), \
+             patch.object(server.urllib.request, "urlopen", side_effect=AssertionError("network should not run")):
+            self.assertIsNone(server.parallel_web_search("usa yemen war"))
+        with patch.dict(os.environ, {"PARALLEL_API_KEY": "parallel-key"}, clear=False), \
+             patch.object(server.urllib.request, "urlopen", side_effect=OSError("offline")):
+            self.assertIsNone(server.parallel_web_search("usa yemen war"))
+
+    def test_ai_overview_web_search_prefers_parallel_then_falls_back(self):
+        parallel_result = {"docs": [{"url": "https://example.org/p"}], "sources": [],
+                           "provider": "Parallel Search"}
+        with patch.object(server, "parallel_web_search", return_value=parallel_result), \
+             patch.object(server, "gemini_web_search", side_effect=AssertionError("Gemini should not run")):
+            result = server._ai_overview_web_search("usa yemen war", 3)
+        self.assertEqual(result["provider"], "Parallel Search")
+        with patch.object(server, "parallel_web_search", return_value=None), \
+             patch.object(server, "gemini_web_search", return_value={"summary": "Gemini summary"}):
+            result = server._ai_overview_web_search("usa yemen war", 3)
+        self.assertEqual(result["summary"], "Gemini summary")
+
     def test_gemini_web_search_returns_none_without_key_or_on_api_error(self):
-        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False), \
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GROQ_API_KEY": "",
+                                     "PARALLEL_API_KEY": ""}, clear=False), \
              patch("google.genai.Client", side_effect=AssertionError("client should not run")):
             self.assertIsNone(server.gemini_web_search("usa yemen war"))
         self.assertIsNone(server.gemini_web_search("   "))
         with patch("google.genai.Client") as client_class:
-            client_class.return_value.models.generate_content.side_effect = TimeoutError("timed out")
+            client_class.return_value.interactions.create.side_effect = TimeoutError("timed out")
             self.assertIsNone(server.gemini_web_search("usa yemen war"))
         with patch("google.genai.Client", side_effect=RuntimeError("bad key")):
             self.assertIsNone(server.gemini_web_search("usa yemen war"))
@@ -801,50 +973,59 @@ class GeminiSearchFallbackTests(unittest.TestCase):
             self.assertIsNone(server.ai_search_fallback("test query", 5, 3))
             self.assertEqual(server.ai_fallback_threshold(), 3)
 
-    def test_search_web_returns_ai_summary_sources_and_enables_ai_card(self):
-        fallback = {
-            "summary": "Fallback summary.",
-            "sources": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Yemen", "domain": "en.wikipedia.org"}],
-            "docs": [{"url": "https://en.wikipedia.org/wiki/Yemen", "domain": "en.wikipedia.org", "title": "Wikipedia",
-                      "description": "", "snippet": "Fallback summary.", "provider": "Gemini Search"}],
-            "answer": {"text": "Fallback summary.", "kind": "ai", "label": "AI summary",
-                       "sources": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Yemen",
-                                    "domain": "en.wikipedia.org"}],
-                       "citations": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Yemen",
-                                      "domain": "en.wikipedia.org"}],
-                       "note": "AI summary with Google Search grounding. Check the cited pages."},
+    def test_search_web_returns_ai_overview_sources_and_enables_ai_card(self):
+        card = {"id": 1, "marker": "[1]", "title": "Wikipedia",
+                "url": "https://en.wikipedia.org/wiki/Yemen", "domain": "en.wikipedia.org",
+                "snippet": "Yemen is a country in West Asia.", "provider": "Gemini Search"}
+        overview = {
+            "query": "empty query test",
+            "summary": "Yemen is a country in West Asia. [1]",
+            "sections": [{"type": "bullets", "items": ["Sanaa is the capital. [1]"]}],
+            "sources": [card],
+            "citations": [card],
+            "docs": [{"url": card["url"], "domain": card["domain"], "title": card["title"],
+                      "description": "", "snippet": card["snippet"], "provider": "AI Overview"}],
+            "answer": {"text": "Yemen is a country in West Asia. [1]", "kind": "ai_overview",
+                       "label": "AI Overview", "sources": [card], "citations": [card]},
+            "cached": False,
+            "seeded": ["https://en.wikipedia.org/wiki/Yemen"],
         }
         with patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True, "took_ms": 1.0}), \
-             patch.object(server, "gemini_web_search", return_value=fallback) as gemini_fallback, \
+             patch.object(server, "generate_ai_overview", return_value=overview) as generate, \
              patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
              patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}), \
              patch.object(server, "reddit_live", return_value={"docs": [], "called": False}), \
              patch.object(server, "movie_live", return_value={"docs": [], "answer": None, "called": False}), \
              patch.object(server, "wikipedia_live", return_value={"docs": [], "called": True}):
             result = server.search_web("empty query test")
-        gemini_fallback.assert_called_once_with("empty query test", 5)
+        generate.assert_called_once_with("empty query test", [], 0, 5)
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["results"][0]["url"], "https://en.wikipedia.org/wiki/Yemen")
-        self.assertEqual(result["answer_source"], "Gemini Search")
-        self.assertEqual(result["answer"]["text"], "Fallback summary.")
-        self.assertEqual(result["answer"]["kind"], "ai")
+        self.assertEqual(result["answer_source"], "AI Overview")
+        self.assertEqual(result["answer"]["text"], "Yemen is a country in West Asia. [1]")
+        self.assertEqual(result["answer"]["kind"], "ai_overview")
         self.assertEqual(result["answer"]["sources"][0]["url"], "https://en.wikipedia.org/wiki/Yemen")
-        self.assertEqual(result["ai_fallback"]["summary"], "Fallback summary.")
+        self.assertEqual(result["ai_overview"]["summary"], "Yemen is a country in West Asia. [1]")
+        self.assertEqual(result["ai_overview"]["sources"][0]["title"], "Wikipedia")
+        self.assertEqual(result["ai_fallback"]["summary"], "Yemen is a country in West Asia. [1]")
         self.assertEqual(result["ai_fallback"]["sources"][0]["title"], "Wikipedia")
         self.assertFalse(result["ai_fallback"]["cached"])
         self.assertEqual(result["ai_fallback"]["seeded"], ["https://en.wikipedia.org/wiki/Yemen"])
-        self.assertIn({"name": "Gemini Search", "status": "ok", "count": 1}, result["providers"])
+        self.assertIn({"name": "AI Overview", "status": "ok", "count": 1}, result["providers"])
 
-    def test_search_web_does_not_call_gemini_when_prism_has_results(self):
+    def test_search_web_does_not_call_gemini_for_simple_lookup_with_local_results(self):
         doc = {"url": "https://example.org/p", "title": "P", "domain": "example.org", "snippet": "s"}
         with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}), \
-             patch.object(server, "gemini_web_search", side_effect=AssertionError("fallback should not run")), \
+             patch.object(server, "generate_ai_overview", side_effect=AssertionError("overview should not run")), \
              patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
              patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "reddit_live", return_value={"docs": [], "called": False}), \
+             patch.object(server, "movie_live", return_value={"docs": [], "answer": None, "called": False}), \
              patch.object(server, "wikipedia_live", return_value={"docs": [], "called": True}):
             result = server.search_web("photosynthesis")
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["answer_source"], None)
+        self.assertIsNone(result["ai_overview"])
         self.assertIsNone(result["ai_fallback"])
 
 
@@ -1136,6 +1317,63 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(payload["getStatus"], 200)
         self.assertEqual(payload["optionsStatus"], 204)
         self.assertEqual(payload["getAnswer"], "prim says plants use sunlight to make food.")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_cloudflare_worker_overview_endpoint_uses_gemini(self):
+        script = r"""
+import worker from './worker/worker.js';
+const entry = {
+  summary: 'The USA is a country in North America. [1] It has fifty states. [1]',
+  bullets: ['It has fifty states. [1]', 'Its capital is Washington, D.C. [1]'],
+  table: null
+};
+const calls = [];
+globalThis.fetch = async (url, options) => {
+  calls.push({url: String(url), headers: options.headers, body: JSON.parse(options.body)});
+  return new Response(JSON.stringify({candidates: [{content: {parts: [{text: JSON.stringify(entry)}]}}]}), {
+    status: 200, headers: {'Content-Type': 'application/json'}
+  });
+};
+const makeRequest = (body) => new Request(
+  'https://prism-dict.arefin-nabil-988.workers.dev/api/overview',
+  {method: 'POST', headers: {Origin: 'https://nabil9888.github.io', 'CF-Connecting-IP': '203.0.113.7', 'Content-Type': 'application/json'},
+   body: body === undefined ? undefined : JSON.stringify(body)}
+);
+const allow = {limit: async () => ({success: true})};
+const track = {limit: async () => ({success: true})};
+const allowDaily = {idFromName: name => name, get: () => ({fetch: async () => new Response(JSON.stringify({allowed: true}), {status: 200, headers: {'Content-Type': 'application/json'}})})};
+const env = {GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'gemini-test', DICTIONARY_IP_LIMITER: track, DICTIONARY_GLOBAL_LIMITER: allow, DICTIONARY_DAILY_BUDGET: allowDaily};
+const ok = await worker.fetch(makeRequest({query: 'usa', sources: [{title: 'USA', url: 'https://example.org/usa', domain: 'example.org', text: 'The USA has fifty states.'}]}), env);
+const body = await ok.json();
+const missingQuery = await worker.fetch(makeRequest({}), env);
+const missingKey = await worker.fetch(makeRequest({query: 'usa'}), {GEMINI_API_KEY: ''});
+process.stdout.write(JSON.stringify({
+  status: ok.status, overview: body.overview, missingQueryStatus: missingQuery.status,
+  missingKeyStatus: missingKey.status, geminiUrl: calls[0] && calls[0].url,
+  keyOk: Boolean(calls[0] && calls[0].headers['x-goog-api-key'] === 'test-key'),
+  maxTokens: calls[0] && calls[0].body && calls[0].body.generationConfig && calls[0].body.generationConfig.maxOutputTokens,
+  bodyHasKey: JSON.stringify(body).includes('test-key')
+}));
+"""
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload["status"], 200)
+        overview = payload["overview"]
+        self.assertEqual(overview["answer"]["kind"], "ai_overview")
+        self.assertEqual(overview["summary"], "The USA is a country in North America. [1] It has fifty states. [1]")
+        self.assertEqual(overview["sections"][0]["type"], "bullets")
+        self.assertEqual(len(overview["sections"][0]["items"]), 2)
+        self.assertEqual(overview["sources"][0]["url"], "https://example.org/usa")
+        self.assertIn("/models/gemini-test:generateContent", payload["geminiUrl"])
+        self.assertTrue(payload["keyOk"])
+        self.assertEqual(payload["maxTokens"], 4500)
+        self.assertFalse(payload["bodyHasKey"])
+        self.assertEqual(payload["missingQueryStatus"], 400)
+        self.assertEqual(payload["missingKeyStatus"], 502)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_cloudflare_worker_rate_limits_uncached_gemini_calls(self):
@@ -1722,6 +1960,76 @@ class AnalyticsTests(unittest.TestCase):
         server.os.environ["DISABLE_ANALYTICS"] = "1"
         self.assertFalse(server.record_metric("search", "anything", 5))
         server.os.environ.pop("DISABLE_ANALYTICS", None)
+
+
+class PrivacyProtectionTests(unittest.TestCase):
+    def setUp(self):
+        server.LIVE_CACHE.clear()
+
+    def test_private_search_skips_external_providers_but_keeps_ai_overview(self):
+        doc = {"url": "https://example.org/p", "title": "P", "domain": "example.org", "snippet": "s"}
+        source = {"id": 1, "title": "P", "url": "https://example.org/p", "domain": "example.org", "snippet": "s"}
+        overview = {
+            "query": "photosynthesis",
+            "summary": "Photosynthesis makes food from light. [1]",
+            "sections": [],
+            "sources": [source],
+            "citations": [source],
+            "docs": [{"url": "https://example.org/p", "domain": "example.org", "title": "P",
+                      "snippet": "s", "provider": "AI Overview"}],
+            "answer": {"text": "Photosynthesis makes food from light. [1]", "kind": "ai_overview",
+                       "label": "AI Overview", "summary": "Photosynthesis makes food from light. [1]",
+                       "sections": [], "sources": [source], "citations": [source], "note": "AI Overview."},
+            "cached": False,
+            "seeded": [],
+        }
+        with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}), \
+             patch.object(server, "weather_live", side_effect=AssertionError("external should not run")), \
+             patch.object(server, "dictionary_live", side_effect=AssertionError("external should not run")), \
+             patch.object(server, "reddit_live", side_effect=AssertionError("external should not run")), \
+             patch.object(server, "movie_live", side_effect=AssertionError("external should not run")), \
+             patch.object(server, "wikipedia_live", side_effect=AssertionError("external should not run")), \
+             patch.object(server, "generate_ai_overview", return_value=overview) as generate:
+            result = server.search_web("photosynthesis", 20, "auto", private=True)
+        self.assertTrue(result["private"])
+        generate.assert_called_once()
+        self.assertEqual(result["results"][0]["url"], "https://example.org/p")
+        self.assertEqual([item["name"] for item in result["providers"]], ["Prism", "AI Overview"])
+        self.assertEqual(result["answer_source"], "AI Overview")
+        self.assertEqual(result["ai_overview"]["summary"], "Photosynthesis makes food from light. [1]")
+
+    def test_private_search_without_overview_stays_local(self):
+        doc = {"url": "https://example.org/p", "title": "P", "domain": "example.org", "snippet": "s"}
+        with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}), \
+             patch.object(server, "generate_ai_overview", return_value=None):
+            result = server.search_web("photosynthesis", 20, "auto", private=True)
+        self.assertTrue(result["private"])
+        self.assertEqual([item["name"] for item in result["providers"]], ["Prism"])
+        self.assertIsNone(result["ai_overview"])
+
+    def test_private_search_skips_external_instant_answers(self):
+        with patch.object(server, "currency_live", side_effect=AssertionError("external should not run")), \
+             patch.object(server, "stock_live", side_effect=AssertionError("external should not run")), \
+             patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True, "took_ms": 1.0}), \
+             patch.object(server, "generate_ai_overview", return_value=None):
+            result = server.search_web("10 usd to eur", 20, "auto", private=True)
+        self.assertTrue(result["private"])
+        self.assertEqual(result["total"], 0)
+
+    def test_click_learning_stores_only_hashed_query(self):
+        import sqlite3
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "clicks.sqlite3"
+            with patch.dict(os.environ, {"CLICK_DB_PATH": str(db), "DISABLE_CLICK_LEARNING": ""}, clear=False):
+                self.assertTrue(server.record_click("secret search", 3))
+                self.assertEqual(server.click_counts_for("secret search").get(3), 1)
+                conn = sqlite3.connect(str(db))
+                stored = conn.execute("SELECT query FROM clicks").fetchall()
+                conn.close()
+        self.assertEqual(len(stored), 1)
+        self.assertNotEqual(stored[0][0], "secret search")
+        self.assertEqual(len(stored[0][0]), 64)
 
 
 class SyncTests(unittest.TestCase):

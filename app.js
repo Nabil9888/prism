@@ -5,6 +5,7 @@ const STATIC_HOST = location.protocol === 'file:' || /(^|\.)github\.io$/i.test(l
 let toastTimer;
 let searchSeq = 0;
 let renderedQuery = '';
+let currentOverview = null;
 
 function updateThemeButton() {
   if (!themeButton || !window.prismTheme) return;
@@ -19,6 +20,62 @@ if (themeButton && window.prismTheme) {
   updateThemeButton();
   themeButton.addEventListener('click', () => window.prismTheme.toggle());
   document.addEventListener('prism-theme-change', updateThemeButton);
+}
+
+const PRIVACY_KEY = 'prism-privacy-shield';
+const privacyButton = document.getElementById('privacy-toggle');
+function readPrivacyShield() {
+  try { return localStorage.getItem(PRIVACY_KEY) !== '0'; } catch { return true; }
+}
+let privacyShield = readPrivacyShield();
+function privacyEnabled() { return privacyShield; }
+window.prismPrivacyEnabled = privacyEnabled;
+if (privacyShield) {
+  try {
+    localStorage.removeItem('prism-search-history');
+    localStorage.removeItem('prism-clicks');
+  } catch {}
+}
+
+function updatePrivacyButton() {
+  if (!privacyButton) return;
+  privacyButton.setAttribute('aria-pressed', String(privacyShield));
+  privacyButton.setAttribute('aria-label', privacyShield ? 'Turn privacy shield off' : 'Turn privacy shield on');
+  privacyButton.title = privacyShield
+    ? 'Privacy shield on: local search only. No history, no external AI, no trackers.'
+    : 'Privacy shield off: history and external AI are on. Click to protect your searches.';
+  privacyButton.classList.toggle('is-off', !privacyShield);
+}
+
+function clearPrivateTraces() {
+  try {
+    localStorage.removeItem('prism-search-history');
+    localStorage.removeItem('prism-clicks');
+    localStorage.removeItem('prism-visits');
+  } catch {}
+  if (typeof window.prismResetLearnedRankings === 'function') window.prismResetLearnedRankings();
+  searchHistory = [];
+  const url = new URL(location.href);
+  if (url.searchParams.has('q')) {
+    url.searchParams.delete('q');
+    history.replaceState({}, '', url.toString());
+  }
+}
+
+if (privacyButton) {
+  updatePrivacyButton();
+  privacyButton.addEventListener('click', () => {
+    privacyShield = !privacyShield;
+    try { localStorage.setItem(PRIVACY_KEY, privacyShield ? '1' : '0'); } catch {}
+    updatePrivacyButton();
+    if (privacyShield) {
+      clearPrivateTraces();
+      hideAutocomplete();
+      toast('Privacy shield on. Searches stay on this device.');
+    } else {
+      toast('Privacy shield off. AI answers and history are on.');
+    }
+  });
 }
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -58,8 +115,8 @@ function toast(message) {
   toastTimer = setTimeout(() => node.classList.remove('show'), 2600);
 }
 
-function renderDictionary(answer) {
-  const node = document.getElementById('dictionary');
+function renderDictionary(answer, node = document.getElementById('dictionary')) {
+  if (!node) return;
   if (!answer || answer.kind !== 'dictionary') {
     node.hidden = true;
     node.innerHTML = '';
@@ -107,42 +164,321 @@ function renderDictionary(answer) {
   node.hidden = false;
 }
 
+function renderOverviewText(raw, sources) {
+  const byId = new Map((sources || []).map(source => [Number(source.id), source]));
+  const escaped = escapeHTML(raw || '');
+  return escaped.replace(/\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g, (match, digits) => {
+    const ids = digits.split(',').map(item => Number(item.trim())).filter(id => byId.has(id));
+    if (!ids.length) return '';
+    return ids.map(id => {
+      const source = byId.get(id);
+      const href = safeLink(source.url);
+      const title = escapeHTML(source.title || source.domain || ('Source ' + id));
+      return `<a class="citation-badge" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" data-cite-id="${id}" title="${title}">[${id}]</a>`;
+    }).join(' ');
+  });
+}
+
+function renderOverviewSections(sections, sources) {
+  return (Array.isArray(sections) ? sections : []).map(section => {
+    if (!section || typeof section !== 'object') return '';
+    if (section.type === 'bullets' && Array.isArray(section.items) && section.items.length) {
+      return '<ul class="overview-bullets">' + section.items.map(item =>
+        `<li>${renderOverviewText(item, sources)}</li>`).join('') + '</ul>';
+    }
+    if (section.type === 'table' && Array.isArray(section.headers) && section.headers.length && Array.isArray(section.rows)) {
+      const head = section.headers.map(cell => `<th scope="col">${escapeHTML(cell || '')}</th>`).join('');
+      const rows = section.rows.map(row => '<tr>' + (Array.isArray(row) ? row : []).map(cell =>
+        `<td>${renderOverviewText(cell || '', sources)}</td>`).join('') + '</tr>').join('');
+      return `<div class="overview-table-wrap"><table class="overview-table"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+    return '';
+  }).join('');
+}
+
+function overviewFavicon(domain) {
+  if (!domain) return '';
+  const src = STATIC_HOST
+    ? 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(domain) + '&sz=32'
+    : '/api/favicon?domain=' + encodeURIComponent(domain);
+  return `<img class="overview-source-favicon" src="${escapeHTML(src)}" alt="" loading="lazy" onerror="this.hidden=true" />`;
+}
+
+function renderOverviewSources(sources) {
+  return (Array.isArray(sources) ? sources : []).map((source, index) => {
+    const id = Number(source.id) || index + 1;
+    const href = safeLink(source.url);
+    const title = source.title || source.domain || ('Source ' + id);
+    const domain = source.domain || '';
+    const snippet = source.snippet ? `<p class="overview-source-snippet">${escapeHTML(source.snippet)}</p>` : '';
+    return `<article class="overview-source-card" role="listitem" data-source-id="${id}" id="overview-source-${id}">
+      <a class="overview-source-link" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(source.url || '')}">
+        <span class="overview-source-badge">[${id}]</span>${overviewFavicon(domain)}
+        <span class="overview-source-text">
+          <span class="overview-source-title">${escapeHTML(title)}</span>
+          <span class="overview-source-domain">${escapeHTML(domain)}</span>
+        </span>
+      </a>${snippet}
+    </article>`;
+  }).join('');
+}
+
+function highlightOverviewSource(id) {
+  const card = document.getElementById('overview-source-' + Number(id));
+  if (!card) return;
+  document.querySelectorAll('.overview-source-card.is-highlighted').forEach(node => node.classList.remove('is-highlighted'));
+  card.classList.add('is-highlighted');
+  card.scrollIntoView({behavior: 'smooth', block: 'nearest', inline: 'center'});
+}
+
+function resetOverviewFollowup() {
+  const thread = document.getElementById('overview-thread');
+  if (thread) {
+    thread.innerHTML = '';
+    thread.dataset.active = '0';
+  }
+  const form = document.getElementById('overview-followup-form');
+  if (form) form.reset();
+}
+
+function appendOverviewMessage(role, content, useOverviewText) {
+  const thread = document.getElementById('overview-thread');
+  if (!thread) return null;
+  const node = document.createElement('div');
+  node.className = 'overview-message ' + role;
+  if (useOverviewText) node.innerHTML = renderOverviewText(content, currentOverview ? currentOverview.sources : []);
+  else node.textContent = content;
+  thread.appendChild(node);
+  thread.dataset.active = '1';
+  return node;
+}
+
+async function submitOverviewFollowup(event) {
+  event.preventDefault();
+  const inputNode = document.getElementById('overview-followup-input');
+  const form = document.getElementById('overview-followup-form');
+  if (!inputNode || !currentOverview) return;
+  const question = inputNode.value.trim();
+  if (!question) {
+    inputNode.focus();
+    return;
+  }
+  inputNode.value = '';
+  appendOverviewMessage('user', question, false);
+  const pending = appendOverviewMessage('assistant pending', 'Thinking…', false);
+  if (form) form.querySelector('button')?.setAttribute('disabled', 'disabled');
+  try {
+    const response = await fetch('/api/ai-overview/followup', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        query: currentOverview.query,
+        question,
+        summary: currentOverview.summary,
+        sources: currentOverview.sources,
+      }),
+    });
+    let data = {};
+    try {
+      data = JSON.parse(await response.text());
+    } catch {
+      data = {};
+    }
+    if (!response.ok || !data.ok || !data.answer || !data.answer.text) {
+      throw new Error(data.error || 'Follow-up is unavailable right now.');
+    }
+    if (pending) {
+      pending.className = 'overview-message assistant';
+      pending.innerHTML = renderOverviewText(data.answer.text, currentOverview.sources);
+    }
+  } catch (error) {
+    if (pending) {
+      pending.className = 'overview-message assistant';
+      pending.textContent = (error && error.message) ? error.message : 'Follow-up is unavailable right now.';
+    }
+  } finally {
+    if (form) form.querySelector('button')?.removeAttribute('disabled');
+    const thread = document.getElementById('overview-thread');
+    if (thread) thread.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  }
+}
+
+function renderExtraAnswer(answer, source) {
+  const card = document.getElementById('answer-card-extra');
+  if (!card) return;
+  if (!answer || !answer.text) {
+    card.hidden = true;
+    delete card.dataset.kind;
+    return;
+  }
+  const kindNode = document.getElementById('answer-extra-kind');
+  const textNode = document.getElementById('answer-extra-text');
+  const dictNode = document.getElementById('answer-extra-dictionary');
+  const citationsNode = document.getElementById('answer-extra-citations');
+  const noteNode = document.getElementById('answer-extra-note');
+  card.hidden = false;
+  card.dataset.kind = answer.kind || '';
+  if (kindNode) {
+    const label = answer.label || source || (answer.kind === 'ai' ? 'AI summary' : '');
+    kindNode.textContent = label;
+    kindNode.hidden = !label;
+  }
+  if (textNode) {
+    textNode.hidden = !answer.text;
+    textNode.textContent = answer.text || '';
+  }
+  renderDictionary(answer, dictNode);
+  const citations = (Array.isArray(answer.sources) && answer.sources.length)
+    ? answer.sources
+    : (answer.citations || []);
+  if (citationsNode) {
+    citationsNode.innerHTML = citations.map((cite, index) => {
+      const title = cite.title || cite.domain || 'source';
+      const domain = cite.domain && cite.domain !== title
+        ? ` <span class="answer-source-domain">${escapeHTML(cite.domain)}</span>`
+        : '';
+      return `<a href="${escapeHTML(safeLink(cite.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(cite.url || '')}"><b>${index + 1}</b>${escapeHTML(title)}${domain} ↗</a>`;
+    }).join('');
+    citationsNode.hidden = !citations.length;
+  }
+  if (noteNode) noteNode.textContent = answer.note || '';
+}
+
 function showAnswer(data) {
   const card = document.getElementById('answer-card');
   const answer = data.answer;
   const kindNode = document.getElementById('answer-kind');
-  if (!answer || !answer.text) {
+  const summaryNode = document.getElementById('answer-summary');
+  const sectionsNode = document.getElementById('answer-sections');
+  const textNode = document.getElementById('answer-text');
+  const legacyCitations = document.getElementById('answer-citations');
+  const sourcesNode = document.getElementById('answer-sources');
+  const sourcesHead = document.getElementById('answer-sources-head');
+  const followup = document.getElementById('overview-followup');
+  const overview = data.ai_overview && data.ai_overview.summary ? data.ai_overview : null;
+  const isOverview = Boolean(overview) || Boolean(answer && answer.kind === 'ai_overview' && answer.text);
+  if ((!answer || !answer.text) && !isOverview) {
     card.hidden = true;
     delete card.dataset.kind;
+    currentOverview = null;
     if (kindNode) {
       kindNode.hidden = true;
       kindNode.textContent = '';
     }
+    if (summaryNode) { summaryNode.hidden = true; summaryNode.innerHTML = ''; }
+    if (sectionsNode) { sectionsNode.hidden = true; sectionsNode.innerHTML = ''; }
+    if (sourcesNode) { sourcesNode.hidden = true; sourcesNode.innerHTML = ''; }
+    if (sourcesHead) sourcesHead.hidden = true;
+    if (followup) followup.hidden = true;
     document.getElementById('dictionary').hidden = true;
     document.getElementById('dictionary').innerHTML = '';
+    renderExtraAnswer(null);
     return;
   }
   card.hidden = false;
+  if (isOverview) {
+    const view = overview || {
+      query: data.query || '',
+      summary: answer.summary || answer.text || '',
+      sections: answer.sections || [],
+      sources: answer.sources || answer.citations || [],
+    };
+    const sources = Array.isArray(view.sources) ? view.sources : [];
+    const summary = view.summary || (answer && answer.text) || '';
+    const sections = view.sections || (answer && answer.sections) || [];
+    card.dataset.kind = 'ai_overview';
+    if (kindNode) {
+      kindNode.textContent = (answer && answer.label) || 'AI Overview';
+      kindNode.hidden = false;
+    }
+    if (textNode) {
+      textNode.hidden = true;
+      textNode.textContent = '';
+    }
+    if (legacyCitations) {
+      legacyCitations.hidden = true;
+      legacyCitations.innerHTML = '';
+    }
+    document.getElementById('dictionary').hidden = true;
+    document.getElementById('dictionary').innerHTML = '';
+    if (summaryNode) {
+      summaryNode.hidden = !summary;
+      summaryNode.innerHTML = renderOverviewText(summary, sources);
+    }
+    if (sectionsNode) {
+      const sectionsHtml = renderOverviewSections(sections, sources);
+      sectionsNode.innerHTML = sectionsHtml;
+      sectionsNode.hidden = !sectionsHtml;
+    }
+    if (sourcesNode) {
+      const sourcesHtml = renderOverviewSources(sources);
+      sourcesNode.innerHTML = sourcesHtml;
+      sourcesNode.hidden = !sourcesHtml;
+      if (sourcesHead) sourcesHead.hidden = !sourcesHtml;
+    }
+    document.getElementById('answer-note').textContent = (answer && answer.note) || view.note || '';
+    currentOverview = {
+      query: view.query || data.query || '',
+      summary,
+      sources: sources.map(source => ({
+        id: source.id,
+        title: source.title,
+        url: source.url,
+        domain: source.domain,
+        snippet: source.snippet || '',
+      })),
+    };
+    resetOverviewFollowup();
+    if (followup) followup.hidden = STATIC_HOST;
+    const secondary = data.secondary_answer
+      || (answer && answer.kind !== 'ai_overview' ? answer : null);
+    const secondarySource = data.secondary_answer_source
+      || (answer && answer.kind !== 'ai_overview' ? data.answer_source : '');
+    renderExtraAnswer(secondary, secondarySource);
+    return;
+  }
+  renderExtraAnswer(null);
+  currentOverview = null;
   card.dataset.kind = answer.kind || '';
   if (kindNode) {
     const label = answer.kind === 'ai' ? (answer.label || 'AI summary') : '';
     kindNode.textContent = label;
     kindNode.hidden = !label;
   }
-  document.getElementById('answer-text').textContent = answer.text;
+  if (summaryNode) { summaryNode.hidden = true; summaryNode.innerHTML = ''; }
+  if (sectionsNode) { sectionsNode.hidden = true; sectionsNode.innerHTML = ''; }
+  if (sourcesNode) { sourcesNode.hidden = true; sourcesNode.innerHTML = ''; }
+  if (sourcesHead) sourcesHead.hidden = true;
+  if (followup) followup.hidden = true;
+  if (textNode) {
+    textNode.hidden = false;
+    textNode.textContent = answer.text;
+  }
   renderDictionary(answer);
   const citations = (Array.isArray(answer.sources) && answer.sources.length)
     ? answer.sources
     : (answer.citations || []);
-  document.getElementById('answer-citations').innerHTML = citations.map((cite, index) => {
-    const title = cite.title || cite.domain || 'source';
-    const domain = cite.domain && cite.domain !== title
-      ? ` <span class="answer-source-domain">${escapeHTML(cite.domain)}</span>`
-      : '';
-    return `<a href="${escapeHTML(safeLink(cite.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(cite.url || '')}"><b>${index + 1}</b>${escapeHTML(title)}${domain} ↗</a>`;
-  }).join('');
+  if (legacyCitations) {
+    legacyCitations.hidden = false;
+    legacyCitations.innerHTML = citations.map((cite, index) => {
+      const title = cite.title || cite.domain || 'source';
+      const domain = cite.domain && cite.domain !== title
+        ? ` <span class="answer-source-domain">${escapeHTML(cite.domain)}</span>`
+        : '';
+      return `<a href="${escapeHTML(safeLink(cite.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(cite.url || '')}"><b>${index + 1}</b>${escapeHTML(title)}${domain} ↗</a>`;
+    }).join('');
+  }
   document.getElementById('answer-note').textContent = answer.note || '';
 }
+
+const answerCardNode = document.getElementById('answer-card');
+if (answerCardNode) {
+  answerCardNode.addEventListener('click', event => {
+    const badge = event.target.closest && event.target.closest('.citation-badge');
+    if (badge) highlightOverviewSource(badge.dataset.citeId);
+  });
+}
+document.getElementById('overview-followup-form')?.addEventListener('submit', submitOverviewFollowup);
 
 function renderSource(doc, query) {
   const date = doc.published ? formatDate(doc.published) : formatDate(doc.fetched_at);
@@ -198,7 +534,7 @@ function renderResults(data) {
       if (!link) return;
       const id = link.getAttribute('data-doc-id');
       const query = renderedQuery;
-      if (id !== null && id !== '' && typeof window.prismRecordClick === 'function') {
+      if (!privacyEnabled() && id !== null && id !== '' && typeof window.prismRecordClick === 'function') {
         window.prismRecordClick(query, Number(id));
       }
     });
@@ -223,6 +559,12 @@ function renderResults(data) {
     list.innerHTML = '';
     return;
   }
+  const hasAiOverview = Boolean(data.ai_overview && data.ai_overview.summary) ||
+    (data.answer && data.answer.kind === 'ai_overview' && data.answer.text);
+  if (hasAiOverview) {
+    list.innerHTML = '';
+    return;
+  }
   const errors = (data.errors || []).map(error => `${error.provider}: ${String(error.message || '').slice(0, 80)}`).join('; ');
   const query = data.query ? escapeHTML(data.query) : '';
   const emptyMessage = query ? `No exact results found for '${query}'.` : 'No exact results found.';
@@ -238,7 +580,13 @@ async function runSearch(raw, options = {}) {
     input.focus();
     return;
   }
-  if (options.updateUrl !== false) {
+  if (privacyEnabled()) {
+    const url = new URL(location.href);
+    if (url.searchParams.has('q')) {
+      url.searchParams.delete('q');
+      history.replaceState({}, '', url.toString());
+    }
+  } else if (options.updateUrl !== false) {
     const url = new URL(location.href);
     if (url.searchParams.get('q') !== query) {
       url.searchParams.set('q', query);
@@ -265,6 +613,7 @@ async function runSearch(raw, options = {}) {
   if (!STATIC_HOST) {
     try {
       const params = new URLSearchParams({q: query, limit: '20'});
+      if (privacyEnabled()) params.set('private', '1');
       const response = await fetch('/api/search?' + params);
       let data;
       try {
@@ -387,13 +736,16 @@ async function updateAutocomplete() {
 }
 const HISTORY_KEY = 'prism-search-history';
 let searchHistory = [];
-try { searchHistory = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch {}
+if (!privacyEnabled()) {
+  try { searchHistory = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch {}
+}
 if (!Array.isArray(searchHistory)) searchHistory = [];
 
 function persistHistory() {
   try { localStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory)); } catch {}
 }
 function addHistory(query) {
+  if (privacyEnabled()) return;
   const value = String(query || '').trim();
   if (!value) return;
   searchHistory = [value, ...searchHistory.filter(item => item.toLowerCase() !== value.toLowerCase())].slice(0, 8);
@@ -882,6 +1234,13 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
   async function handleFile(file) {
     if (fileInput) fileInput.value = '';
     if (!file || !file.type.startsWith('image/')) return;
+    if (privacyEnabled()) {
+      if (links) {
+        links.hidden = false;
+        links.textContent = 'Privacy shield is on. Turn it off to search by image.';
+      }
+      return;
+    }
     let dataUrl;
     try { dataUrl = await toDataUrl(file); } catch { return; }
     if (preview) { preview.src = dataUrl; preview.hidden = false; }
@@ -1080,6 +1439,11 @@ if (initialQuery) runSearch(initialQuery, {updateUrl: false});
     event.preventDefault();
     const query = input.value.trim();
     if (!query) return;
+    if (privacyEnabled()) {
+      input.value = '';
+      addMessage('Privacy shield is on. Turn it off to use prim.', 'assistant');
+      return;
+    }
     stopSpeaking();
     input.value = '';
     addMessage(query, 'user');
@@ -1462,11 +1826,13 @@ function applyDeepLinkHighlight() {
     obs.observe(sourceList, { childList: true });
   }
   // 2nd visit tracking
-  try {
-    const visits = Number(localStorage.getItem('prism-visits') || 0) + 1;
-    localStorage.setItem('prism-visits', String(visits));
-    if (visits >= 2) markEngaged();
-  } catch {}
+  if (!privacyEnabled()) {
+    try {
+      const visits = Number(localStorage.getItem('prism-visits') || 0) + 1;
+      localStorage.setItem('prism-visits', String(visits));
+      if (visits >= 2) markEngaged();
+    } catch {}
+  }
 })();
 
 // Optional static-host analytics (off by default).
@@ -1478,9 +1844,9 @@ function applyDeepLinkHighlight() {
     if (navigator.doNotTrack === '1') return true;
     return false;
   }
-  window.prismAnalyticsEnabled = function () { return !!config && !optedOut(); };
+  window.prismAnalyticsEnabled = function () { return !!config && !privacyEnabled() && !optedOut(); };
   window.prismTrack = function (event, key, latencyMs) {
-    if (!config || optedOut()) return;
+    if (!config || privacyEnabled() || optedOut()) return;
     if (config.endpoint) {
       fetch(config.endpoint, {
         method: 'POST',

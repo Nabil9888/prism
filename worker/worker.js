@@ -40,7 +40,7 @@ function parseGeminiJson(text) {
   }
 }
 
-async function askGemini(prompt, env, image = null) {
+async function askGemini(prompt, env, image = null, maxTokens = 800) {
   const key = (env.GEMINI_API_KEY || '').trim();
   if (!key) return null;
   const model = (env.GEMINI_MODEL || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
@@ -53,8 +53,8 @@ async function askGemini(prompt, env, image = null) {
     contents: [{parts: contentParts}],
     generationConfig: {
       responseMimeType: 'application/json',
-      temperature: 0.2,
-      maxOutputTokens: 800,
+      temperature: 0.3,
+      maxOutputTokens: maxTokens,
       thinkingConfig: {thinkingBudget: 0},
     },
   });
@@ -221,6 +221,79 @@ async function wikipediaImageSearch(query, limit = 12) {
   } catch {
     return [];
   }
+}
+
+function cleanOverviewSources(value) {
+  if (!Array.isArray(value)) return [];
+  const items = [];
+  const seen = new Set();
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const url = String(raw.url || '').trim();
+    if (!/^https?:\/\//i.test(url) || url.length > 500 || seen.has(url)) continue;
+    seen.add(url);
+    items.push({
+      title: String(raw.title || '').trim().slice(0, 240) || url,
+      url,
+      domain: String(raw.domain || '').trim().slice(0, 120),
+      text: String(raw.text || raw.snippet || raw.description || '').trim().slice(0, 1800),
+    });
+    if (items.length >= 8) break;
+  }
+  return items;
+}
+
+function buildOverviewPrompt(query, sources) {
+  const context = sources.map((item, index) =>
+    `[${index + 1}] ${item.title}\nURL: ${item.url}\nDomain: ${item.domain}\nExcerpt: ${item.text}`
+  ).join('\n\n');
+  const sourceRules = sources.length
+    ? 'Use ONLY the numbered sources below. Do not use outside knowledge and do not invent facts, numbers, dates, names or URLs. If the sources disagree, say so neutrally. If the sources do not answer the query, say that clearly. Put inline citation markers like [1] or [2] immediately after every factual claim. Use only source numbers that exist below.'
+    : 'No indexed pages or sources were found for this query, so answer from your general knowledge. If you are not sure or the topic is recent, say so clearly. Do not invent facts, statistics, dates, names or URLs. Do not include links or citation markers like [1].';
+  return (
+    'You write a neutral AI Overview for Prism Search. ' + sourceRules + ' ' +
+    'Write a thorough, detailed answer in clear, simple English. Include as much information as possible. ' +
+    'Return only JSON with this shape: {"summary":"...","bullets":["...","..."],"table":{"headers":["...","..."],"rows":[["...","..."]]}}. ' +
+    'Start with a comprehensive direct answer of 6 to 8 sentences. Then add 8 to 12 detailed bullet points with key facts, context, examples, causes, effects, benefits, risks and limits. ' +
+    'Add a comparison table when it helps organize important details; otherwise set table to null. Keep the tone neutral, factual and detailed. Do not add a source list or markdown links.\n\n' +
+    'Query: ' + JSON.stringify(query) + '\n\n' +
+    (sources.length ? 'Numbered sources:\n' + context : 'Sources: (none)')
+  );
+}
+
+function buildOverviewEntry(query, entry, sources) {
+  if (!entry || typeof entry !== 'object') return null;
+  const clean = value => primifyText(String(value || '')).replace(/\s+/g, ' ').trim();
+  const summary = clean(entry.summary || entry.answer || '').slice(0, 4000);
+  const bullets = Array.isArray(entry.bullets)
+    ? entry.bullets.map(item => clean(item).slice(0, 700)).filter(Boolean).slice(0, 12)
+    : [];
+  let table = null;
+  if (entry.table && typeof entry.table === 'object') {
+    const headers = Array.isArray(entry.table.headers)
+      ? entry.table.headers.map(item => clean(item).slice(0, 100)).filter(Boolean).slice(0, 5) : [];
+    const rows = Array.isArray(entry.table.rows)
+      ? entry.table.rows.filter(Array.isArray).slice(0, 8).map(row =>
+        row.slice(0, headers.length).map(cell => clean(cell).slice(0, 400))) : [];
+    if (headers.length && rows.length) table = {headers, rows};
+  }
+  if (!summary && !bullets.length && !table) return null;
+  const cards = sources.map((source, index) => ({
+    id: index + 1, marker: `[${index + 1}]`, title: source.title, url: source.url,
+    domain: source.domain, snippet: source.text.slice(0, 500),
+  }));
+  const sections = [];
+  if (bullets.length) sections.push({type: 'bullets', items: bullets});
+  if (table) sections.push({type: 'table', headers: table.headers, rows: table.rows});
+  const note = cards.length
+    ? 'AI Overview built from the cited sources. Check the linked pages for details.'
+    : 'Answered by AI from general knowledge. No cited sources were found. Check important facts.';
+  return {
+    query, summary, sections, sources: cards, citations: cards, grounded: cards.length > 0,
+    answer: {kind: 'ai_overview', label: 'AI Overview', text: summary, summary, sections,
+             sources: cards, citations: cards, note},
+    note,
+  };
 }
 
 function cleanPrimContext(value) {
@@ -843,6 +916,65 @@ export default {
         return response;
       } catch {
         return json({error: 'AI answer unavailable.'}, 502);
+      }
+    }
+    if (request.method === 'POST' && url.pathname === '/api/overview') {
+      let payload;
+      try { payload = await request.json(); } catch { payload = null; }
+      const query = String(payload && payload.query || '').trim().slice(0, 400);
+      if (!query) return json({error: 'Missing query.'}, 400);
+      const sources = cleanOverviewSources(payload && payload.sources);
+      const cacheStore = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+      const sourceKey = sources.map(item => item.url).join('|').slice(0, 400);
+      const cacheKey = new Request('https://prism-cache/overview?q=' + encodeURIComponent(query)
+        + '&s=' + encodeURIComponent(sourceKey), {method: 'GET'});
+      if (cacheStore) {
+        try {
+          const cached = await cacheStore.match(cacheKey);
+          if (cached) return cached;
+        } catch {}
+      }
+      if (!(env.GEMINI_API_KEY || '').trim()) return json({error: 'AI Overview unavailable.'}, 502);
+      const limit = await checkRateLimit(env, request, 'overview');
+      if (limit === 'limited') {
+        return json({error: 'Too many requests. Try again later.'}, 429, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      if (limit !== 'allowed') {
+        return json({error: 'AI Overview rate limit unavailable.'}, 503, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      const daily = await consumeDailyBudget(env);
+      if (daily.status === 'limited') {
+        return json({error: 'Daily AI limit reached. Try again tomorrow.'}, 429, {
+          'Retry-After': String(daily.retryAfter || RETRY_AFTER_SECONDS),
+          'Cache-Control': 'no-store',
+        });
+      }
+      if (daily.status !== 'allowed') {
+        return json({error: 'AI Overview daily budget unavailable.'}, 503, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      try {
+        const entry = await askGemini(buildOverviewPrompt(query, sources), env, null, 4500);
+        const overview = buildOverviewEntry(query, entry, sources);
+        if (!overview) return json({error: 'AI Overview unavailable.'}, 502);
+        const response = json({overview}, 200, {'Cache-Control': 'public, max-age=3600'});
+        if (cacheStore) {
+          try {
+            const put = cacheStore.put(cacheKey, response.clone()).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(put);
+          } catch {}
+        }
+        return response;
+      } catch {
+        return json({error: 'AI Overview unavailable.'}, 502);
       }
     }
     if (url.pathname === '/api/image') return json({error: 'Method not allowed.'}, 405);

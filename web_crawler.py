@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gzip
 import json
 import os
 import time
 import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +33,9 @@ import page_parser
 
 ROOT = Path(__file__).resolve().parent
 USER_AGENT = "PrismCrawler/3.0 (+https://github.com/Nabil9888/search-engine)"
+CC_INDEX_BASE = "https://index.commoncrawl.org"
+CC_DATA_BASE = "https://data.commoncrawl.org"
+CC_COLLINFO_URL = CC_INDEX_BASE + "/collinfo.json"
 
 
 def browser_channel() -> str | None:
@@ -117,6 +122,201 @@ def expand_sitemaps(seeds: list[str]) -> list[str]:
 
 def _host(url: str) -> str:
     return (urllib.parse.urlsplit(url).hostname or "").lower().removeprefix("www.")
+
+
+def commoncrawl_latest_index(timeout: float = 30.0) -> str:
+    """Return the CDX API URL for the newest Common Crawl index."""
+    request = urllib.request.Request(CC_COLLINFO_URL, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = json.loads(response.read().decode("utf-8", "replace"))
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict) and item.get("cdx-api"):
+                return str(item["cdx-api"])
+    raise ValueError("Common Crawl collection list is empty.")
+
+
+def commoncrawl_index_url(cdx_api: str, seed: str) -> str:
+    """Build one Common Crawl index query URL for a seed page."""
+    parsed = urllib.parse.urlsplit(seed)
+    target = (parsed.hostname or "") + (parsed.path or "/")
+    if parsed.query:
+        target += "?" + parsed.query
+    params = urllib.parse.urlencode([
+        ("url", target),
+        ("output", "json"),
+        ("matchType", "exact"),
+        ("filter", "status:200"),
+        ("filter", "mime:text/html"),
+    ])
+    return cdx_api + "?" + params
+
+
+def parse_commoncrawl_index(text: str) -> list[dict]:
+    """Parse newline-delimited JSON from a Common Crawl CDX response."""
+    records = []
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("url") and item.get("filename"):
+            records.append(item)
+    return records
+
+
+def commoncrawl_search(cdx_api: str, seed: str, timeout: float = 30.0) -> list[dict]:
+    """Find archived HTML records for one seed URL in the Common Crawl index."""
+    request = urllib.request.Request(commoncrawl_index_url(cdx_api, seed),
+                                     headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(2_000_000).decode("utf-8", "replace")
+    except Exception:
+        return []
+    return parse_commoncrawl_index(raw)
+
+
+def commoncrawl_wet_url(filename: str, offset, length) -> str:
+    """Return the WET data URL for a WARC record listed in the index."""
+    path = str(filename or "")
+    if "/warc/" in path:
+        path = path.replace("/warc/", "/wet/")
+    if path.endswith(".warc.gz"):
+        path = path[:-len(".warc.gz")] + ".wet.gz"
+    return CC_DATA_BASE + "/" + path.lstrip("/")
+
+
+def parse_wet_record(raw: bytes, fallback_url: str = "") -> dict | None:
+    """Turn one Common Crawl WET record (gzip or text) into a page record."""
+    if not raw:
+        return None
+    data = raw
+    if data[:2] == b"\x1f\x8b":
+        try:
+            data = gzip.decompress(data)
+        except (OSError, EOFError):
+            return None
+    text = data.decode("utf-8", "replace").replace("\r\n", "\n")
+    if "\n\n" not in text:
+        return None
+    headers_text, content = text.split("\n\n", 1)
+    headers = {}
+    for line in headers_text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            headers[key.strip().lower()] = value.strip()
+    if headers.get("warc-type") and headers["warc-type"].lower() != "conversion":
+        return None
+    url = headers.get("warc-target-uri") or fallback_url
+    if not url:
+        return None
+    content = content.rstrip()
+    if not content:
+        return None
+    lines = content.splitlines()
+    title = lines[0].strip()[:300]
+    body = "\n".join(lines[1:]).strip()
+    flat = " ".join(body.split())
+    description = flat[:240]
+    language = headers.get("warc-identified-content-language") or ""
+    if len(language) == 3 and language.isalpha():
+        language = language.lower()[:2] if language.lower() != "eng" else "en"
+    published = (headers.get("warc-date") or "")[:10]
+    return {
+        "url": url,
+        "domain": _host(url),
+        "title": title,
+        "description": description,
+        "text": flat[:2400],
+        "headings": "",
+        "published": published,
+        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "provider": "Common Crawl",
+        "links": [],
+        "language": language,
+        "site_name": "",
+        "favicon": "",
+    }
+
+
+def commoncrawl_fetch_page(record: dict, timeout: float = 60.0) -> dict | None:
+    """Download one indexed WET record with an HTTP Range request."""
+    try:
+        offset = int(record.get("offset"))
+        length = int(record.get("length"))
+    except (TypeError, ValueError):
+        return None
+    if offset < 0 or length <= 0:
+        return None
+    url = commoncrawl_wet_url(record.get("filename") or "", offset, length)
+    request = urllib.request.Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Range": f"bytes={offset}-{offset + length - 1}",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(length + 1024)
+    except Exception:
+        return None
+    page = parse_wet_record(raw, record.get("url") or "")
+    if page is None:
+        return None
+    canonical = page_parser.canonicalize_url(page["url"])
+    if canonical:
+        page["url"] = canonical
+        page["domain"] = _host(canonical)
+    return page
+
+
+def _crawl_commoncrawl(seeds: list[str], max_pages: int, workers: int, timeout: float,
+                       log) -> dict:
+    """Fetch archived pages from Common Crawl WET files (no browser needed)."""
+    started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    started = time.monotonic()
+    failures: list[dict] = []
+    pages: list[dict] = []
+    status_codes: dict[str, int] = {}
+    try:
+        cdx_api = commoncrawl_latest_index(timeout=timeout)
+    except Exception as exc:
+        failures.append({"url": "", "reason": "Common Crawl index unavailable: " + str(exc)[:120],
+                         "status": None})
+        return _crawl_data(started_at, started, pages, failures, status_codes, 0, False,
+                           "commoncrawl")
+    seeds = _seed_urls(seeds)
+    # Index lookups are slow. Look at only the seeds needed for this page cap.
+    seeds = seeds[:max(1, max_pages * 3)] if max_pages else seeds[:50]
+    seen: set[str] = set()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(seeds), 8))) as pool:
+        records = []
+        for found in pool.map(lambda seed: commoncrawl_search(cdx_api, seed, timeout), seeds):
+            for record in found:
+                url = page_parser.canonicalize_url(record.get("url") or "")
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                records.append(record)
+        if not records:
+            failures.append({"url": ", ".join(seeds)[:200], "reason": "no Common Crawl records found",
+                             "status": None})
+        if max_pages:
+            records = records[:max_pages]
+        for page in pool.map(lambda record: commoncrawl_fetch_page(record, timeout), records):
+            if max_pages and len(pages) >= max_pages:
+                break
+            if page is None:
+                failures.append({"url": "", "reason": "WET record unavailable", "status": None})
+                continue
+            pages.append(page)
+            status_codes["200"] = status_codes.get("200", 0) + 1
+            log(f"  commoncrawl: kept {len(pages)} pages, {len(failures)} failed")
+    return _crawl_data(started_at, started, pages, failures, status_codes, 0, False,
+                       "commoncrawl")
 
 
 def _seed_urls(seeds: list[str]) -> list[str]:
@@ -394,7 +594,10 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 0, max_links: int =
           workers: int = 5, delay: float = 1.0, same_host: bool = True,
           time_limit: float = 0.0, timeout: float = 30.0, engine: str = "crawl4ai",
           log=print, state_path=None, resume: bool = False) -> dict:
-    """Crawl seeds with Crawl4AI or Crawlee and return crawl-data shaped pages and stats."""
+    """Crawl seeds with Crawl4AI, Crawlee or Common Crawl and return crawl-data shaped pages and stats."""
+    if engine == "commoncrawl":
+        return _crawl_commoncrawl(seeds, max(0, max_pages), max(1, workers),
+                                  max(1.0, timeout), log)
     seeds = expand_sitemaps(seeds)
     args = (seeds, max(0, depth), max(0, max_pages), max(0, max_links), max(1, workers),
             max(0.0, delay), same_host, max(0.0, time_limit), max(1.0, timeout), log,
@@ -415,8 +618,8 @@ def crawl(seeds: list[str], depth: int = 0, max_pages: int = 0, max_links: int =
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Crawl pages with Crawl4AI or Crawlee (headless browser).")
-    ap.add_argument("--engine", choices=("crawl4ai", "crawlee"), default="crawl4ai")
+    ap = argparse.ArgumentParser(description="Crawl pages with Crawl4AI, Crawlee or Common Crawl archives.")
+    ap.add_argument("--engine", choices=("crawl4ai", "crawlee", "commoncrawl"), default="crawl4ai")
     ap.add_argument("--seeds", default=str(ROOT / "seeds.txt"))
     ap.add_argument("--out", default=str(ROOT / "crawl-data.json"))
     ap.add_argument("--depth", type=int, default=0, help="Link levels to follow after each seed.")

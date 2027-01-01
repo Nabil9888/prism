@@ -135,17 +135,20 @@ class DiscoverSeedsTests(unittest.TestCase):
             def geturl(self):
                 return self.url
 
-        gemini_payload = {"candidates": [{"content": {"parts": [{"text": "Summary."}]},
-            "groundingMetadata": {"groundingChunks": [
-                {"web": {"title": "Redirected", "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"}},
-                {"web": {"title": "Direct", "uri": "https://news.example/story?utm_source=x"}},
-                {"web": {"title": "Duplicate", "uri": "https://news.example/story"}},
-                {"web": {"title": "Home", "uri": "https://news.example/"}},
-            ]}}]}
+        gemini_payload = {"steps": [
+            {"type": "thought"},
+            {"type": "model_output", "content": [{"type": "text", "text": "Summary.", "annotations": [
+                {"type": "url_citation", "title": "Redirected", "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"},
+                {"type": "url_citation", "title": "Direct", "url": "https://news.example/story?utm_source=x"},
+                {"type": "url_citation", "title": "Duplicate", "url": "https://news.example/story"},
+                {"type": "url_citation", "title": "Home", "url": "https://news.example/"},
+                {"type": "image_annotation", "url": "https://news.example/photo.jpg"},
+            ]}]},
+        ]}
 
         def fake_urlopen(request, timeout=0):
             url = request.full_url if hasattr(request, "full_url") else str(request)
-            if "/models/" in url:
+            if url.endswith("/interactions"):
                 captured["url"] = url
                 captured["body"] = json.loads(request.data.decode("utf-8"))
                 return FakeResponse(gemini_payload, url)
@@ -154,9 +157,10 @@ class DiscoverSeedsTests(unittest.TestCase):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_SEARCH_MODEL": "gemini-search-test"}, clear=False), \
              patch.object(discover_seeds.urllib.request, "urlopen", side_effect=fake_urlopen):
             urls = discover_seeds.fetch_gemini_urls(limit=10, query="usa yemen war")
-        self.assertIn("/models/gemini-search-test:generateContent", captured["url"])
-        self.assertEqual(captured["body"]["tools"], [{"google_search": {}}])
-        self.assertIn("usa yemen war", captured["body"]["contents"][0]["parts"][0]["text"])
+        self.assertTrue(captured["url"].endswith("/interactions"))
+        self.assertEqual(captured["body"]["model"], "gemini-search-test")
+        self.assertEqual(captured["body"]["tools"], [{"type": "google_search"}])
+        self.assertIn("usa yemen war", captured["body"]["input"])
         self.assertEqual(urls, ["https://publisher.example/article", "https://news.example/story"])
 
     def test_fetch_gemini_urls_returns_empty_without_key(self):
@@ -165,10 +169,10 @@ class DiscoverSeedsTests(unittest.TestCase):
             self.assertEqual(discover_seeds.fetch_gemini_urls(), [])
 
     def test_fetch_gemini_urls_rejects_direct_urls_without_article_path(self):
-        payload = {"candidates": [{"groundingMetadata": {"groundingChunks": [
-            {"web": {"title": "Home", "uri": "https://news.example/"}},
-            {"web": {"title": "Image", "uri": "https://news.example/photo.jpg"}},
-        ]}}]}
+        payload = {"steps": [{"type": "model_output", "content": [{"type": "text", "annotations": [
+            {"type": "url_citation", "title": "Home", "url": "https://news.example/"},
+            {"type": "url_citation", "title": "Image", "url": "https://news.example/photo.jpg"},
+        ]}]}]}
 
         class FakeResponse:
             def __enter__(self):

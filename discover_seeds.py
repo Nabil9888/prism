@@ -58,8 +58,9 @@ WIKIPEDIA_TOP_URL = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.
 REDDIT_TOP_URL = "https://www.reddit.com/top.json?limit=25&t=day"
 NEWSAPI_TOP_URL = "https://newsapi.org/v2/top-headlines?country={country}&pageSize=30"
 MASTODON_STATUSES_URL = "https://mastodon.social/api/v1/trends/statuses?limit=20"
-GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
-GEMINI_SEARCH_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+GEMINI_SEARCH_DEFAULT_MODEL = "gemini-helium"
+GEMINI_TIMEOUT = 60
 DEFAULT_GEMINI_QUERY = "top news stories today"
 GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
 
@@ -859,42 +860,48 @@ def fetch_gemini_urls(limit=20, query=None, resolve_redirects=True):
     model = os.environ.get("GEMINI_SEARCH_MODEL", "").strip() or GEMINI_SEARCH_DEFAULT_MODEL
     prompt_query = str(query or "").strip() or default_gemini_query()
     body = {
-        "contents": [{"parts": [{"text": (
+        "model": model,
+        "input": (
             f"Provide a concise, neutral summary for the search query: '{prompt_query}'. "
             "Focus on key facts from Wikipedia and major news outlets."
-        )}]}],
-        "tools": [{"google_search": {}}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600},
+        ),
+        "tools": [{"type": "google_search"}],
     }
     request = urllib.request.Request(
-        GEMINI_API_URL + urllib.parse.quote(model, safe=".-_") + ":generateContent",
+        GEMINI_INTERACTIONS_URL,
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": USER_AGENT},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+    with urllib.request.urlopen(request, timeout=GEMINI_TIMEOUT) as response:
         raw = response.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
         raise ValueError("Response is too large.")
     payload = json.loads(raw.decode("utf-8", "replace"))
-    candidates = payload.get("candidates") if isinstance(payload, dict) else None
-    candidate = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
-    metadata = candidate.get("groundingMetadata")
-    chunks = metadata.get("groundingChunks") if isinstance(metadata, dict) else []
+    steps = payload.get("steps") if isinstance(payload, dict) else None
     urls = []
     seen = set()
-    for chunk in chunks or []:
-        web = chunk.get("web") if isinstance(chunk, dict) else None
-        if not isinstance(web, dict):
+    for step in steps or []:
+        if not isinstance(step, dict) or step.get("type") != "model_output":
             continue
-        url = str(web.get("uri") or web.get("url") or "").strip()
-        if not url:
-            continue
-        url = resolve_grounding_url(url) if resolve_redirects else normalize_url(url)
-        if not url or url in seen or not is_article_url(url):
-            continue
-        seen.add(url)
-        urls.append(url)
+        for block in step.get("content") or []:
+            if not isinstance(block, dict) or block.get("type") != "text":
+                continue
+            for annotation in block.get("annotations") or []:
+                if not isinstance(annotation, dict) or annotation.get("type") != "url_citation":
+                    continue
+                url = str(annotation.get("url") or "").strip()
+                if not url:
+                    continue
+                url = resolve_grounding_url(url) if resolve_redirects else normalize_url(url)
+                if not url or url in seen or not is_article_url(url):
+                    continue
+                seen.add(url)
+                urls.append(url)
+                if len(urls) >= limit:
+                    break
+            if len(urls) >= limit:
+                break
         if len(urls) >= limit:
             break
     return urls

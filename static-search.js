@@ -18,6 +18,7 @@
   const DICTIONARY_API = 'https://api.opendictionary.dev/api/v2/entries/en/';
   const MULTI_DICTIONARY_API = 'https://freedictionaryapi.com/api/v1/entries/';
   const DICTIONARY_AI_URL = 'https://prism-dict.arefin-nabil-988.workers.dev/api/dictionary';
+  const OVERVIEW_URL = 'https://prism-dict.arefin-nabil-988.workers.dev/api/overview';
   const REDDIT_URL = 'https://prism-dict.arefin-nabil-988.workers.dev/api/reddit';
   const DICTIONARY_LANGUAGES = {
     en: {name: 'English', native: 'English'},
@@ -1061,10 +1062,13 @@
     }
     return prismSynonymsCache;
   }
+  function privacyShieldOn() {
+    try { return typeof window.prismPrivacyEnabled === 'function' && !!window.prismPrivacyEnabled(); } catch { return false; }
+  }
   function prismClickCounts(query) {
     const normalized = String(query || '').trim().toLowerCase().slice(0, 200);
     const result = new Map();
-    if (!normalized) return result;
+    if (!normalized || privacyShieldOn()) return result;
     try {
       const raw = localStorage.getItem('prism-clicks');
       if (!raw) return result;
@@ -1078,7 +1082,7 @@
   }
   function prismRecordClick(query, docId) {
     const normalized = String(query || '').trim().toLowerCase().slice(0, 200);
-    if (!normalized) return;
+    if (!normalized || privacyShieldOn()) return;
     const id = Number(docId);
     if (!Number.isFinite(id) || id < 0) return;
     let data = {};
@@ -2512,6 +2516,57 @@
     };
   }
 
+  async function overviewFallback(query, docs) {
+    const clean = String(query || '').trim().slice(0, 400);
+    if (!clean || typeof fetch !== 'function') return null;
+    const sources = [];
+    const seen = new Set();
+    for (const doc of (Array.isArray(docs) ? docs : [])) {
+      if (!doc || !doc.url || seen.has(doc.url)) continue;
+      if (!/^https?:\/\//i.test(String(doc.url))) continue;
+      seen.add(doc.url);
+      const text = String(doc.text || doc.snippet || doc.description || '').trim().slice(0, 1200);
+      sources.push({
+        title: String(doc.title || '').trim().slice(0, 240),
+        url: String(doc.url).slice(0, 500),
+        domain: String(doc.domain || '').slice(0, 120),
+        text,
+      });
+      if (sources.length >= 8) break;
+    }
+    try {
+      const options = {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+        body: JSON.stringify({query: clean, sources}),
+      };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) options.signal = AbortSignal.timeout(30000);
+      const response = await fetch(OVERVIEW_URL, options);
+      if (!response.ok) return null;
+      const payload = await response.json();
+      const overview = payload && payload.overview;
+      return overview && overview.summary ? overview : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function attachStaticOverview(result, overview) {
+    if (!overview || !overview.summary) return result;
+    if (result.answer && result.answer.kind !== 'ai_overview') {
+      result.secondary_answer = result.answer;
+      result.secondary_answer_source = result.answer_source;
+    }
+    result.ai_overview = overview;
+    if (overview.answer) {
+      result.answer = overview.answer;
+      result.answer_source = 'AI Overview';
+    }
+    result.providers = [...(result.providers || []),
+      {name: 'AI Overview', status: 'ok', count: (overview.sources || []).length}];
+    return result;
+  }
+
   async function prismStaticSearch(rawQuery, rawLimit = 20, rawLang = 'auto', onPartial = null) {
     const query = String(rawQuery || '').trim();
     const limit = Math.max(1, Math.min(parseInt(rawLimit, 10) || 20, 100));
@@ -2527,6 +2582,21 @@
     }
 
     const prismQuery = dictionaryWord(query) || query;
+    if (privacyShieldOn()) {
+      const prism = await prismFallback(prismQuery, limit)
+        .catch(error => ({docs: [], answer: null, called: true, error: String(error && error.message || error).slice(0, 180)}));
+      const errors = prism.error ? [{provider: 'Prism', message: prism.error}] : [];
+      const empty = {docs: [], answer: null, called: false};
+      const result = staticResult(query, limit, empty, prism, empty, {docs: [], called: false},
+        empty, empty, empty, empty, errors);
+      result.private = true;
+      try {
+        const overview = await overviewFallback(query, result.results || []);
+        return attachStaticOverview(result, overview);
+      } catch {
+        return result;
+      }
+    }
     let dictionaryDone = false;
     const dictionaryPromise = dictionaryFallback(query, rawLang)
       .then(value => { dictionaryDone = true; return value; })
@@ -2568,7 +2638,13 @@
     const errors = [];
     if (dictionary.error) errors.push({provider: 'Dictionary', message: dictionary.error});
     errors.push(...prismErrors, ...weatherErrors, ...movieErrors, ...redditErrors);
-    return staticResult(query, limit, dictionary, prism, weather, reddit, movie, currency, time, stock, errors);
+    const result = staticResult(query, limit, dictionary, prism, weather, reddit, movie, currency, time, stock, errors);
+    try {
+      const overview = await overviewFallback(query, result.results || prism.docs || []);
+      return attachStaticOverview(result, overview);
+    } catch {
+      return result;
+    }
   }
 
   async function prismStaticSuggest(rawQuery, rawLimit = 8) {

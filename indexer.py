@@ -199,7 +199,7 @@ def main() -> int:
     ap.add_argument("--input", default=str(ROOT / "crawl-data.json"), help="Crawl data JSON.")
     ap.add_argument("--out", default=str(ROOT / "prism-index.json"), help="Index output JSON.")
     ap.add_argument("--seeds", help="Crawl these seeds first instead of reading --input.")
-    ap.add_argument("--engine", choices=("crawl4ai", "crawlee"), default="crawl4ai",
+    ap.add_argument("--engine", choices=("crawl4ai", "crawlee", "commoncrawl"), default="crawl4ai",
                     help="Crawl engine used with --seeds.")
     ap.add_argument("--depth", type=int, default=0)
     ap.add_argument("--max-pages", type=int, default=0, help="Page limit (0 = no limit).")

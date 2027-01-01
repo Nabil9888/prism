@@ -31,6 +31,7 @@ from fractions import Fraction
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import ai_overview
 import prism_engine
 from frontier import Frontier
 
@@ -49,8 +50,15 @@ DICTIONARY_URL = "https://api.opendictionary.dev/api/v2/entries/en/"
 MULTI_DICTIONARY_URL = "https://freedictionaryapi.com/api/v1/entries/"
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
 GEMINI_DEFAULT_MODEL = "gemini-3.1-flash-lite"
-GEMINI_SEARCH_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+GEMINI_SEARCH_DEFAULT_MODEL = "gemini-helium"
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
+ZAI_API_URL = "https://api.z.ai/api/paas/v4/chat/completions"
+ZAI_DEFAULT_MODEL = "glm-4.7-flash"
+PARALLEL_API_URL = "https://api.parallel.ai/v1/search"
+PARALLEL_SEARCH_PROVIDER = "Parallel Search"
 AI_FALLBACK_DEFAULT_THRESHOLD = 1
+AI_FALLBACK_DEFAULT_TIMEOUT = 45
 AI_FALLBACK_CACHE_TTL = 86400
 AI_SEED_LOCK = threading.Lock()
 DICTIONARY_CACHE_TTL = 3600
@@ -657,11 +665,94 @@ def _gemini_response(body: dict, model: str) -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _groq_key() -> str:
+    return os.environ.get("GROQ_API_KEY", "").strip()
+
+
+def _groq_chat(messages: list[dict], *, model: str = "", json_mode: bool = False,
+               tools: list[dict] | None = None, timeout: float = 30.0,
+               max_tokens: int = 1200) -> str | None:
+    """Send one Groq chat completion (OpenAI-compatible). Return reply text or None."""
+    key = _groq_key()
+    if not key:
+        return None
+    body = {
+        "model": model or os.environ.get("GROQ_MODEL", "").strip() or GROQ_DEFAULT_MODEL,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_completion_tokens": max_tokens,
+        "reasoning_effort": "low",
+    }
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    if tools:
+        body["tools"] = tools
+    request = urllib.request.Request(
+        GROQ_API_URL,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key,
+                 "User-Agent": LIVE_USER_AGENT},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(LIVE_MAX_BYTES + 1)
+        if len(raw) > LIVE_MAX_BYTES:
+            return None
+        payload = json.loads(raw.decode("utf-8", "replace"))
+        content = payload["choices"][0]["message"]["content"]
+    except Exception:
+        return None
+    return str(content or "")
+
+
+def _zai_key() -> str:
+    return (os.environ.get("ZAI_API_KEY", "").strip()
+            or os.environ.get("ZHIPU_API_KEY", "").strip()
+            or os.environ.get("Z_AI_API_KEY", "").strip())
+
+
+def _zai_chat(messages: list[dict], *, model: str = "", json_mode: bool = False,
+              timeout: float = 30.0, max_tokens: int = 1200) -> str | None:
+    """Send one Z.ai (Zhipu GLM) chat completion. Return reply text or None."""
+    key = _zai_key()
+    if not key:
+        return None
+    body = {
+        "model": model or os.environ.get("ZAI_MODEL", "").strip() or ZAI_DEFAULT_MODEL,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": max_tokens,
+    }
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    request = urllib.request.Request(
+        ZAI_API_URL,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key,
+                 "User-Agent": LIVE_USER_AGENT},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(LIVE_MAX_BYTES + 1)
+        if len(raw) > LIVE_MAX_BYTES:
+            return None
+        payload = json.loads(raw.decode("utf-8", "replace"))
+        content = payload["choices"][0]["message"]["content"]
+    except Exception:
+        return None
+    if isinstance(content, list):
+        content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return str(content or "")
+
+
 def _gemini_json(prompt: str, image: dict | None = None) -> dict | None:
-    """Ask Gemini for a JSON object. Return None on any failure so callers can fall back."""
+    """Ask Gemini for a JSON object, then Groq text models. Return None on failure."""
     model = os.environ.get("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip() or GEMINI_DEFAULT_MODEL
     parts = []
-    if isinstance(image, dict) and image.get("mime_type") and image.get("data"):
+    has_image = isinstance(image, dict) and bool(image.get("mime_type")) and bool(image.get("data"))
+    if has_image:
         parts.append({"inline_data": {"mime_type": image["mime_type"], "data": image["data"]}})
     parts.append({"text": prompt})
     body = {
@@ -670,21 +761,39 @@ def _gemini_json(prompt: str, image: dict | None = None) -> dict | None:
                              "maxOutputTokens": 800, "thinkingConfig": {"thinkingBudget": 0}},
     }
     payload = _gemini_response(body, model)
-    if not payload:
+    if payload:
+        try:
+            reply_parts = payload["candidates"][0]["content"]["parts"]
+            entry = json.loads("".join(str(part.get("text") or "") for part in reply_parts))
+        except Exception:
+            entry = None
+        if isinstance(entry, dict):
+            return entry
+    if has_image:
         return None
+    reply = _groq_chat([{"role": "user", "content": prompt}], json_mode=True,
+                       timeout=30.0, max_tokens=800)
     try:
-        parts = payload["candidates"][0]["content"]["parts"]
-        entry = json.loads("".join(str(part.get("text") or "") for part in parts))
+        entry = json.loads(reply or "")
+    except Exception:
+        entry = None
+    if isinstance(entry, dict):
+        return entry
+    reply = _zai_chat([{"role": "user", "content": prompt}], json_mode=True,
+                      timeout=30.0, max_tokens=800)
+    try:
+        entry = json.loads(reply or "")
     except Exception:
         return None
     return entry if isinstance(entry, dict) else None
 
 
-def gemini_web_search(query: str, limit: int = 5) -> dict | None:
+def _gemini_grounded_search(query: str, limit: int = 5) -> dict | None:
     """Fallback answer with Google Search grounding through the official SDK.
 
-    The model name comes from GEMINI_SEARCH_MODEL (default gemini-3.5-flash-lite).
-    Returns summary, sources and live docs, or None on API error or timeout.
+    Uses the Gemini Interactions API. The model name comes from
+    GEMINI_SEARCH_MODEL (default gemini-helium). Returns summary, sources and
+    live docs, or None on API error or timeout.
     """
     query = (query or "").strip()[:400]
     key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -697,51 +806,57 @@ def gemini_web_search(query: str, limit: int = 5) -> dict | None:
     except Exception:
         return None
     try:
+        timeout = ai_fallback_timeout()
         client = genai.Client(
             api_key=key,
-            http_options=types.HttpOptions(timeout=LIVE_TIMEOUT * 1000),
+            http_options=types.HttpOptions(
+                timeout=timeout * 1000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
         prompt = (
             f"Provide a concise, neutral summary for the search query: '{query}'. "
             "Use authoritative sources such as Wikipedia and major news outlets."
         )
-        response = client.models.generate_content(
+        interaction = client.interactions.create(
             model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())],
-                temperature=0.2,
-                max_output_tokens=600,
-            ),
+            input=prompt,
+            tools=[{"type": "google_search"}],
+            timeout=timeout,
         )
     except Exception:
         return None
     try:
-        summary = clean_live_text(str(getattr(response, "text", "") or ""), 1200)
+        summary = clean_live_text(str(getattr(interaction, "output_text", "") or ""), 1200)
     except Exception:
         summary = ""
-    candidates = getattr(response, "candidates", None) or []
-    candidate = candidates[0] if candidates else None
-    metadata = getattr(candidate, "grounding_metadata", None) if candidate is not None else None
-    chunks = getattr(metadata, "grounding_chunks", None) if metadata is not None else None
     docs = []
     sources = []
     seen = set()
-    for chunk in chunks or []:
-        web = getattr(chunk, "web", None)
-        if web is None:
+    for step in getattr(interaction, "steps", None) or []:
+        if getattr(step, "type", None) != "model_output":
             continue
-        url = str(getattr(web, "uri", "") or "").strip()
-        title = clean_live_text(str(getattr(web, "title", "") or ""), 160)
-        if not url or url in seen:
-            continue
-        seen.add(url)
-        doc = live_doc(url, title, "", "", "Gemini Search")
-        if not doc:
-            continue
-        doc["snippet"] = summary[:300]
-        docs.append(doc)
-        sources.append({"title": doc["title"], "url": doc["url"], "domain": doc["domain"]})
+        for block in getattr(step, "content", None) or []:
+            if getattr(block, "type", None) != "text":
+                continue
+            for annotation in getattr(block, "annotations", None) or []:
+                if getattr(annotation, "type", None) != "url_citation":
+                    continue
+                url = str(getattr(annotation, "url", "") or "").strip()
+                title = clean_live_text(str(getattr(annotation, "title", "") or ""), 160)
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                doc = live_doc(url, title, "", "", "Gemini Search")
+                if not doc:
+                    continue
+                doc["snippet"] = summary[:300]
+                docs.append(doc)
+                sources.append({"title": doc["title"], "url": doc["url"], "domain": doc["domain"]})
+                if len(docs) >= max(1, int(limit)):
+                    break
+            if len(docs) >= max(1, int(limit)):
+                break
         if len(docs) >= max(1, int(limit)):
             break
     if not summary and not docs:
@@ -756,6 +871,131 @@ def gemini_web_search(query: str, limit: int = 5) -> dict | None:
             "note": "AI summary with Google Search grounding. Check the cited pages.",
         }
     return {"summary": summary, "sources": sources, "answer": answer, "docs": docs}
+
+
+def _groq_web_search(query: str, limit: int = 5) -> dict | None:
+    """Grounded answer with Groq built-in browser search."""
+    query = (query or "").strip()[:400]
+    if not query or not _groq_key():
+        return None
+    prompt = (
+        f"Search the web and give a concise, neutral summary for the search query: '{query}'. "
+        "Use authoritative sources such as Wikipedia and major news outlets. "
+        "Put inline citation markers like [1] after claims, and end with a 'Sources:' list of URLs."
+    )
+    content = _groq_chat(
+        [{"role": "user", "content": prompt}],
+        tools=[{"type": "browser_search"}],
+        timeout=ai_fallback_timeout(),
+        max_tokens=1200,
+    )
+    if not content:
+        return None
+    urls = []
+    seen = set()
+    for match in re.finditer(r"https?://[^\s<>\"'\)\]]+", content):
+        url = match.group(0).rstrip(".,;:")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        urls.append(url)
+        if len(urls) >= max(1, int(limit)):
+            break
+    summary = re.sub(r"【[^】]*】", "", content)
+    summary = re.sub(r"(?im)^\s*(?:\*\*)?sources?(?:\*\*)?\s*:?\s*$", "", summary)
+    summary = re.sub(r"(?m)^\s*[-*]?\s*https?://\S+\s*$", "", summary)
+    summary = re.sub(r"\n{3,}", "\n\n", summary).strip()[:1200]
+    docs = []
+    sources = []
+    for url in urls:
+        doc = live_doc(url, "", "", "", "Groq Search")
+        if not doc:
+            continue
+        doc["snippet"] = summary[:300]
+        docs.append(doc)
+        sources.append({"title": doc["title"], "url": doc["url"], "domain": doc["domain"]})
+    if not summary and not docs:
+        return None
+    answer = None
+    if summary:
+        answer = {
+            "text": summary,
+            "citations": [{"title": src["title"], "url": src["url"], "domain": src["domain"]} for src in sources],
+            "sources": sources,
+            "kind": "ai", "label": "AI summary",
+            "note": "AI summary with Groq web search grounding. Check the cited pages.",
+        }
+    return {"summary": summary, "sources": sources, "answer": answer, "docs": docs}
+
+
+def _parallel_key() -> str:
+    return os.environ.get("PARALLEL_API_KEY", "").strip()
+
+
+def parallel_web_search(query: str, limit: int = 5) -> dict | None:
+    """Search the web with the Parallel Search API when configured."""
+    query = (query or "").strip()[:400]
+    key = _parallel_key()
+    if not query or not key:
+        return None
+    max_results = max(1, min(int(limit), 20))
+    body = {
+        "objective": f"Find reliable, current web sources for: {query}",
+        "search_queries": [re.sub(r"[\"']", " ", query)],
+        "advanced_settings": {"max_results": max_results},
+    }
+    request = urllib.request.Request(
+        PARALLEL_API_URL,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-api-key": key,
+                 "User-Agent": LIVE_USER_AGENT},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=ai_fallback_timeout()) as response:
+            raw = response.read(LIVE_MAX_BYTES + 1)
+        if len(raw) > LIVE_MAX_BYTES:
+            return None
+        payload = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return None
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        return None
+    docs = []
+    sources = []
+    seen = set()
+    for item in results:
+        if not isinstance(item, dict) or len(docs) >= max_results:
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url or url in seen:
+            continue
+        excerpts = item.get("excerpts") if isinstance(item.get("excerpts"), list) else []
+        snippet = clean_live_text(" ".join(str(part) for part in excerpts if part), 700)
+        doc = live_doc(url, str(item.get("title") or ""), snippet,
+                       str(item.get("publish_date") or ""), PARALLEL_SEARCH_PROVIDER)
+        if not doc:
+            continue
+        seen.add(url)
+        doc["text"] = snippet
+        docs.append(doc)
+        sources.append({"title": doc["title"], "url": doc["url"], "domain": doc["domain"]})
+    if not docs:
+        return None
+    return {"summary": "", "sources": sources, "answer": None, "docs": docs,
+            "provider": PARALLEL_SEARCH_PROVIDER}
+
+
+def gemini_web_search(query: str, limit: int = 5) -> dict | None:
+    """Grounded answer from Gemini Google Search, then Groq, then Parallel."""
+    result = _gemini_grounded_search(query, limit)
+    if result:
+        return result
+    result = _groq_web_search(query, limit)
+    if result:
+        return result
+    return parallel_web_search(query, limit)
 
 
 def normalize_ai_query(query: str) -> str:
@@ -779,6 +1019,14 @@ def ai_fallback_cache_ttl() -> int:
         return max(0, int(raw)) if raw else AI_FALLBACK_CACHE_TTL
     except ValueError:
         return AI_FALLBACK_CACHE_TTL
+
+
+def ai_fallback_timeout() -> float:
+    raw = os.environ.get("AI_FALLBACK_TIMEOUT", "").strip()
+    try:
+        return max(1.0, float(raw)) if raw else float(AI_FALLBACK_DEFAULT_TIMEOUT)
+    except ValueError:
+        return float(AI_FALLBACK_DEFAULT_TIMEOUT)
 
 
 def _frontier_db_path() -> str:
@@ -890,6 +1138,70 @@ def ai_search_fallback(query: str, limit: int = 5, local_count: int = 0) -> dict
     return result
 
 
+def _ai_overview_local_search(query: str, limit: int = 3):
+    try:
+        result = prism_live(query, int(limit))
+    except Exception:
+        return []
+    return list(result.get("docs") or []) if isinstance(result, dict) else []
+
+
+def _ai_overview_web_search(query: str, limit: int = 3):
+    try:
+        parallel = parallel_web_search(query, int(limit))
+    except Exception:
+        parallel = None
+    if parallel and (parallel.get("docs") or parallel.get("sources")):
+        return parallel
+    try:
+        return gemini_web_search(query, int(limit)) or {}
+    except Exception:
+        return {}
+
+
+def _ai_overview_cache_get(query_key: str):
+    try:
+        with Frontier(_frontier_db_path()) as frontier:
+            return frontier.ai_cache_get(query_key)
+    except Exception:
+        return None
+
+
+def _ai_overview_cache_set(query_key: str, query: str, payload: dict, ttl_seconds: int):
+    try:
+        with Frontier(_frontier_db_path()) as frontier:
+            frontier.ai_cache_set(query_key, query, payload, ttl_seconds=ttl_seconds)
+    except Exception:
+        pass
+
+
+def generate_ai_overview(query: str, local_docs=None, local_count=None,
+                         limit: int = 5, force: bool = False) -> dict | None:
+    """Adapter from the server helpers into the AI Overview pipeline."""
+    try:
+        return ai_overview.generate_overview(
+            query,
+            local_docs=list(local_docs or []),
+            local_count=local_count,
+            limit=limit,
+            local_search=_ai_overview_local_search,
+            web_search=_ai_overview_web_search,
+            seed_urls=queue_ai_seed_urls,
+            cache_get=_ai_overview_cache_get,
+            cache_set=_ai_overview_cache_set,
+            force=force,
+        )
+    except Exception:
+        return None
+
+
+def followup_ai_overview(question: str, query: str, summary: str = "", sources=None) -> dict | None:
+    try:
+        return ai_overview.answer_followup(question, query, summary, sources or [])
+    except Exception:
+        return None
+
+
 def gemini_dictionary_answer(word: str, language: str = "en") -> dict | None:
     if not word:
         return None
@@ -910,7 +1222,7 @@ def gemini_dictionary_answer(word: str, language: str = "en") -> dict | None:
     if not answer:
         return None
     answer["citations"] = []
-    answer["note"] = "AI-assisted definitions powered by Google Gemini."
+    answer["note"] = "AI-assisted definitions."
     return answer
 
 
@@ -2711,6 +3023,14 @@ def metrics_summary(admin_token: str | None = None, remote_addr: str | None = No
     except Exception as exc:
         return {"ok": False, "message": str(exc)}
 
+def _click_query_key(query: str) -> str:
+    """Hash the normalized query so click learning never stores search text."""
+    normalized = (query or "").strip().lower()[:200]
+    if not normalized:
+        return ""
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
 def record_click(query: str, doc_id: int) -> bool:
     if _click_learning_disabled():
         return False
@@ -2720,29 +3040,30 @@ def record_click(query: str, doc_id: int) -> bool:
         return False
     if doc_id < 0:
         return False
-    normalized = (query or "").strip().lower()[:200]
-    if not normalized:
+    key = _click_query_key(query)
+    if not key:
         return False
     try:
         conn = sqlite3.connect(str(_click_db_path()))
         conn.execute("CREATE TABLE IF NOT EXISTS clicks (query TEXT NOT NULL, doc_id INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (query, doc_id))")
-        conn.execute("INSERT INTO clicks (query, doc_id, count) VALUES (?, ?, 1) ON CONFLICT(query, doc_id) DO UPDATE SET count = count + 1", (normalized, doc_id))
+        conn.execute("INSERT INTO clicks (query, doc_id, count) VALUES (?, ?, 1) ON CONFLICT(query, doc_id) DO UPDATE SET count = count + 1", (key, doc_id))
         conn.commit()
         conn.close()
         return True
     except Exception:
         return False
 
+
 def click_counts_for(query: str) -> dict[int, int]:
     if _click_learning_disabled():
         return {}
-    normalized = (query or "").strip().lower()[:200]
-    if not normalized:
+    key = _click_query_key(query)
+    if not key:
         return {}
     try:
         conn = sqlite3.connect(str(_click_db_path()))
         conn.execute("CREATE TABLE IF NOT EXISTS clicks (query TEXT NOT NULL, doc_id INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (query, doc_id))")
-        rows = conn.execute("SELECT doc_id, count FROM clicks WHERE query = ?", (normalized,)).fetchall()
+        rows = conn.execute("SELECT doc_id, count FROM clicks WHERE query = ?", (key,)).fetchall()
         conn.close()
         return {int(row[0]): int(row[1]) for row in rows}
     except Exception:
@@ -2921,7 +3242,7 @@ def health_status() -> tuple[dict, int]:
             "trends_newest_date": trends_newest_date,
             "trends_age_hours": round(trends_age_hours, 2) if trends_age_hours is not None else None}, 200
 
-def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
+def search_web(query: str, limit: int = 20, lang: str = "auto", private: bool = False) -> dict:
     """Answer from Prism, plus weather and dictionary answers when asked. Math runs first."""
     limit = max(1, min(int(limit), 100))
     query = (query or "").strip()
@@ -2935,8 +3256,10 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         return {"query": query, "total": 0, "results": [], "answer": calculation, "answer_source": "Local calculator",
                 "suggestion": None, "providers": [{"name": "Local calculator", "status": "ok", "count": 1}],
                 "errors": [], "took_ms": 0.0}
-    for live_fn, source in ((unit_convert_live, "Unit conversion"), (timezone_live, "Time zone"),
-                            (currency_live, "Currency conversion"), (stock_live, "Stock quote")):
+    instant_fns = [(unit_convert_live, "Unit conversion"), (timezone_live, "Time zone")]
+    if not private:
+        instant_fns += [(currency_live, "Currency conversion"), (stock_live, "Stock quote")]
+    for live_fn, source in instant_fns:
         try:
             result = live_fn(query)
         except Exception:
@@ -2953,6 +3276,60 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     movie: dict = {}
     wikipedia: dict = {}
     prism_query = dictionary_word(query) or query
+    if private:
+        try:
+            prism = prism_live(prism_query, limit)
+        except Exception as exc:
+            message = str(exc)[:180] or exc.__class__.__name__
+            prism = {"docs": [], "answer": None, "called": True, "error": message}
+            errors.append({"provider": "prism", "message": message})
+        if "error" in prism:
+            provider_status.append({"name": "Prism", "status": "error", "count": 0, "message": prism["error"]})
+        else:
+            provider_status.append({"name": "Prism", "status": "ok", "count": len(prism.get("docs") or [])})
+        results = list(prism.get("docs") or [])[:limit]
+        answer = prism.get("answer") if results else None
+        answer_source = "Prism" if answer else None
+        secondary_answer = answer
+        secondary_answer_source = answer_source
+        overview = None
+        try:
+            overview = generate_ai_overview(query, prism.get("docs") or [],
+                                            len(prism.get("docs") or []), min(limit, 5))
+        except Exception:
+            overview = None
+        ai_overview_payload = None
+        ai_fallback_payload = None
+        if overview:
+            seen = {doc.get("url") for doc in results if isinstance(doc, dict)}
+            for doc in overview.get("docs") or []:
+                url = (doc or {}).get("url")
+                if url and url in seen:
+                    continue
+                if url:
+                    seen.add(url)
+                results.append(doc)
+            results = results[:limit]
+            if answer and answer_source != "AI Overview":
+                secondary_answer = answer
+                secondary_answer_source = answer_source
+            if overview.get("answer"):
+                answer, answer_source = overview["answer"], "AI Overview"
+            provider_status.append({"name": "AI Overview", "status": "ok",
+                                    "count": len(overview.get("sources") or [])})
+            ai_overview_payload = overview
+            ai_fallback_payload = {
+                "summary": overview.get("summary") or "",
+                "sources": overview.get("sources") or [],
+                "cached": bool(overview.get("cached")),
+                "seeded": list(overview.get("seeded") or []),
+            }
+        return {"query": query, "total": len(results), "results": results, "answer": answer,
+                "answer_source": answer_source, "suggestion": prism.get("suggestion"),
+                "providers": provider_status, "ai_overview": ai_overview_payload,
+                "ai_fallback": ai_fallback_payload, "secondary_answer": secondary_answer,
+                "secondary_answer_source": secondary_answer_source,
+                "errors": errors, "took_ms": prism.get("took_ms", 0.0), "private": True}
     with ThreadPoolExecutor(max_workers=6) as pool:
         prism_future = pool.submit(prism_live, prism_query, limit)
         weather_future = pool.submit(weather_live, query)
@@ -3023,6 +3400,9 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
     seen_urls = set()
     combined_results = []
     ai_fallback_payload = None
+    ai_overview_payload = None
+    secondary_answer = None
+    secondary_answer_source = None
     def add_docs(docs):
         for doc in docs or []:
             url = (doc or {}).get("url")
@@ -3055,26 +3435,37 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         results = combined_results[:limit]
         answer = prism.get("answer") if results else None
         answer_source = "Prism" if answer else None
-        local_count = len(prism.get("docs") or [])
-        fallback = ai_search_fallback(query, min(limit, 5), local_count)
-        if fallback:
-            add_docs(fallback.get("docs") or [])
-            results = combined_results[:limit]
-            if fallback.get("answer"):
-                answer, answer_source = fallback["answer"], "Gemini Search"
-            provider_status.append({"name": "Gemini Search", "status": "ok",
-                                    "count": len(fallback.get("docs") or [])})
-            ai_fallback_payload = {
-                "summary": fallback.get("summary") or "",
-                "sources": fallback.get("sources") or [],
-                "cached": bool(fallback.get("cached")),
-                "seeded": list(fallback.get("seeded") or []),
-            }
+    local_count = len(prism.get("docs") or [])
+    overview = None
+    try:
+        overview = generate_ai_overview(query, prism.get("docs") or [], local_count, min(limit, 5))
+    except Exception:
+        overview = None
+    if overview:
+        add_docs(overview.get("docs") or [])
+        results = combined_results[:limit]
+        if answer and answer_source != "AI Overview":
+            secondary_answer = answer
+            secondary_answer_source = answer_source
+        if overview.get("answer"):
+            answer, answer_source = overview["answer"], "AI Overview"
+        provider_status.append({"name": "AI Overview", "status": "ok",
+                                "count": len(overview.get("sources") or [])})
+        ai_overview_payload = overview
+        ai_fallback_payload = {
+            "summary": overview.get("summary") or "",
+            "sources": overview.get("sources") or [],
+            "cached": bool(overview.get("cached")),
+            "seeded": list(overview.get("seeded") or []),
+        }
     suggestion = prism.get("suggestion") if (not weather.get("answer") and not movie.get("answer") and not dictionary.get("answer")) else None
     took_ms = prism.get("took_ms", 0.0) if (not weather.get("answer") and not movie.get("answer") and not dictionary.get("answer")) else 0.0
     return {"query": query, "total": len(results), "results": results, "answer": answer,
             "answer_source": answer_source, "suggestion": suggestion, "providers": provider_status,
+            "ai_overview": ai_overview_payload,
             "ai_fallback": ai_fallback_payload,
+            "secondary_answer": secondary_answer,
+            "secondary_answer_source": secondary_answer_source,
             "errors": errors, "took_ms": took_ms}
 
 
@@ -3093,6 +3484,21 @@ class Handler(SimpleHTTPRequestHandler):
                 args = (" ".join(request_parts), *args[1:])
         super().log_message(fmt, *args)
 
+    def _request_private(self, params=None) -> bool:
+        """True when the client asks for private, local-only search."""
+        if params:
+            for key in ("private", "privacy"):
+                value = str(params.get(key, [""])[0] or "").strip().lower()
+                if value in {"1", "true", "yes", "on"}:
+                    return True
+        if (self.headers.get("Sec-GPC") or "").strip() == "1":
+            return True
+        if (self.headers.get("DNT") or "").strip() == "1":
+            return True
+        if (self.headers.get("X-Privacy-Shield") or "").strip() == "1":
+            return True
+        return False
+
     def _send_json(self, payload, status: int = 200):
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -3109,7 +3515,7 @@ class Handler(SimpleHTTPRequestHandler):
             index = prism_engine.load_index() or {}
             return self._send_json({
                 "status": "ok", "engine": "Prism",
-                "providers": ["Prism", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "Gemini Search", "Gemini (prim)"],
+                "providers": ["Prism", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "AI Overview", "Gemini Search", "Groq Search", "Parallel Search", "Gemini (prim)"],
                 "index": {
                     "name": index.get("name", "Prism"),
                     "version": index.get("version"),
@@ -3122,8 +3528,9 @@ class Handler(SimpleHTTPRequestHandler):
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
             lang = params.get("lang", ["auto"])[0][:12]
+            private = self._request_private(params)
             try:
-                return self._send_json(search_web(query, params.get("limit", [20])[0], lang))
+                return self._send_json(search_web(query, params.get("limit", [20])[0], lang, private=private))
             except (ValueError, TypeError) as exc:
                 return self._send_json({"error": f"Invalid search options: {exc}"}, 400)
             except Exception as exc:
@@ -3185,8 +3592,10 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/ask":
             params = urllib.parse.parse_qs(parsed.query)
             query = params.get("q", [""])[0][:500]
-            if not os.environ.get("GEMINI_API_KEY", "").strip():
-                return self._send_json({"error": "prim needs GEMINI_API_KEY. Set it in .env or in Worker secrets."}, 503)
+            if self._request_private(params):
+                return self._send_json({"error": "Privacy shield is on. Turn it off to use prim."}, 403)
+            if not (os.environ.get("GEMINI_API_KEY", "").strip() or _groq_key() or _zai_key()):
+                return self._send_json({"error": "prim needs GEMINI_API_KEY, GROQ_API_KEY or ZAI_API_KEY. Set it in .env or in Worker secrets."}, 503)
             try:
                 answer = gemini_prim_answer(query)
                 if not answer:
@@ -3310,6 +3719,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"ok": False, "message": "Invalid JSON."}, 400)
             if not isinstance(payload, dict):
                 return self._send_json({"ok": False, "message": "Invalid payload."}, 400)
+            if self._request_private(urllib.parse.parse_qs(parsed.query)) or payload.get("private"):
+                return self._send_json({"ok": False, "message": "Not recorded: privacy shield is on."})
             event = str(payload.get("event") or "").strip()
             key = payload.get("key", "")
             latency = payload.get("latency_ms")
@@ -3326,6 +3737,9 @@ class Handler(SimpleHTTPRequestHandler):
                 payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
             except json.JSONDecodeError:
                 return self._send_json({"ok": False, "error": "Invalid JSON."}, 400)
+            if self._request_private(urllib.parse.parse_qs(parsed.query)) or (
+                    isinstance(payload, dict) and payload.get("private")):
+                return self._send_json({"ok": False, "error": "Privacy shield is on. Turn it off to search by image."}, 403)
             image = payload.get("image") if isinstance(payload, dict) else None
             if not isinstance(image, str) or not image:
                 return self._send_json({"ok": False, "error": "Missing image."}, 400)
@@ -3352,17 +3766,38 @@ class Handler(SimpleHTTPRequestHandler):
                 if images:
                     answer["images"] = images
             return self._send_json({"ok": True, "answer": answer})
+        if parsed.path == "/api/ai-overview/followup":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            length = max(0, min(length, 64 * 1024))
+            raw = self.rfile.read(length) if length else b""
+            try:
+                payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+            except json.JSONDecodeError:
+                return self._send_json({"ok": False, "error": "Invalid JSON."}, 400)
+            if not isinstance(payload, dict):
+                return self._send_json({"ok": False, "error": "Invalid payload."}, 400)
+            if self._request_private(urllib.parse.parse_qs(parsed.query)) or payload.get("private"):
+                return self._send_json({"ok": False, "error": "Privacy shield is on. Turn it off to chat about AI Overview."}, 403)
+            if not (os.environ.get("GEMINI_API_KEY", "").strip() or _groq_key() or _zai_key()):
+                return self._send_json({"ok": False, "error": "AI Overview follow-up needs GEMINI_API_KEY, GROQ_API_KEY or ZAI_API_KEY."}, 503)
+            question = str(payload.get("question") or "").strip()[:500]
+            query = str(payload.get("query") or "").strip()[:400]
+            summary = str(payload.get("summary") or "")[:2000]
+            sources = payload.get("sources") if isinstance(payload.get("sources"), list) else []
+            sources = [item for item in sources if isinstance(item, dict)][:8]
+            if not question:
+                return self._send_json({"ok": False, "error": "Missing question."}, 400)
+            answer = followup_ai_overview(question, query, summary, sources)
+            if not answer:
+                return self._send_json({"ok": False, "error": "AI Overview follow-up is unavailable right now."}, 502)
+            return self._send_json({"ok": True, "answer": answer})
         if parsed.path != "/api/click":
             return self._send_json({"error": "API endpoint not found."}, 404)
         if _click_learning_disabled():
             return self._send_json({"ok": False, "message": "Click learning disabled."}, 403)
-        # Rate limit by IP (in-memory only, never persisted).
-        client_ip = self.client_address[0] if self.client_address else ""
-        now = time.time()
-        last = self._CLICK_RATE.get(client_ip, 0.0)
-        if now - last < 1.0:
-            return self._send_json({"ok": False, "message": "Rate limited."}, 429)
-        self._CLICK_RATE[client_ip] = now
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -3373,6 +3808,16 @@ class Handler(SimpleHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
         except json.JSONDecodeError:
             return self._send_json({"ok": False, "message": "Invalid JSON."}, 400)
+        if self._request_private(urllib.parse.parse_qs(parsed.query)) or (
+                isinstance(payload, dict) and payload.get("private")):
+            return self._send_json({"ok": False, "message": "Not saved: privacy shield is on."})
+        # Rate limit by IP (in-memory only, never persisted).
+        client_ip = self.client_address[0] if self.client_address else ""
+        now = time.time()
+        last = self._CLICK_RATE.get(client_ip, 0.0)
+        if now - last < 1.0:
+            return self._send_json({"ok": False, "message": "Rate limited."}, 429)
+        self._CLICK_RATE[client_ip] = now
         query = payload.get("query") if isinstance(payload, dict) else None
         doc_id = payload.get("doc_id") if isinstance(payload, dict) else None
         ok = record_click(str(query or ""), doc_id)
