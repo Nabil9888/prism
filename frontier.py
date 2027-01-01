@@ -10,9 +10,10 @@ with `source = 'auto'`. The store also keeps the per-domain quota across runs.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -95,3 +96,46 @@ class Frontier:
         ):
             result[source] = int(count)
         return result
+
+    def ai_cache_get(self, query_key: str, now=None):
+        """Return the cached AI fallback payload for a query, or None."""
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        row = self.db.execute(
+            "SELECT response_json, expires_at FROM ai_search_cache WHERE query_key = ?",
+            (query_key,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            expires = datetime.fromisoformat(row[1])
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            if expires <= now:
+                self.db.execute("DELETE FROM ai_search_cache WHERE query_key = ?", (query_key,))
+                self.db.commit()
+                return None
+            payload = json.loads(row[0])
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    def ai_cache_set(self, query_key: str, query: str, payload: dict,
+                     ttl_seconds: int = 86400, now=None) -> None:
+        """Store or replace the cached AI fallback payload for a query."""
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        expires = now + timedelta(seconds=max(0, int(ttl_seconds)))
+        self.db.execute(
+            "INSERT INTO ai_search_cache "
+            "(query_key, query, response_json, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(query_key) DO UPDATE SET "
+            "query = excluded.query, response_json = excluded.response_json, "
+            "created_at = excluded.created_at, expires_at = excluded.expires_at",
+            (query_key, query, json.dumps(payload, ensure_ascii=False),
+             now.isoformat(timespec="seconds"), expires.isoformat(timespec="seconds")),
+        )
+        self.db.commit()

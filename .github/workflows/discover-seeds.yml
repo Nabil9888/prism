@@ -29,6 +29,7 @@ jobs:
       - name: Discover new seed URLs
         env:
           NEWSAPI_KEY: ${{ secrets.NEWSAPI_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TRENDS_GEO: ${{ vars.TRENDS_GEO || 'US' }}
         run: python3 discover_seeds.py --limit 20 --max-per-domain 3 --delay 1.0 --max-seed-pages 8 --seed-time-budget 300
 

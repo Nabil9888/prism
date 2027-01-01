@@ -299,8 +299,97 @@
   const PRISM_K1 = 1.2;
   const PRISM_B = 0.75;
   const PRISM_AUTHORITY_WEIGHT = 0.001;
+  const PRISM_PHONETIC_WEIGHT = 0.45;
 
-  const prismWords = text => String(text || '').toLowerCase().match(/[\p{L}\p{N}]+(?:\+\+|#)?/gu) || [];
+  /* ---------- Bangla (বাংলা) and Banglish search helpers ---------- */
+  const BANGLA_CHAR_RE = /[\u0980-\u09FF]/;
+  const BANGLA_ANY_RE = /[\u0980-\u09FF\u200b\u200c\u200d\ufeff]/;
+  const BANGLA_STOP_WORDS = new Set(['ও', 'এবং', 'কিন্তু', 'এর', 'থেকে', 'জন্য', 'একটি', 'একটা', 'এই', 'সেই', 'কি', 'কী', 'কে', 'কেন', 'কখন', 'কোথায়', 'কীভাবে', 'কত', 'আমি', 'আমার', 'আমরা', 'তুমি', 'তোমার', 'আপনি', 'আপনার', 'সে', 'তারা', 'তা', 'তে', 'এ', 'বা', 'কিংবা', 'অথবা', 'না', 'নেই', 'নয়', 'হয়', 'হয়েছে', 'ছিল', 'আছে', 'সব', 'প্রতি', 'মধ্যে', 'উপর', 'নিচে', 'সাথে', 'দিয়ে', 'করে', 'হতে', 'থাকে', 'যে', 'যা', 'যার', 'যদি', 'তাহলে', 'তবে', 'মতো', 'অনেক', 'খুব', 'আর', 'ই', 'তো']);
+  const BANGLA_CONSONANTS = {
+    'ক': 'k', 'খ': 'kh', 'গ': 'g', 'ঘ': 'gh', 'ঙ': 'ng',
+    'চ': 'ch', 'ছ': 'chh', 'জ': 'j', 'ঝ': 'jh', 'ঞ': 'n',
+    'ট': 't', 'ঠ': 'th', 'ড': 'd', 'ঢ': 'dh', 'ণ': 'n',
+    'ত': 't', 'থ': 'th', 'দ': 'd', 'ধ': 'dh', 'ন': 'n',
+    'প': 'p', 'ফ': 'ph', 'ব': 'b', 'ভ': 'bh', 'ম': 'm',
+    'য': 'j', 'র': 'r', 'ল': 'l', 'শ': 'sh', 'ষ': 'sh', 'স': 's', 'হ': 'h',
+    'ৎ': 't', 'ং': 'ng', 'ঃ': 'h', 'ঁ': ''
+  };
+  const BANGLA_INHERENT = new Set(Object.keys(BANGLA_CONSONANTS).filter(ch => !'ংঃঁৎ'.includes(ch)));
+  const BANGLA_INDEPENDENT = {
+    'অ': 'o', 'আ': 'a', 'ই': 'i', 'ঈ': 'i', 'উ': 'u', 'ঊ': 'u', 'ঋ': 'ri',
+    'এ': 'e', 'ঐ': 'oi', 'ও': 'o', 'ঔ': 'ou'
+  };
+  const BANGLA_VOWEL_SIGNS = {
+    'া': 'a', 'ি': 'i', 'ী': 'i', 'ু': 'u', 'ূ': 'u', 'ৃ': 'ri',
+    'ে': 'e', 'ৈ': 'oi', 'ো': 'o', 'ৌ': 'ou'
+  };
+  const BANGLA_DIGITS = {'০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4', '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'};
+  const BANGLA_CONJUNCTS = {
+    'কষ': 'kkh', 'জঞ': 'gy', 'ঞ্চ': 'nc', 'ঞ্জ': 'nj',
+    'নত': 'nt', 'নধ': 'ndh', 'নন': 'nn',
+    'মপ': 'mp', 'মব': 'mb', 'মম': 'mm',
+    'সত': 'st', 'সথ': 'sth', 'তর': 'tr', 'পর': 'pr', 'বর': 'br',
+    'কর': 'kr', 'গর': 'gr', 'দর': 'dr', 'ভর': 'bhr', 'শর': 'shr', 'সর': 'sr',
+    'হম': 'hm', 'হন': 'hn', 'টর': 'tr', 'ডর': 'dr', 'ফর': 'phr'
+  };
+  const BANGLA_NUKTA_LETTERS = {'য': 'y', 'ড': 'r', 'ঢ': 'rh'};
+  const BANGLA_PHONETIC_RULES = [['chh', 'c'], ['bh', 'v'], ['ph', 'f'], ['sh', 's'], ['oo', 'u'], ['ou', 'u'], ['ee', 'i'], ['ei', 'i'], ['aa', 'a']];
+
+  function normalizeBangla(text) {
+    let value = String(text || '');
+    if (value.normalize) value = value.normalize('NFC');
+    value = value.split('\u09df').join('\u09af\u09bc').split('\u09dc').join('\u09a1\u09bc').split('\u09dd').join('\u09a2\u09bc');
+    return value.replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/[\u0964\u0965\u09f3]/g, ' ');
+  }
+
+  function transliterateBangla(text) {
+    const chars = Array.from(normalizeBangla(text));
+    const out = [];
+    let index = 0;
+    while (index < chars.length) {
+      const char = chars[index];
+      const next = chars[index + 1];
+      if (index + 2 < chars.length && chars[index + 1] === '\u09cd') {
+        const pair = BANGLA_CONJUNCTS[char + chars[index + 2]];
+        if (pair !== undefined) { out.push(pair); index += 3; continue; }
+      }
+      if (next === '\u09bc' && BANGLA_NUKTA_LETTERS[char] !== undefined) {
+        out.push(BANGLA_NUKTA_LETTERS[char]); index += 2; continue;
+      }
+      if (char === '\u09cd') { index += 1; continue; }
+      if (BANGLA_VOWEL_SIGNS[char] !== undefined) {
+        out.push(BANGLA_VOWEL_SIGNS[char]);
+      } else if (BANGLA_INDEPENDENT[char] !== undefined) {
+        out.push(BANGLA_INDEPENDENT[char]);
+      } else if (BANGLA_CONSONANTS[char] !== undefined) {
+        out.push(BANGLA_CONSONANTS[char]);
+        if (BANGLA_INHERENT.has(char) && index + 1 < chars.length) {
+          const following = chars[index + 1];
+          if (BANGLA_INHERENT.has(following) || BANGLA_INDEPENDENT[following] !== undefined) out.push('o');
+        }
+      } else if (BANGLA_DIGITS[char] !== undefined) {
+        out.push(BANGLA_DIGITS[char]);
+      } else if (!BANGLA_CHAR_RE.test(char)) {
+        out.push(char);
+      }
+      index += 1;
+    }
+    return out.join('');
+  }
+
+  function banglishPhonetic(token) {
+    let value = String(token || '').toLowerCase();
+    for (const [old, replacement] of BANGLA_PHONETIC_RULES) value = value.split(old).join(replacement);
+    return value.replace(/(.)\1+/g, '$1');
+  }
+
+  function prismIsStopWord(token) { return STOP_WORDS.has(token) || BANGLA_STOP_WORDS.has(token); }
+
+  const prismWords = text => {
+    let value = String(text || '');
+    if (BANGLA_ANY_RE.test(value)) value = normalizeBangla(value);
+    return value.toLowerCase().match(/[\p{L}\p{N}\u0980-\u09FF]+(?:\+\+|#)?/gu) || [];
+  };
 
   class PorterStemmer {
     constructor() { this.b = ''; this.k = 0; this.j = 0; }
@@ -500,7 +589,21 @@
     return cached;
   }
 
-  const prismTokenize = text => prismWords(text).filter(raw => !STOP_WORDS.has(raw)).map(porterStem);
+  function prismTokenKeys(token) {
+    const raw = String(token || '').toLowerCase();
+    if (BANGLA_CHAR_RE.test(raw)) {
+      const primary = normalizeBangla(raw).toLowerCase();
+      const phonetic = banglishPhonetic(transliterateBangla(primary));
+      return phonetic && phonetic !== primary ? [primary, phonetic] : [primary];
+    }
+    const primary = porterStem(raw);
+    if (!/^[a-z]+$/.test(raw)) return [primary];
+    const phonetic = banglishPhonetic(raw);
+    return phonetic && phonetic !== primary ? [primary, phonetic] : [primary];
+  }
+
+  const prismExpandedKeys = text => prismWords(text).flatMap(prismTokenKeys);
+  const prismTokenize = text => prismWords(text).filter(raw => !prismIsStopWord(raw)).flatMap(prismTokenKeys);
 
   let prismIndexPromise = null;
 
@@ -508,7 +611,7 @@
     if (prismIndexPromise) return prismIndexPromise;
     prismIndexPromise = (async () => {
       try {
-        const response = await fetch('prism-index.json?v=4', {headers: {'Accept': 'application/json'}});
+        const response = await fetch('prism-index.json?v=5', {headers: {'Accept': 'application/json'}});
         if (!response.ok) throw new Error('Prism index file not found.');
         const index = await response.json();
         return index;
@@ -564,6 +667,7 @@
     const before = [];
     const tokens = [];
     const pairs = [];
+    const variants = new Map();
     for (const piece of rest.split(/\s+/)) {
       if (!piece) continue;
       const low = piece.toLowerCase();
@@ -585,10 +689,13 @@
       if (['AND', 'OR', 'NOT'].includes(cleaned)) { tokens.push(cleaned); continue; }
       if (cleaned.startsWith('-') && cleaned.length > 1) { tokens.push('NOT'); cleaned = cleaned.slice(1); }
       for (const token of prismWords(cleaned)) {
-        if (STOP_WORDS.has(token)) continue;
-        const stem = porterStem(token);
-        tokens.push(stem);
-        if (!pairs.some(item => item[1] === stem)) pairs.push([token, stem]);
+        if (prismIsStopWord(token)) continue;
+        const keys = prismTokenKeys(token);
+        const primary = keys[0];
+        tokens.push(primary);
+        if (!pairs.some(item => item[1] === primary)) pairs.push([token, primary]);
+        if (!variants.has(primary)) variants.set(primary, [primary]);
+        for (const key of keys) if (!variants.get(primary).includes(key)) variants.get(primary).push(key);
       }
     }
     const groups = [[]];
@@ -607,10 +714,22 @@
     const cleanGroups = groups.filter(group => group.length);
     const terms = [];
     for (const group of cleanGroups) for (const token of group) if (!terms.includes(token)) terms.push(token);
-    return {query: raw, phrases, sites, after, before, groups: cleanGroups, terms, negated, pairs};
+    return {query: raw, phrases, sites, after, before, groups: cleanGroups, terms, negated, pairs, variants};
   }
 
-  const prismStemSet = text => new Set(prismWords(text).map(porterStem));
+  const prismStemSet = text => new Set(prismExpandedKeys(text));
+  function prismFieldKeys(list) {
+    const primaryList = [];
+    const primarySet = new Set();
+    const allSet = new Set();
+    for (const word of list) {
+      const keys = prismTokenKeys(word);
+      primaryList.push(keys[0]);
+      primarySet.add(keys[0]);
+      for (const key of keys) allSet.add(key);
+    }
+    return {primaryList, primarySet, allSet};
+  }
   function prismContainsSequence(tokens, needle) {
     if (!needle.length) return true;
     if (needle.length > tokens.length) return false;
@@ -647,8 +766,8 @@
     if (snippet.length > 260) {
       const lower = snippet.toLowerCase();
       let anchor = -1;
-      for (const match of lower.matchAll(/[\p{L}\p{N}]+(?:\+\+|#)?/gu)) {
-        if (terms.has(porterStem(match[0]))) { anchor = match.index; break; }
+      for (const match of lower.matchAll(/[\p{L}\p{N}\u0980-\u09FF]+(?:\+\+|#)?/gu)) {
+        if (prismTokenKeys(match[0]).some(key => terms.has(key))) { anchor = match.index; break; }
       }
       if (anchor > 140) {
         let start = lower.lastIndexOf(' ', Math.max(0, anchor - 110));
@@ -674,9 +793,10 @@
     const lengths = index.lengths || docs.map(() => 1);
     const avgdl = lengths.reduce((sum, value) => sum + value, 0) / Math.max(lengths.length, 1);
     const totalDocs = docs.length;
+    const variants = parsed.variants || new Map();
     const termKeys = new Map();
     for (const term of parsed.terms) {
-      const keys = prismResolveTerm(postings, term);
+      const keys = (variants.get(term) || [term]).filter(key => has(postings, key));
       if (keys.length) termKeys.set(term, keys);
     }
     if (!termKeys.size && !parsed.phrases.length) return [];
@@ -703,24 +823,27 @@
     }
     const excluded = new Set();
     for (const term of parsed.negated) {
-      if (!has(postings, term)) continue;
-      for (const entry of postings[term] || []) excluded.add(entry[0]);
+      for (const key of variants.get(term) || [term]) {
+        for (const entry of postings[key] || []) excluded.add(entry[0]);
+      }
     }
     const scores = new Map();
     const matched = new Map();
     for (const [term, keys] of termKeys) {
+      const primaryKey = (variants.get(term) || [term])[0];
       for (const key of keys) {
         const entries = postings[key] || [];
         const df = entries.length;
         if (!df) continue;
         const idf = Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
+        const weight = key === primaryKey ? 1 : PRISM_PHONETIC_WEIGHT;
         for (const entry of entries) {
           const docId = entry[0];
           const tf = entry[1] * PRISM_TITLE_WEIGHT + entry[2];
           if (tf <= 0) continue;
           const dl = docId < lengths.length ? lengths[docId] : avgdl;
           const denom = tf + PRISM_K1 * (1 - PRISM_B + PRISM_B * dl / Math.max(avgdl, 1));
-          scores.set(docId, (scores.get(docId) || 0) + idf * tf * (PRISM_K1 + 1) / denom);
+          scores.set(docId, (scores.get(docId) || 0) + weight * idf * tf * (PRISM_K1 + 1) / denom);
           if (!matched.has(docId)) matched.set(docId, new Set());
           matched.get(docId).add(term);
         }
@@ -763,19 +886,17 @@
       for (const [docId, base] of candidates) {
         if (!docs[docId] || !passesFilters(docId)) continue;
         const doc = docs[docId];
-        const titleLower = String(doc.title || '').toLowerCase();
-        const titleWords = prismWords(titleLower);
-        const titleStems = titleWords.map(porterStem);
-        const titleStemSet = new Set(titleStems);
-        const stemmedTitle = titleStems.join(' ');
+        const titleWords = prismWords(doc.title || '');
+        const titleInfo = prismFieldKeys(titleWords);
+        const stemmedTitle = titleInfo.primaryList.join(' ');
         const headingWords = prismWords(doc.headings || '');
-        const headingStemSet = new Set(headingWords.map(porterStem));
+        const headingInfo = prismFieldKeys(headingWords);
         const urlWords = prismWords(doc.url || '');
-        const urlStemSet = new Set(urlWords.map(porterStem));
+        const urlInfo = prismFieldKeys(urlWords);
         const bodyWords = prismWords((doc.description || '') + ' ' + (doc.text || ''));
-        const bodyStemSet = new Set(bodyWords.map(porterStem));
-        const docStemSet = new Set([...titleStemSet, ...headingStemSet, ...urlStemSet, ...bodyStemSet]);
-        const have = new Set(parsed.terms.filter(term => docStemSet.has(term)));
+        const bodyInfo = prismFieldKeys(bodyWords);
+        const docKeySet = new Set([...titleInfo.allSet, ...headingInfo.allSet, ...urlInfo.allSet, ...bodyInfo.allSet]);
+        const have = new Set(parsed.terms.filter(term => (variants.get(term) || [term]).some(key => docKeySet.has(key))));
         if (parsed.terms.length && !have.size) continue;
         if (groups.length) {
           if (!groups.some(group => group.every(term => have.has(term)))) continue;
@@ -791,12 +912,13 @@
         if (multiTerm && stemmedTitle === queryStemmed) score += 3.0;
         if (queryIsUrl && urlKey(doc.url || '') === queryUrlKey) score += 5.0;
         for (const term of parsed.terms) {
-          if (titleStemSet.has(term)) {
+          const primary = (variants.get(term) || [term])[0];
+          if (titleInfo.primarySet.has(primary)) {
             score += 1.5;
-            if (stemmedTitle === term || stemmedTitle.startsWith(term + ' ')) score += 1.0;
+            if (stemmedTitle === primary || stemmedTitle.startsWith(primary + ' ')) score += 1.0;
           }
-          if (headingStemSet.has(term)) score += 1.0;
-          if (urlStemSet.has(term)) score += 1.0;
+          if (headingInfo.primarySet.has(primary)) score += 1.0;
+          if (urlInfo.primarySet.has(primary)) score += 1.0;
         }
         const descriptionLower = String(doc.description || '').toLowerCase();
         const rawTerms = (parsed.pairs && parsed.pairs.length ? parsed.pairs.map(pair => String(pair[0]).toLowerCase()) : parsed.terms);
@@ -849,7 +971,7 @@
     for (const doc of index.docs || []) {
       const text = ((doc.title || '') + ' ' + (doc.description || '') + ' ' + (doc.text || '')).toLowerCase();
       for (const word of prismWords(text)) {
-        if (STOP_WORDS.has(word)) continue;
+        if (prismIsStopWord(word)) continue;
         counts.set(word, (counts.get(word) || 0) + 1);
       }
     }
@@ -1035,9 +1157,10 @@
         const extract = String(page.extract || '').trim().slice(0, 700);
         const pageUrl = String(page.fullurl || (title ? 'https://en.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')) : '')).trim();
         if (!title || !extract || !/^https?:\/\//i.test(pageUrl)) continue;
-        const stemmed = new Set([...prismWords(title), ...prismWords(extract)].map(porterStem));
-        if (terms.length && !terms.every(term => stemmed.has(term))) continue;
-        if (groups.length && !groups.some(group => group.every(term => stemmed.has(term)))) continue;
+        const stemmed = new Set(prismExpandedKeys(title + ' ' + extract));
+        const hasTerm = term => (parsed.variants && (parsed.variants.get(term) || [term]) || [term]).some(key => stemmed.has(key));
+        if (terms.length && !terms.every(hasTerm)) continue;
+        if (groups.length && !groups.some(group => group.every(hasTerm))) continue;
         docs.push({
           url: pageUrl, domain: 'en.wikipedia.org', title, description: extract, snippet: extract, text: extract,
           provider: 'Wikipedia', language: 'en', site_name: 'Wikipedia', fetched_at: '',
@@ -1592,7 +1715,7 @@
         const sentences = sourceText.split(/(?<=[.!?])\s+/).map(item => item.trim()).filter(item => item.length >= 30);
         for (const sentence of sentences) {
           const lower = sentence.toLowerCase();
-          const stems = prismWords(sentence).map(porterStem);
+          const stems = prismExpandedKeys(sentence);
           const overlap = terms.length ? stems.filter(stem => termSet.has(stem)).length : 0;
           const distinct = terms.length ? new Set(stems.filter(stem => termSet.has(stem))).size : 0;
           if (terms.length && !distinct) continue;

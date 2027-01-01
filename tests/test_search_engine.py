@@ -3,6 +3,7 @@ import datetime
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -211,6 +212,7 @@ class ServerTests(unittest.TestCase):
 
     def test_search_web_reports_provider_failure_without_crashing(self):
         with patch.object(server, "prism_live", side_effect=RuntimeError("index unreadable")), \
+             patch.object(server, "ai_search_fallback", return_value=None), \
              patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
              patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}):
             result = server.search_web("photosynthesis")
@@ -684,6 +686,166 @@ class GeminiDictionaryTests(unittest.TestCase):
             result = server.dictionary_live("hello")
         self.assertEqual(result["answer"]["word"], "hello")
         self.assertIn("Free Dictionary API", result["answer"]["note"])
+
+
+class GeminiSearchFallbackTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.seeds_path = Path(self.tmp.name) / "seeds.txt"
+        self.seeds_path.write_text("https://example.org/old\n", encoding="utf-8")
+        self.db_path = Path(self.tmp.name) / "frontier.db"
+        self.env_patcher = patch.dict(os.environ, {
+            "GEMINI_API_KEY": "test-key",
+            "FRONTIER_DB": str(self.db_path),
+            "SEEDS_FILE": str(self.seeds_path),
+            "AI_FALLBACK_MIN_RESULTS": "1",
+            "AI_FALLBACK_CACHE_TTL": "86400",
+        }, clear=False)
+        self.env_patcher.start()
+        self.addCleanup(self.env_patcher.stop)
+
+    @staticmethod
+    def _sdk_response():
+        from types import SimpleNamespace
+        chunks = [
+            SimpleNamespace(web=SimpleNamespace(uri="https://www.reuters.com/world/yemen-story", title="Reuters")),
+            SimpleNamespace(web=SimpleNamespace(uri="https://en.wikipedia.org/wiki/Yemen", title="Wikipedia")),
+            SimpleNamespace(web=SimpleNamespace(uri="https://www.reuters.com/world/yemen-story", title="Duplicate")),
+            SimpleNamespace(web=None),
+        ]
+        candidate = SimpleNamespace(grounding_metadata=SimpleNamespace(grounding_chunks=chunks))
+        return SimpleNamespace(text="Talks continued while fighting went on.", candidates=[candidate])
+
+    def test_gemini_web_search_uses_sdk_with_google_search_grounding(self):
+        with patch.dict(os.environ, {"GEMINI_SEARCH_MODEL": "gemini-search-test"}, clear=False), \
+             patch("google.genai.Client") as client_class:
+            client_class.return_value.models.generate_content.return_value = self._sdk_response()
+            result = server.gemini_web_search("usa yemen war", 5)
+        client_class.assert_called_once()
+        client_kwargs = client_class.call_args.kwargs
+        self.assertEqual(client_kwargs["api_key"], "test-key")
+        self.assertIn("http_options", client_kwargs)
+        generate_kwargs = client_class.return_value.models.generate_content.call_args.kwargs
+        self.assertEqual(generate_kwargs["model"], "gemini-search-test")
+        self.assertIn("usa yemen war", generate_kwargs["contents"])
+        self.assertIn("Wikipedia", generate_kwargs["contents"])
+        self.assertIn("major news outlets", generate_kwargs["contents"])
+        config = generate_kwargs["config"]
+        self.assertEqual(len(config.tools), 1)
+        self.assertIsNotNone(config.tools[0].google_search)
+        self.assertEqual(result["summary"], "Talks continued while fighting went on.")
+        self.assertEqual([item["url"] for item in result["sources"]],
+                         ["https://www.reuters.com/world/yemen-story", "https://en.wikipedia.org/wiki/Yemen"])
+        self.assertEqual(result["sources"][0]["title"], "Reuters")
+        self.assertEqual(result["answer"]["kind"], "ai")
+        self.assertEqual(result["answer"]["label"], "AI summary")
+        self.assertEqual(result["answer"]["sources"][0]["url"], "https://www.reuters.com/world/yemen-story")
+        self.assertEqual(len(result["answer"]["citations"]), 2)
+        self.assertEqual(result["docs"][0]["provider"], "Gemini Search")
+
+    def test_gemini_web_search_returns_none_without_key_or_on_api_error(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False), \
+             patch("google.genai.Client", side_effect=AssertionError("client should not run")):
+            self.assertIsNone(server.gemini_web_search("usa yemen war"))
+        self.assertIsNone(server.gemini_web_search("   "))
+        with patch("google.genai.Client") as client_class:
+            client_class.return_value.models.generate_content.side_effect = TimeoutError("timed out")
+            self.assertIsNone(server.gemini_web_search("usa yemen war"))
+        with patch("google.genai.Client", side_effect=RuntimeError("bad key")):
+            self.assertIsNone(server.gemini_web_search("usa yemen war"))
+
+    def test_ai_fallback_caches_and_auto_seeds_into_frontier_and_seeds_file(self):
+        fallback = {
+            "summary": "Fallback summary.",
+            "sources": [
+                {"title": "Example", "url": "https://example.org/story", "domain": "example.org"},
+                {"title": "Old", "url": "https://example.org/old", "domain": "example.org"},
+            ],
+            "docs": [{"url": "https://example.org/story", "domain": "example.org", "title": "Example",
+                      "description": "", "snippet": "Fallback summary.", "provider": "Gemini Search"}],
+            "answer": {"text": "Fallback summary.", "kind": "ai", "label": "AI summary",
+                       "sources": [{"title": "Example", "url": "https://example.org/story", "domain": "example.org"}],
+                       "citations": [{"title": "Example", "url": "https://example.org/story", "domain": "example.org"}]},
+        }
+        with patch.object(server, "gemini_web_search", return_value=fallback) as gemini_fallback:
+            first = server.ai_search_fallback("  USA   Yemen War ", 5, 0)
+            second = server.ai_search_fallback("usa yemen war", 5, 0)
+        gemini_fallback.assert_called_once_with("USA   Yemen War", 5)
+        self.assertEqual(first["seeded"], ["https://example.org/story"])
+        self.assertFalse(first["cached"])
+        self.assertTrue(second["cached"])
+        self.assertEqual(second["seeded"], [])
+        self.assertEqual(second["summary"], "Fallback summary.")
+        self.assertEqual(second["answer"]["sources"][0]["url"], "https://example.org/story")
+        with server.Frontier(str(self.db_path)) as frontier:
+            self.assertEqual(frontier.all_urls(), {"https://example.org/story"})
+            row = frontier.db.execute(
+                "SELECT source, discovered_from, status FROM urls WHERE url = ?",
+                ("https://example.org/story",),
+            ).fetchone()
+            self.assertEqual(row, ("auto", "gemini_search", "queued"))
+        seed_text = self.seeds_path.read_text(encoding="utf-8")
+        self.assertEqual(seed_text.count("https://example.org/story"), 1)
+        self.assertEqual(seed_text.count("https://example.org/old"), 1)
+        self.assertEqual(server.queue_ai_seed_urls(["https://example.org/story"]), [])
+        self.assertEqual(self.seeds_path.read_text(encoding="utf-8"), seed_text)
+        with server.Frontier(str(self.db_path)) as frontier:
+            self.assertEqual(frontier.stats(), {"manual": 0, "auto": 1})
+
+    def test_ai_fallback_threshold_is_configurable(self):
+        with patch.object(server, "gemini_web_search", side_effect=AssertionError("fallback should not run")):
+            self.assertIsNone(server.ai_search_fallback("test query", 5, 1))
+        with patch.dict(os.environ, {"AI_FALLBACK_MIN_RESULTS": "3"}, clear=False), \
+             patch.object(server, "gemini_web_search", side_effect=AssertionError("fallback should not run")):
+            self.assertIsNone(server.ai_search_fallback("test query", 5, 3))
+            self.assertEqual(server.ai_fallback_threshold(), 3)
+
+    def test_search_web_returns_ai_summary_sources_and_enables_ai_card(self):
+        fallback = {
+            "summary": "Fallback summary.",
+            "sources": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Yemen", "domain": "en.wikipedia.org"}],
+            "docs": [{"url": "https://en.wikipedia.org/wiki/Yemen", "domain": "en.wikipedia.org", "title": "Wikipedia",
+                      "description": "", "snippet": "Fallback summary.", "provider": "Gemini Search"}],
+            "answer": {"text": "Fallback summary.", "kind": "ai", "label": "AI summary",
+                       "sources": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Yemen",
+                                    "domain": "en.wikipedia.org"}],
+                       "citations": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Yemen",
+                                      "domain": "en.wikipedia.org"}],
+                       "note": "AI summary with Google Search grounding. Check the cited pages."},
+        }
+        with patch.object(server, "prism_live", return_value={"docs": [], "answer": None, "called": True, "took_ms": 1.0}), \
+             patch.object(server, "gemini_web_search", return_value=fallback) as gemini_fallback, \
+             patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "reddit_live", return_value={"docs": [], "called": False}), \
+             patch.object(server, "movie_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "wikipedia_live", return_value={"docs": [], "called": True}):
+            result = server.search_web("empty query test")
+        gemini_fallback.assert_called_once_with("empty query test", 5)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["results"][0]["url"], "https://en.wikipedia.org/wiki/Yemen")
+        self.assertEqual(result["answer_source"], "Gemini Search")
+        self.assertEqual(result["answer"]["text"], "Fallback summary.")
+        self.assertEqual(result["answer"]["kind"], "ai")
+        self.assertEqual(result["answer"]["sources"][0]["url"], "https://en.wikipedia.org/wiki/Yemen")
+        self.assertEqual(result["ai_fallback"]["summary"], "Fallback summary.")
+        self.assertEqual(result["ai_fallback"]["sources"][0]["title"], "Wikipedia")
+        self.assertFalse(result["ai_fallback"]["cached"])
+        self.assertEqual(result["ai_fallback"]["seeded"], ["https://en.wikipedia.org/wiki/Yemen"])
+        self.assertIn({"name": "Gemini Search", "status": "ok", "count": 1}, result["providers"])
+
+    def test_search_web_does_not_call_gemini_when_prism_has_results(self):
+        doc = {"url": "https://example.org/p", "title": "P", "domain": "example.org", "snippet": "s"}
+        with patch.object(server, "prism_live", return_value={"docs": [doc], "answer": None, "called": True, "took_ms": 1.0}), \
+             patch.object(server, "gemini_web_search", side_effect=AssertionError("fallback should not run")), \
+             patch.object(server, "weather_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "dictionary_live", return_value={"docs": [], "answer": None, "called": False}), \
+             patch.object(server, "wikipedia_live", return_value={"docs": [], "called": True}):
+            result = server.search_web("photosynthesis")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["answer_source"], None)
+        self.assertIsNone(result["ai_fallback"])
 
 
 class GeminiPrimTests(unittest.TestCase):

@@ -1,7 +1,9 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import discover_seeds
 
@@ -112,6 +114,89 @@ class DiscoverSeedsTests(unittest.TestCase):
                 dry_run=True,
             )
             self.assertEqual(added, ["https://example.com/other"])
+
+    def test_fetch_gemini_urls_parses_grounding_and_resolves_redirects(self):
+        captured = {}
+
+        class FakeResponse:
+            def __init__(self, payload, url):
+                self.payload = payload
+                self.url = url
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return json.dumps(self.payload).encode("utf-8")
+
+            def geturl(self):
+                return self.url
+
+        gemini_payload = {"candidates": [{"content": {"parts": [{"text": "Summary."}]},
+            "groundingMetadata": {"groundingChunks": [
+                {"web": {"title": "Redirected", "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc"}},
+                {"web": {"title": "Direct", "uri": "https://news.example/story?utm_source=x"}},
+                {"web": {"title": "Duplicate", "uri": "https://news.example/story"}},
+                {"web": {"title": "Home", "uri": "https://news.example/"}},
+            ]}}]}
+
+        def fake_urlopen(request, timeout=0):
+            url = request.full_url if hasattr(request, "full_url") else str(request)
+            if "/models/" in url:
+                captured["url"] = url
+                captured["body"] = json.loads(request.data.decode("utf-8"))
+                return FakeResponse(gemini_payload, url)
+            return FakeResponse({}, "https://publisher.example/article")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_SEARCH_MODEL": "gemini-search-test"}, clear=False), \
+             patch.object(discover_seeds.urllib.request, "urlopen", side_effect=fake_urlopen):
+            urls = discover_seeds.fetch_gemini_urls(limit=10, query="usa yemen war")
+        self.assertIn("/models/gemini-search-test:generateContent", captured["url"])
+        self.assertEqual(captured["body"]["tools"], [{"google_search": {}}])
+        self.assertIn("usa yemen war", captured["body"]["contents"][0]["parts"][0]["text"])
+        self.assertEqual(urls, ["https://publisher.example/article", "https://news.example/story"])
+
+    def test_fetch_gemini_urls_returns_empty_without_key(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False), \
+             patch.object(discover_seeds.urllib.request, "urlopen", side_effect=AssertionError("network should not run")):
+            self.assertEqual(discover_seeds.fetch_gemini_urls(), [])
+
+    def test_fetch_gemini_urls_rejects_direct_urls_without_article_path(self):
+        payload = {"candidates": [{"groundingMetadata": {"groundingChunks": [
+            {"web": {"title": "Home", "uri": "https://news.example/"}},
+            {"web": {"title": "Image", "uri": "https://news.example/photo.jpg"}},
+        ]}}]}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, size=-1):
+                return json.dumps(payload).encode("utf-8")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False), \
+             patch.object(discover_seeds.urllib.request, "urlopen", return_value=FakeResponse()):
+            self.assertEqual(discover_seeds.fetch_gemini_urls(query="x"), [])
+
+    def test_default_gemini_query_uses_trending_topics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "trending.json"
+            path.write_text(json.dumps({"topics": [
+                {"label": "Yemen"}, {"query": "Python"}, {"label": "Yemen"}, {"label": ""},
+                {"label": "Law"}, {"label": "Green"}, {"label": "Space"}, {"label": "Extra"},
+            ]}), encoding="utf-8")
+            query = discover_seeds.default_gemini_query(path)
+            self.assertEqual(query, "Latest news and background about: Yemen, Python, Law, Green, Space")
+            missing = discover_seeds.default_gemini_query(Path(directory) / "missing.json")
+            self.assertEqual(missing, discover_seeds.DEFAULT_GEMINI_QUERY)
+
+    def test_default_fetchers_includes_gemini_source(self):
+        groups = discover_seeds.default_fetchers(gemini_query="test query")
+        self.assertIn("gemini", groups)
 
     def test_rejects_non_html_and_non_article_urls(self):
         with tempfile.TemporaryDirectory() as directory:

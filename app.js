@@ -110,18 +110,37 @@ function renderDictionary(answer) {
 function showAnswer(data) {
   const card = document.getElementById('answer-card');
   const answer = data.answer;
+  const kindNode = document.getElementById('answer-kind');
   if (!answer || !answer.text) {
     card.hidden = true;
+    delete card.dataset.kind;
+    if (kindNode) {
+      kindNode.hidden = true;
+      kindNode.textContent = '';
+    }
     document.getElementById('dictionary').hidden = true;
     document.getElementById('dictionary').innerHTML = '';
     return;
   }
   card.hidden = false;
+  card.dataset.kind = answer.kind || '';
+  if (kindNode) {
+    const label = answer.kind === 'ai' ? (answer.label || 'AI summary') : '';
+    kindNode.textContent = label;
+    kindNode.hidden = !label;
+  }
   document.getElementById('answer-text').textContent = answer.text;
   renderDictionary(answer);
-  document.getElementById('answer-citations').innerHTML = (answer.citations || []).map((cite, index) =>
-    `<a href="${escapeHTML(safeLink(cite.url))}" target="_blank" rel="noopener noreferrer"><b>${index + 1}</b>${escapeHTML(cite.domain || cite.title || 'source')} ↗</a>`
-  ).join('');
+  const citations = (Array.isArray(answer.sources) && answer.sources.length)
+    ? answer.sources
+    : (answer.citations || []);
+  document.getElementById('answer-citations').innerHTML = citations.map((cite, index) => {
+    const title = cite.title || cite.domain || 'source';
+    const domain = cite.domain && cite.domain !== title
+      ? ` <span class="answer-source-domain">${escapeHTML(cite.domain)}</span>`
+      : '';
+    return `<a href="${escapeHTML(safeLink(cite.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(cite.url || '')}"><b>${index + 1}</b>${escapeHTML(title)}${domain} ↗</a>`;
+  }).join('');
   document.getElementById('answer-note').textContent = answer.note || '';
 }
 
@@ -503,7 +522,7 @@ async function buildFallbackTrending(day) {
     items.push({query: clean, label: String(label || clean).trim()});
   };
   try {
-    const response = await fetch('prism-index.json?v=4', {headers: {'Accept': 'application/json'}});
+    const response = await fetch('prism-index.json?v=5', {headers: {'Accept': 'application/json'}});
     if (response.ok) {
       const index = await response.json();
       const docs = (Array.isArray(index.docs) ? index.docs : []).slice()

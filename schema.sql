@@ -23,3 +23,13 @@ SELECT domain, COUNT(*) AS auto_count
 FROM urls
 WHERE source = 'auto'
 GROUP BY domain;
+
+-- Cached Gemini Google Search fallback answers, keyed by normalized query.
+CREATE TABLE IF NOT EXISTS ai_search_cache (
+    query_key     TEXT PRIMARY KEY,
+    query         TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    expires_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_search_cache_expires ON ai_search_cache (expires_at);

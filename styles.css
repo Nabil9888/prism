@@ -380,6 +380,17 @@ body.searching .trending { display: none; }
   margin-bottom: 20px;
   animation: fadeUp .3s ease both;
 }
+.answer-card[data-kind="ai"] { border-color: var(--accent-border); }
+.answer-kind {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--accent-text);
+  margin: 0 0 8px;
+}
+.answer-kind:empty { display: none; }
+.answer-source-domain { opacity: .72; font-size: 11px; }
 .answer-text { font-size: 14px; line-height: 1.65; color: var(--text); margin: 0; overflow-wrap: anywhere; }
 .answer-text:empty { display: none; }
 .answer-citations { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }

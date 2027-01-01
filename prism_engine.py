@@ -22,6 +22,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+import bangla
 import stemmer
 
 ROOT = Path(__file__).resolve().parent
@@ -37,13 +38,15 @@ STOP_WORDS = {
     "very",
 }
 
-WORD_RE = re.compile(r"[^\W_]+(?:\+\+|#)?", re.UNICODE)
+# Include the Bangla block so vowel signs and hasanta stay inside one token.
+WORD_RE = re.compile(r"[\w\u0980-\u09FF]+(?:\+\+|#)?", re.UNICODE)
 TOKEN_RE = WORD_RE
 MIN_FUZZY_LENGTH = 4
 SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 K1, B = 1.2, 0.75
 TITLE_WEIGHT = 3.0
 AUTHORITY_WEIGHT = 0.001
+PHONETIC_WEIGHT = 0.45
 
 _cache_lock = threading.Lock()
 _cache: dict[str, object] = {"mtime": None, "data": None}
@@ -53,12 +56,41 @@ _vocab_cache: dict[str, object] = {"index": None, "counts": None, "trie": None}
 
 def words(text: str) -> list[str]:
     """Raw lowercase tokens (letters and numbers). Single letters are kept for terms like C and R."""
-    return WORD_RE.findall((text or "").lower())
+    value = str(text or "")
+    if bangla.BANGLA_ANY_RE.search(value):
+        value = bangla.normalize_bangla(value)
+    return WORD_RE.findall(value.lower())
+
+
+def is_stop_word(token: str) -> bool:
+    return token in STOP_WORDS or token in bangla.BANGLA_STOP_WORDS
+
+
+def token_keys(token: str) -> tuple[str, list[str]]:
+    """Primary key plus phonetic keys for one raw token."""
+    return bangla.token_keys(token, stemmer.stem)
+
+
+def expanded_keys(text: str) -> list[str]:
+    """All posting keys for every word in text (primary plus phonetic)."""
+    keys = []
+    for word in words(text):
+        primary, extras = token_keys(word)
+        keys.append(primary)
+        keys.extend(extras)
+    return keys
 
 
 def tokenize(text: str) -> list[str]:
-    """Stemmed, stop-word-free query terms."""
-    return [stemmer.stem(raw) for raw in words(text) if raw not in STOP_WORDS]
+    """Stemmed, stop-word-free query terms with their phonetic keys."""
+    keys = []
+    for raw in words(text):
+        if is_stop_word(raw):
+            continue
+        primary, extras = token_keys(raw)
+        keys.append(primary)
+        keys.extend(extras)
+    return keys
 
 
 def _contains_subsequence(tokens: list[str], needle: list[str]) -> bool:
@@ -77,8 +109,7 @@ def doc_contains_term(doc: dict, term: str) -> bool:
     """True when term is a whole-word token in one of the document fields."""
     fields = (doc.get("title"), doc.get("headings"), doc.get("url"),
               doc.get("description"), doc.get("text"))
-    return any(term in {stemmer.stem(word) for word in words(value or "")}
-               for value in fields)
+    return any(term in set(expanded_keys(value or "")) for value in fields)
 
 
 def doc_contains_phrase(doc: dict, phrase: str) -> bool:
@@ -280,7 +311,7 @@ def _spelling_data(index: dict) -> tuple[dict[str, int], dict]:
     for doc in index.get("docs") or []:
         text = (doc.get("title") or "") + " " + (doc.get("description") or "") + " " + (doc.get("text") or "")
         for word in words(text):
-            if word not in STOP_WORDS:
+            if not is_stop_word(word):
                 counts[word] += 1
     result = dict(counts)
     trie = _build_trie(result)
@@ -330,6 +361,7 @@ def parse_query(query: str) -> dict:
     before: list[str] = []
     tokens: list[str] = []
     pairs: list[tuple[str, str]] = []
+    variants: dict[str, list[str]] = {}
     for piece in rest.split():
         low = piece.lower()
         if low.startswith("site:") and len(low) > 5:
@@ -355,13 +387,17 @@ def parse_query(query: str) -> dict:
             tokens.append("NOT")
             cleaned = cleaned[1:]
         matched_any = False
-        for token in WORD_RE.findall(cleaned.lower()):
-            if token in STOP_WORDS:
+        for token in words(cleaned):
+            if is_stop_word(token):
                 continue
-            stem = stemmer.stem(token)
-            tokens.append(stem)
-            if stem not in [item[1] for item in pairs]:
-                pairs.append((token, stem))
+            primary, extras = token_keys(token)
+            tokens.append(primary)
+            if primary not in [item[1] for item in pairs]:
+                pairs.append((token, primary))
+            variants.setdefault(primary, [primary])
+            for extra in extras:
+                if extra not in variants[primary]:
+                    variants[primary].append(extra)
             matched_any = True
         if not matched_any and len(cleaned) == 1:
             tokens.append(cleaned.lower())
@@ -392,6 +428,7 @@ def parse_query(query: str) -> dict:
     return {
         "query": raw, "phrases": phrases, "sites": sites, "after": after, "before": before,
         "groups": groups, "terms": terms, "negated": negated, "pairs": pairs,
+        "variants": variants,
     }
 
 
@@ -401,11 +438,25 @@ def _site_matches(domain: str, site: str) -> bool:
 
 
 def _stem_list(text: str) -> list[str]:
-    return [stemmer.stem(word) for word in words(text)]
+    return expanded_keys(text)
 
 
 def _stem_set(text: str) -> set[str]:
     return set(_stem_list(text))
+
+
+def _field_keys(text: str) -> tuple[list[str], set[str], set[str]]:
+    """Return (primary keys in order, primary set, all keys with phonetic)."""
+    primary_list: list[str] = []
+    primary_set: set[str] = set()
+    all_keys: set[str] = set()
+    for word in words(text):
+        primary, extras = token_keys(word)
+        primary_list.append(primary)
+        primary_set.add(primary)
+        all_keys.add(primary)
+        all_keys.update(extras)
+    return primary_list, primary_set, all_keys
 
 
 def make_snippet(doc: dict, parsed: dict) -> str:
@@ -434,7 +485,8 @@ def make_snippet(doc: dict, parsed: dict) -> str:
         lower = snippet.lower()
         anchor = -1
         for match in WORD_RE.finditer(lower):
-            if stemmer.stem(match.group(0)) in terms:
+            primary, extras = token_keys(match.group(0))
+            if primary in terms or any(extra in terms for extra in extras):
                 anchor = match.start()
                 break
         if anchor > 140:
@@ -506,9 +558,10 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
     avgdl = sum(lengths) / max(len(lengths), 1)
     total_docs = len(docs)
 
+    variants = parsed.get("variants") or {}
     term_keys: dict[str, list[str]] = {}
     for term in parsed["terms"]:
-        keys = resolve_term(postings, term)
+        keys = [key for key in variants.get(term, [term]) if key in postings]
         if keys:
             term_keys[term] = keys
     if not term_keys and not parsed["phrases"]:
@@ -539,20 +592,23 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
 
     excluded: set[int] = set()
     for term in parsed["negated"]:
-        if term not in postings:
-            continue
-        for entry in postings.get(term) or []:
-            excluded.add(entry[0])
+        for key in variants.get(term, [term]):
+            for entry in postings.get(key) or []:
+                excluded.add(entry[0])
 
     scores: dict[int, float] = defaultdict(float)
     matched: dict[int, set[str]] = defaultdict(set)
     for term, keys in term_keys.items():
+        primary_key = (variants.get(term) or [term])[0]
         for key in keys:
             entries = postings.get(key) or []
             df = len(entries)
             if not df:
                 continue
             idf = math.log(1 + (total_docs - df + 0.5) / (df + 0.5))
+            # Exact matches keep full weight; phonetic matches count less so
+            # exact title/Bangla matches rank first.
+            weight = 1.0 if key == primary_key else PHONETIC_WEIGHT
             for entry in entries:
                 doc_id, title_tf, body_tf = entry[0], entry[1], entry[2]
                 tf = title_tf * TITLE_WEIGHT + body_tf
@@ -560,7 +616,7 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
                     continue
                 dl = lengths[doc_id] if doc_id < len(lengths) else avgdl
                 denom = tf + K1 * (1 - B + B * dl / max(avgdl, 1))
-                scores[doc_id] += idf * tf * (K1 + 1) / denom
+                scores[doc_id] += weight * idf * tf * (K1 + 1) / denom
                 matched[doc_id].add(term)
 
     phrase_lower = [phrase.lower() for phrase in parsed["phrases"]]
@@ -596,19 +652,16 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
             if not passes_filters(doc_id):
                 continue
             doc = docs[doc_id]
-            title_l = (doc.get("title") or "").lower()
-            title_words = words(title_l)
-            title_stems = [stemmer.stem(word) for word in title_words]
-            title_stem_set = set(title_stems)
-            stemmed_title = " ".join(title_stems)
-            heading_words = words(doc.get("headings") or "")
-            heading_stem_set = {stemmer.stem(word) for word in heading_words}
-            url_words = words(doc.get("url") or "")
-            url_stem_set = {stemmer.stem(word) for word in url_words}
-            body_words = words((doc.get("description") or "") + " " + (doc.get("text") or ""))
-            body_stem_set = {stemmer.stem(word) for word in body_words}
-            doc_stem_set = title_stem_set | heading_stem_set | url_stem_set | body_stem_set
-            have = {term for term in parsed["terms"] if term in doc_stem_set}
+            title_words, title_exact, title_keys = _field_keys(doc.get("title") or "")
+            stemmed_title = " ".join(title_words)
+            _, heading_exact, heading_keys = _field_keys(doc.get("headings") or "")
+            _, url_exact, url_keys = _field_keys(doc.get("url") or "")
+            body_text = (doc.get("description") or "") + " " + (doc.get("text") or "")
+            body_words = words(body_text)
+            _, _, body_keys = _field_keys(body_text)
+            doc_keys = title_keys | heading_keys | url_keys | body_keys
+            have = {term for term in parsed["terms"]
+                    if any(key in doc_keys for key in variants.get(term, [term]))}
             if parsed["terms"] and not have:
                 continue
             if groups:
@@ -627,13 +680,14 @@ def search_index(query: str, limit: int = 10, index: dict | None = None) -> list
             if query_is_url and _url_match_key(doc.get("url") or "") == query_url_key:
                 score += 5.0
             for term in parsed["terms"]:
-                if term in title_stem_set:
+                primary = (variants.get(term) or [term])[0]
+                if primary in title_exact:
                     score += 1.5
-                    if stemmed_title == term or stemmed_title.startswith(term + " "):
+                    if stemmed_title == primary or stemmed_title.startswith(primary + " "):
                         score += 1.0
-                if term in heading_stem_set:
+                if primary in heading_exact:
                     score += 1.0
-                if term in url_stem_set:
+                if primary in url_exact:
                     score += 1.0
             description_l = (doc.get("description") or "").lower()
             # Definition patterns use the raw query words ("programming is"),

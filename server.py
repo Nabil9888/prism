@@ -32,6 +32,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import prism_engine
+from frontier import Frontier
 
 ROOT = Path(__file__).resolve().parent
 LIVE_TIMEOUT = 9
@@ -48,6 +49,10 @@ DICTIONARY_URL = "https://api.opendictionary.dev/api/v2/entries/en/"
 MULTI_DICTIONARY_URL = "https://freedictionaryapi.com/api/v1/entries/"
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
 GEMINI_DEFAULT_MODEL = "gemini-3.1-flash-lite"
+GEMINI_SEARCH_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+AI_FALLBACK_DEFAULT_THRESHOLD = 1
+AI_FALLBACK_CACHE_TTL = 86400
+AI_SEED_LOCK = threading.Lock()
 DICTIONARY_CACHE_TTL = 3600
 DICTIONARY_LANGUAGES = (
     ("en", "English", "English"),
@@ -495,15 +500,17 @@ def wikipedia_live(query: str, limit: int = 5) -> dict:
             doc = live_doc(url, title, extract, "", "Wikipedia")
             if not doc:
                 continue
-            doc_stems = {
-                prism_engine.stemmer.stem(word)
-                for word in prism_engine.words(" ".join(str(doc.get(field) or "") for field in ("title", "description", "text")))
-            }
+            doc_keys = set(prism_engine.expanded_keys(
+                " ".join(str(doc.get(field) or "") for field in ("title", "description", "text"))
+            ))
+            variants = parsed.get("variants") or {}
+            def has_term(term):
+                return any(key in doc_keys for key in variants.get(term, [term]))
             terms = parsed["terms"]
-            if terms and not all(term in doc_stems for term in terms):
+            if terms and not all(has_term(term) for term in terms):
                 continue
             groups = parsed["groups"]
-            if groups and not any(all(term in doc_stems for term in group) for group in groups):
+            if groups and not any(all(has_term(term) for term in group) for group in groups):
                 continue
             doc["text"] = extract
             docs.append(doc)
@@ -628,21 +635,11 @@ def apiverve_pronunciation(word: str) -> str:
     return clean_live_text(str(data.get("pronounciation") or data.get("pronunciation") or ""), 80)
 
 
-def _gemini_json(prompt: str, image: dict | None = None) -> dict | None:
-    """Ask Gemini for a JSON object. Return None on any failure so callers can fall back."""
+def _gemini_response(body: dict, model: str) -> dict | None:
+    """Send one Gemini generateContent request. Return None on any failure."""
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
         return None
-    model = os.environ.get("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip() or GEMINI_DEFAULT_MODEL
-    parts = []
-    if isinstance(image, dict) and image.get("mime_type") and image.get("data"):
-        parts.append({"inline_data": {"mime_type": image["mime_type"], "data": image["data"]}})
-    parts.append({"text": prompt})
-    body = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2,
-                             "maxOutputTokens": 800, "thinkingConfig": {"thinkingBudget": 0}},
-    }
     request = urllib.request.Request(
         GEMINI_API_URL + urllib.parse.quote(model, safe=".-_") + ":generateContent",
         data=json.dumps(body).encode("utf-8"),
@@ -655,11 +652,242 @@ def _gemini_json(prompt: str, image: dict | None = None) -> dict | None:
         if len(raw) > LIVE_MAX_BYTES:
             return None
         payload = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _gemini_json(prompt: str, image: dict | None = None) -> dict | None:
+    """Ask Gemini for a JSON object. Return None on any failure so callers can fall back."""
+    model = os.environ.get("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip() or GEMINI_DEFAULT_MODEL
+    parts = []
+    if isinstance(image, dict) and image.get("mime_type") and image.get("data"):
+        parts.append({"inline_data": {"mime_type": image["mime_type"], "data": image["data"]}})
+    parts.append({"text": prompt})
+    body = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2,
+                             "maxOutputTokens": 800, "thinkingConfig": {"thinkingBudget": 0}},
+    }
+    payload = _gemini_response(body, model)
+    if not payload:
+        return None
+    try:
         parts = payload["candidates"][0]["content"]["parts"]
         entry = json.loads("".join(str(part.get("text") or "") for part in parts))
     except Exception:
         return None
     return entry if isinstance(entry, dict) else None
+
+
+def gemini_web_search(query: str, limit: int = 5) -> dict | None:
+    """Fallback answer with Google Search grounding through the official SDK.
+
+    The model name comes from GEMINI_SEARCH_MODEL (default gemini-3.5-flash-lite).
+    Returns summary, sources and live docs, or None on API error or timeout.
+    """
+    query = (query or "").strip()[:400]
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not query or not key:
+        return None
+    model = os.environ.get("GEMINI_SEARCH_MODEL", "").strip() or GEMINI_SEARCH_DEFAULT_MODEL
+    try:
+        from google import genai
+        from google.genai import types
+    except Exception:
+        return None
+    try:
+        client = genai.Client(
+            api_key=key,
+            http_options=types.HttpOptions(timeout=LIVE_TIMEOUT * 1000),
+        )
+        prompt = (
+            f"Provide a concise, neutral summary for the search query: '{query}'. "
+            "Use authoritative sources such as Wikipedia and major news outlets."
+        )
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+                temperature=0.2,
+                max_output_tokens=600,
+            ),
+        )
+    except Exception:
+        return None
+    try:
+        summary = clean_live_text(str(getattr(response, "text", "") or ""), 1200)
+    except Exception:
+        summary = ""
+    candidates = getattr(response, "candidates", None) or []
+    candidate = candidates[0] if candidates else None
+    metadata = getattr(candidate, "grounding_metadata", None) if candidate is not None else None
+    chunks = getattr(metadata, "grounding_chunks", None) if metadata is not None else None
+    docs = []
+    sources = []
+    seen = set()
+    for chunk in chunks or []:
+        web = getattr(chunk, "web", None)
+        if web is None:
+            continue
+        url = str(getattr(web, "uri", "") or "").strip()
+        title = clean_live_text(str(getattr(web, "title", "") or ""), 160)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        doc = live_doc(url, title, "", "", "Gemini Search")
+        if not doc:
+            continue
+        doc["snippet"] = summary[:300]
+        docs.append(doc)
+        sources.append({"title": doc["title"], "url": doc["url"], "domain": doc["domain"]})
+        if len(docs) >= max(1, int(limit)):
+            break
+    if not summary and not docs:
+        return None
+    answer = None
+    if summary:
+        answer = {
+            "text": summary,
+            "citations": [{"title": src["title"], "url": src["url"], "domain": src["domain"]} for src in sources],
+            "sources": sources,
+            "kind": "ai", "label": "AI summary",
+            "note": "AI summary with Google Search grounding. Check the cited pages.",
+        }
+    return {"summary": summary, "sources": sources, "answer": answer, "docs": docs}
+
+
+def normalize_ai_query(query: str) -> str:
+    """Lowercase, NFC-normalize and collapse whitespace for the cache key."""
+    text = unicodedata.normalize("NFC", str(query or "")).casefold()
+    return " ".join(text.split())
+
+
+def ai_fallback_threshold() -> int:
+    """Local result count below which the Gemini fallback runs (default 1 = only 0)."""
+    raw = os.environ.get("AI_FALLBACK_MIN_RESULTS", "").strip()
+    try:
+        return max(0, int(raw)) if raw else AI_FALLBACK_DEFAULT_THRESHOLD
+    except ValueError:
+        return AI_FALLBACK_DEFAULT_THRESHOLD
+
+
+def ai_fallback_cache_ttl() -> int:
+    raw = os.environ.get("AI_FALLBACK_CACHE_TTL", "").strip()
+    try:
+        return max(0, int(raw)) if raw else AI_FALLBACK_CACHE_TTL
+    except ValueError:
+        return AI_FALLBACK_CACHE_TTL
+
+
+def _frontier_db_path() -> str:
+    return os.environ.get("FRONTIER_DB", "").strip() or str(ROOT / "frontier.db")
+
+
+def _append_ai_seed_lines(path: str, urls: list[str]) -> None:
+    """Append new auto seed URLs to seeds.txt so the next crawl includes them."""
+    try:
+        import discover_seeds
+        existing = {discover_seeds.normalize_url(url) for url in discover_seeds.read_seeds(path)}
+        new_urls = [url for url in urls if url and url not in existing]
+        if not new_urls:
+            return
+        seed_path = Path(path)
+        text = seed_path.read_text(encoding="utf-8") if seed_path.exists() else ""
+        if text and not text.endswith("\n"):
+            text += "\n"
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        text += "\n# Auto-discovered seeds (" + stamp + ")\n"
+        text += "\n".join(new_urls) + "\n\n"
+        seed_path.write_text(text, encoding="utf-8")
+    except Exception:
+        pass
+
+
+def queue_ai_seed_urls(urls, query: str = "") -> list[str]:
+    """Queue Gemini grounding URLs for crawling. Duplicates are ignored.
+
+    New rows go into the SQLite frontier `urls` table (UNIQUE on url) and new
+    URLs are appended to seeds.txt for the next crawler run.
+    """
+    seeds_path = os.environ.get("SEEDS_FILE", "").strip() or str(ROOT / "seeds.txt")
+    added: list[str] = []
+    with AI_SEED_LOCK:
+        try:
+            import discover_seeds
+            existing_seeds = {
+                discover_seeds.normalize_url(url) for url in discover_seeds.read_seeds(seeds_path)
+            }
+            candidates: list[str] = []
+            seen = set()
+            for raw in urls or []:
+                raw = str(raw or "").strip()
+                if not raw:
+                    continue
+                try:
+                    resolved = discover_seeds.resolve_grounding_url(raw)
+                except Exception:
+                    resolved = ""
+                url = resolved or discover_seeds.normalize_url(raw)
+                if not url or url in seen or url in existing_seeds:
+                    continue
+                if not discover_seeds.is_article_url(url):
+                    continue
+                seen.add(url)
+                candidates.append(url)
+            if not candidates:
+                return []
+            with Frontier(_frontier_db_path()) as frontier:
+                for url in candidates:
+                    if frontier.add(url, source="auto", discovered_from="gemini_search"):
+                        added.append(url)
+            if added:
+                _append_ai_seed_lines(seeds_path, added)
+        except Exception:
+            return added
+    return added
+
+
+def ai_search_fallback(query: str, limit: int = 5, local_count: int = 0) -> dict | None:
+    """Run the cached Gemini fallback and auto-seed its sources.
+
+    Returns None when the local index meets the threshold, when Gemini has no
+    key, or when the request fails. Answers are cached per normalized query in
+    the frontier database.
+    """
+    query = str(query or "").strip()
+    if not query or local_count >= ai_fallback_threshold():
+        return None
+    query_key = normalize_ai_query(query)
+    try:
+        with Frontier(_frontier_db_path()) as frontier:
+            cached = frontier.ai_cache_get(query_key)
+        if cached:
+            result = dict(cached)
+            result["cached"] = True
+            result["seeded"] = []
+            return result
+    except Exception:
+        pass
+    try:
+        result = gemini_web_search(query, limit)
+    except Exception:
+        result = None
+    if not result:
+        return None
+    urls = [source.get("url") for source in result.get("sources") or [] if isinstance(source, dict)]
+    result["seeded"] = queue_ai_seed_urls(urls, query)
+    result["cached"] = False
+    try:
+        ttl = ai_fallback_cache_ttl()
+        if ttl > 0:
+            payload = {key: result.get(key) for key in ("summary", "sources", "answer", "docs")}
+            with Frontier(_frontier_db_path()) as frontier:
+                frontier.ai_cache_set(query_key, query, payload, ttl_seconds=ttl)
+    except Exception:
+        pass
+    return result
 
 
 def gemini_dictionary_answer(word: str, language: str = "en") -> dict | None:
@@ -2794,6 +3022,7 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
 
     seen_urls = set()
     combined_results = []
+    ai_fallback_payload = None
     def add_docs(docs):
         for doc in docs or []:
             url = (doc or {}).get("url")
@@ -2826,10 +3055,26 @@ def search_web(query: str, limit: int = 20, lang: str = "auto") -> dict:
         results = combined_results[:limit]
         answer = prism.get("answer") if results else None
         answer_source = "Prism" if answer else None
+        local_count = len(prism.get("docs") or [])
+        fallback = ai_search_fallback(query, min(limit, 5), local_count)
+        if fallback:
+            add_docs(fallback.get("docs") or [])
+            results = combined_results[:limit]
+            if fallback.get("answer"):
+                answer, answer_source = fallback["answer"], "Gemini Search"
+            provider_status.append({"name": "Gemini Search", "status": "ok",
+                                    "count": len(fallback.get("docs") or [])})
+            ai_fallback_payload = {
+                "summary": fallback.get("summary") or "",
+                "sources": fallback.get("sources") or [],
+                "cached": bool(fallback.get("cached")),
+                "seeded": list(fallback.get("seeded") or []),
+            }
     suggestion = prism.get("suggestion") if (not weather.get("answer") and not movie.get("answer") and not dictionary.get("answer")) else None
     took_ms = prism.get("took_ms", 0.0) if (not weather.get("answer") and not movie.get("answer") and not dictionary.get("answer")) else 0.0
     return {"query": query, "total": len(results), "results": results, "answer": answer,
             "answer_source": answer_source, "suggestion": suggestion, "providers": provider_status,
+            "ai_fallback": ai_fallback_payload,
             "errors": errors, "took_ms": took_ms}
 
 
@@ -2864,7 +3109,7 @@ class Handler(SimpleHTTPRequestHandler):
             index = prism_engine.load_index() or {}
             return self._send_json({
                 "status": "ok", "engine": "Prism",
-                "providers": ["Prism", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "Gemini (prim)"],
+                "providers": ["Prism", "wttr.in", "Dictionary", "Reddit", "TMDB", "Local calculator", "Gemini Search", "Gemini (prim)"],
                 "index": {
                     "name": index.get("name", "Prism"),
                     "version": index.get("version"),

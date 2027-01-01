@@ -18,6 +18,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+import bangla
 import prism_engine
 import stemmer
 import web_crawler
@@ -75,6 +76,34 @@ def compute_pagerank(pages: list[dict], url_to_id: dict[str, int], iterations: i
     return ranks
 
 
+def _key_pairs(text: str) -> list[tuple[str, str]]:
+    """Return (surface token, posting key) pairs after stop-word removal.
+
+    Bangla words yield a normalized Bangla key plus a phonetic Banglish key.
+    Latin words yield their stem plus a phonetic key when it differs.
+    """
+    pairs = []
+    for token in prism_engine.words(text):
+        if prism_engine.is_stop_word(token):
+            continue
+        primary, extras = bangla.token_keys(token, stemmer.stem)
+        pairs.append((token, primary))
+        pairs.extend((token, key) for key in extras)
+    return pairs
+
+
+def _bangla_fields(title: str, description: str, text: str) -> tuple[str, str]:
+    """Return (normalized Bangla text, phonetic Banglish text) for storage."""
+    parts = [bangla.normalize_bangla(part) for part in (title, description, text)
+             if part and bangla.contains_bangla(part)]
+    if not parts:
+        return "", ""
+    bangla_text = " ".join(parts)
+    romanized = bangla.transliterate_bangla(bangla_text)
+    phonetic = " ".join(bangla.banglish_phonetic(word) for word in prism_engine.words(romanized))
+    return bangla_text, phonetic
+
+
 def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
     """Create documents, postings and authority scores from crawled pages."""
     docs: list[dict] = []
@@ -114,27 +143,35 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
     stored: list[dict] = []
     surface: dict[str, Counter] = {}
     for doc_id, page in enumerate(docs):
-        title = page.get("title") or ""
-        body = (page.get("description") or "") + " " + (page.get("text") or "")
-        title_raw = [token for token in prism_engine.words(title) if token not in prism_engine.STOP_WORDS]
-        body_raw = [token for token in prism_engine.words(body) if token not in prism_engine.STOP_WORDS]
-        for token in title_raw + body_raw:
-            surface.setdefault(stemmer.stem(token), Counter())[token] += 1
-        title_counts = Counter(stemmer.stem(token) for token in title_raw)
-        body_counts = Counter(stemmer.stem(token) for token in body_raw)
-        # BM25 length is the token count, not the unique-term count: a long
-        # page repeating a term must not look as short as a stub.
-        lengths.append(sum(title_counts.values()) + sum(body_counts.values()))
+        title = bangla.normalize_bangla(page.get("title") or "")
+        headings = bangla.normalize_bangla(page.get("headings") or "")
+        description = bangla.normalize_bangla(page.get("description") or "")
+        text = bangla.normalize_bangla(page.get("text") or "")
+        body = description + " " + text
+        title_pairs = _key_pairs(title)
+        body_pairs = _key_pairs(body)
+        for token, key in title_pairs + body_pairs:
+            surface.setdefault(key, Counter())[token] += 1
+        title_counts = Counter(key for _token, key in title_pairs)
+        body_counts = Counter(key for _token, key in body_pairs)
+        # BM25 length is the raw word count (not the expanded key count): a
+        # long page repeating a term must not look as short as a stub.
+        title_len = sum(1 for token in prism_engine.words(title) if not prism_engine.is_stop_word(token))
+        body_len = sum(1 for token in prism_engine.words(body) if not prism_engine.is_stop_word(token))
+        lengths.append(title_len + body_len)
         for term in set(title_counts) | set(body_counts):
             postings.setdefault(term, []).append([doc_id, title_counts.get(term, 0), body_counts.get(term, 0)])
+        bangla_text, banglish_text = _bangla_fields(title, description, text)
         authority = round(ranks[doc_id] / max_rank, 6) if max_rank else 0.0
         stored.append({
             "url": page["url"],
             "domain": page.get("domain") or "",
-            "title": page.get("title") or "",
-            "headings": page.get("headings") or "",
-            "description": page.get("description") or "",
-            "text": page.get("text") or "",
+            "title": title,
+            "headings": headings,
+            "description": description,
+            "text": text,
+            "bangla": bangla_text,
+            "banglish": banglish_text,
             "published": page.get("published") or "",
             "fetched_at": page.get("fetched_at") or "",
             "provider": "Prism",
@@ -146,7 +183,7 @@ def build_index(raw_pages: list[dict], built_at: str | None = None) -> dict:
     lexicon = {term: counter.most_common(1)[0][0] for term, counter in surface.items() if counter}
     return {
         "name": "Prism",
-        "version": 4,
+        "version": 5,
         "built_at": built_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "doc_count": len(stored),
         "term_count": len(postings),

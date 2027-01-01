@@ -4,7 +4,7 @@
 This is a dependency-free worker. It finds page URLs in three ways:
 
 1. Public feeds and lists (Hacker News, Wikipedia pageviews, Reddit, NewsAPI,
-   Mastodon).
+   Mastodon, and Google Search grounding sources from Gemini).
 2. Sitemaps and RSS/Atom feeds of the seed domains.
 3. External <a href> links on seed pages, with new domains first.
 
@@ -58,6 +58,10 @@ WIKIPEDIA_TOP_URL = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.
 REDDIT_TOP_URL = "https://www.reddit.com/top.json?limit=25&t=day"
 NEWSAPI_TOP_URL = "https://newsapi.org/v2/top-headlines?country={country}&pageSize=30"
 MASTODON_STATUSES_URL = "https://mastodon.social/api/v1/trends/statuses?limit=20"
+GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
+GEMINI_SEARCH_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_QUERY = "top news stories today"
+GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
 
 SKIP_EXTENSIONS = re.compile(
     r"\.(?:jpg|jpeg|png|gif|svg|webp|ico|bmp|tif|tiff|pdf|zip|gz|tgz|bz2|xz|tar|7z|rar|iso|"
@@ -601,6 +605,7 @@ def discover_seeds(
     max_seed_pages=DEFAULT_MAX_SEED_PAGES,
     seed_time_budget=DEFAULT_SEED_TIME_BUDGET,
     geo="US",
+    gemini_query=None,
 ):
     """Return the list of seed URLs added (or that would be added when dry).
 
@@ -636,6 +641,7 @@ def discover_seeds(
                 delay=delay,
                 max_seed_pages=max_seed_pages,
                 seed_time_budget=seed_time_budget,
+                gemini_query=gemini_query,
             )
 
         groups = collect_candidates(fetchers)
@@ -800,9 +806,104 @@ def fetch_mastodon_urls(limit=20):
     return urls
 
 
+def default_gemini_query(path=None):
+    """Build a Gemini search query from the top trending.json topics."""
+    path = Path(path) if path else ROOT / "trending.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return DEFAULT_GEMINI_QUERY
+    topics = []
+    items = data.get("topics") if isinstance(data, dict) else []
+    for item in items or []:
+        if isinstance(item, dict):
+            label = str(item.get("label") or item.get("query") or "").strip()
+        elif isinstance(item, str):
+            label = item.strip()
+        else:
+            label = ""
+        if label and label not in topics:
+            topics.append(label)
+        if len(topics) >= 5:
+            break
+    if not topics:
+        return DEFAULT_GEMINI_QUERY
+    return "Latest news and background about: " + ", ".join(topics)
+
+
+def resolve_grounding_url(url):
+    """Follow a Gemini grounding redirect to the publisher URL. Return "" on failure."""
+    url = normalize_url(url)
+    if not url:
+        return ""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host != GROUNDING_REDIRECT_HOST and "grounding-api-redirect" not in url:
+        return url
+    request = urllib.request.Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            final = response.geturl()
+    except Exception:
+        return ""
+    return normalize_url(final)
+
+
+def fetch_gemini_urls(limit=20, query=None, resolve_redirects=True):
+    """Find article URLs from Google Search grounding in Gemini."""
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        return []
+    model = os.environ.get("GEMINI_SEARCH_MODEL", "").strip() or GEMINI_SEARCH_DEFAULT_MODEL
+    prompt_query = str(query or "").strip() or default_gemini_query()
+    body = {
+        "contents": [{"parts": [{"text": (
+            f"Provide a concise, neutral summary for the search query: '{prompt_query}'. "
+            "Focus on key facts from Wikipedia and major news outlets."
+        )}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600},
+    }
+    request = urllib.request.Request(
+        GEMINI_API_URL + urllib.parse.quote(model, safe=".-_") + ":generateContent",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": USER_AGENT},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        raw = response.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("Response is too large.")
+    payload = json.loads(raw.decode("utf-8", "replace"))
+    candidates = payload.get("candidates") if isinstance(payload, dict) else None
+    candidate = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+    metadata = candidate.get("groundingMetadata")
+    chunks = metadata.get("groundingChunks") if isinstance(metadata, dict) else []
+    urls = []
+    seen = set()
+    for chunk in chunks or []:
+        web = chunk.get("web") if isinstance(chunk, dict) else None
+        if not isinstance(web, dict):
+            continue
+        url = str(web.get("uri") or web.get("url") or "").strip()
+        if not url:
+            continue
+        url = resolve_grounding_url(url) if resolve_redirects else normalize_url(url)
+        if not url or url in seen or not is_article_url(url):
+            continue
+        seen.add(url)
+        urls.append(url)
+        if len(urls) >= limit:
+            break
+    return urls
+
+
 def default_fetchers(geo="US", now=None, seeds=None, delay=DEFAULT_DELAY,
                      max_seed_pages=DEFAULT_MAX_SEED_PAGES,
-                     seed_time_budget=DEFAULT_SEED_TIME_BUDGET):
+                     seed_time_budget=DEFAULT_SEED_TIME_BUDGET,
+                     gemini_query=None):
     now = now or datetime.now(timezone.utc)
     groups = {}
 
@@ -818,11 +919,26 @@ def default_fetchers(geo="US", now=None, seeds=None, delay=DEFAULT_DELAY,
         "reddit": fetch_reddit_urls,
         "newsapi": lambda: fetch_newsapi_urls(geo=geo),
         "mastodon": fetch_mastodon_urls,
+        "gemini": lambda: fetch_gemini_urls(query=gemini_query),
     })
     return groups
 
 
+def load_env_file():
+    """Load KEY=VALUE lines from a local .env file without overriding the environment."""
+    try:
+        lines = (ROOT / ".env").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        key, sep, value = line.strip().partition("=")
+        key = key.strip()
+        if sep and key and not key.startswith("#"):
+            os.environ.setdefault(key, value.strip().strip("\"'"))
+
+
 def main(argv=None):
+    load_env_file()
     parser = argparse.ArgumentParser(description="Discover new Prism seed URLs.")
     parser.add_argument("--seeds", default=str(DEFAULT_SEEDS), help="Path to seeds.txt.")
     parser.add_argument("--index", default=str(DEFAULT_INDEX), help="Path to prism-index.json.")
@@ -836,6 +952,8 @@ def main(argv=None):
     parser.add_argument("--seed-time-budget", type=float, default=DEFAULT_SEED_TIME_BUDGET,
                         help="Total seconds for seed-site discovery (0 = no limit).")
     parser.add_argument("--geo", default=os.environ.get("TRENDS_GEO", "US"), help="Country code for NewsAPI.")
+    parser.add_argument("--gemini-query", default=None,
+                        help="Query for the Gemini Google Search grounding source (default: trending.json topics).")
     parser.add_argument("--dry-run", action="store_true", help="Print URLs without writing files.")
     parser.add_argument("--loop", action="store_true", help="Keep running and repeat the discovery.")
     parser.add_argument("--interval", type=float, default=3600.0,
@@ -857,6 +975,7 @@ def main(argv=None):
             max_seed_pages=max(0, args.max_seed_pages),
             seed_time_budget=max(0.0, args.seed_time_budget),
             geo=args.geo.strip().upper() or "US",
+            gemini_query=args.gemini_query,
         )
         print("Added " + str(len(added)) + " seed URL(s)." + (" (dry run)" if args.dry_run else ""))
         for url in added:
