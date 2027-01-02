@@ -1138,38 +1138,46 @@
   async function wikipediaFallback(query, limit = 5) {
     const clean = String(query || '').trim().slice(0, 120);
     if (!clean) return {docs: [], called: false};
+    const hosts = ['en.wikipedia.org', 'bn.wikipedia.org'];
+    const parsed = prismParseQuery(clean);
+    const terms = parsed.terms || [];
+    const groups = parsed.groups || [];
+    const docs = [];
+    const seenUrls = new Set();
     try {
-      const params = new URLSearchParams({
-        action: 'query', generator: 'search', gsrsearch: clean,
-        gsrlimit: String(Math.max(1, Math.min(limit, 10))),
-        prop: 'extracts|info', exintro: '1', explaintext: '1', inprop: 'url',
-        format: 'json', origin: '*'
-      });
-      const options = {headers: {'Accept': 'application/json'}};
-      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) options.signal = AbortSignal.timeout(5000);
-      const response = await fetch('https://en.wikipedia.org/w/api.php?' + params.toString(), options);
-      if (!response.ok) return {docs: [], called: true};
-      const payload = await response.json();
-      const pages = payload && payload.query && payload.query.pages ? Object.values(payload.query.pages) : [];
-      const parsed = prismParseQuery(clean);
-      const terms = parsed.terms || [];
-      const groups = parsed.groups || [];
-      const docs = [];
-      for (const page of pages) {
-        if (!page || typeof page !== 'object' || docs.length >= limit) continue;
-        const title = String(page.title || '').trim();
-        const extract = String(page.extract || '').trim().slice(0, 700);
-        const pageUrl = String(page.fullurl || (title ? 'https://en.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')) : '')).trim();
-        if (!title || !extract || !/^https?:\/\//i.test(pageUrl)) continue;
-        const stemmed = new Set(prismExpandedKeys(title + ' ' + extract));
-        const hasTerm = term => (parsed.variants && (parsed.variants.get(term) || [term]) || [term]).some(key => stemmed.has(key));
-        if (terms.length && !terms.every(hasTerm)) continue;
-        if (groups.length && !groups.some(group => group.every(hasTerm))) continue;
-        docs.push({
-          url: pageUrl, domain: 'en.wikipedia.org', title, description: extract, snippet: extract, text: extract,
-          provider: 'Wikipedia', language: 'en', site_name: 'Wikipedia', fetched_at: '',
-          favicon: 'https://en.wikipedia.org/static/favicon/wikipedia.ico'
+      for (const host of hosts) {
+        if (docs.length >= limit) break;
+        const params = new URLSearchParams({
+          action: 'query', generator: 'search', gsrsearch: clean,
+          gsrlimit: String(Math.max(1, Math.min(limit, 10))),
+          prop: 'extracts|info', exintro: '1', explaintext: '1', inprop: 'url',
+          format: 'json', origin: '*'
         });
+        const options = {headers: {'Accept': 'application/json'}};
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) options.signal = AbortSignal.timeout(5000);
+        const response = await fetch('https://' + host + '/w/api.php?' + params.toString(), options);
+        if (!response.ok) continue;
+        const payload = await response.json();
+        const pages = payload && payload.query && payload.query.pages ? Object.values(payload.query.pages) : [];
+        const lang = host.split('.')[0];
+        for (const page of pages) {
+          if (!page || typeof page !== 'object' || docs.length >= limit) continue;
+          const title = String(page.title || '').trim();
+          const extract = String(page.extract || '').trim().slice(0, 700);
+          const pageUrl = String(page.fullurl || (title ? 'https://' + host + '/wiki/' + encodeURIComponent(title.replace(/ /g, '_')) : '')).trim();
+          if (!title || !extract || !/^https?:\/\//i.test(pageUrl)) continue;
+          if (seenUrls.has(pageUrl)) continue;
+          const stemmed = new Set(prismExpandedKeys(title + ' ' + extract));
+          const hasTerm = term => (parsed.variants && (parsed.variants.get(term) || [term]) || [term]).some(key => stemmed.has(key));
+          if (terms.length && !terms.some(hasTerm)) continue;
+          if (groups.length && !groups.some(group => group.some(hasTerm))) continue;
+          seenUrls.add(pageUrl);
+          docs.push({
+            url: pageUrl, domain: host, title, description: extract, snippet: extract, text: extract,
+            provider: 'Wikipedia', language: lang, site_name: 'Wikipedia', fetched_at: '',
+            favicon: 'https://' + host + '/static/favicon/wikipedia.ico'
+          });
+        }
       }
       return {docs, called: true};
     } catch {

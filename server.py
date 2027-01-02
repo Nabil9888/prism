@@ -464,67 +464,103 @@ def prism_live(query: str, limit: int = 10) -> dict:
     return live_cache("prism:" + query.lower() + f":{limit}", load)
 
 
+def _wikipedia_live_for_host(query: str, host: str, limit: int) -> list[dict]:
+    """Fetch Wikipedia search results from one language edition (host like en.wikipedia.org)."""
+    query = (query or "").strip()[:120]
+    if not query:
+        return []
+    base = "https://" + host
+    params = urllib.parse.urlencode({
+        "action": "query",
+        "generator": "search",
+        "gsrsearch": query,
+        "gsrlimit": max(1, min(int(limit), 10)),
+        "prop": "extracts|info",
+        "exintro": 1,
+        "explaintext": 1,
+        "inprop": "url",
+        "format": "json",
+        "origin": "*",
+    })
+    try:
+        raw = live_get(
+            base + "/w/api.php?" + params,
+            accept="application/json",
+            headers={"User-Agent": "PrismSearch/2.0 (https://github.com/Nabil9888/prism)"},
+        )
+        payload = json.loads(raw)
+    except Exception:
+        return []
+    pages = ((payload or {}).get("query") or {}).get("pages") or {}
+    parsed = prism_engine.parse_query(query)
+    docs = []
+    seen_urls = set()
+    for page in pages.values():
+        if not isinstance(page, dict):
+            continue
+        title = str(page.get("title") or "").strip()
+        url = str(page.get("fullurl") or "").strip()
+        if not url and title:
+            url = base + "/wiki/" + urllib.parse.quote(title.replace(" ", "_"), safe="_()")
+        extract = clean_live_text(page.get("extract") or "", 700)
+        if not title or not url or not extract:
+            continue
+        doc = live_doc(url, title, extract, "", "Wikipedia")
+        if not doc:
+            continue
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        doc_keys = set(prism_engine.expanded_keys(
+            " ".join(str(doc.get(field) or "") for field in ("title", "description", "text"))
+        ))
+        variants = parsed.get("variants") or {}
+        def has_term(term):
+            return any(key in doc_keys for key in variants.get(term, [term]))
+        terms = parsed["terms"]
+        if terms and not any(has_term(term) for term in terms):
+            continue
+        groups = parsed["groups"]
+        if groups and not any(any(has_term(term) for term in group) for group in groups):
+            continue
+        doc["text"] = extract
+        doc.setdefault("language", host.split(".")[0])
+        doc.setdefault("site_name", "Wikipedia")
+        docs.append(doc)
+        if len(docs) >= limit:
+            break
+    return docs
+
+
 def wikipedia_live(query: str, limit: int = 5) -> dict:
-    """Fetch live Wikipedia search results from the MediaWiki API."""
+    """Fetch live Wikipedia search results from the MediaWiki API.
+
+    Bangla (and Banglish) queries also search the Bangla Wikipedia so users
+    get native-language results in addition to English ones.
+    """
     query = (query or "").strip()[:120]
     if not query:
         return {"docs": [], "called": False}
 
     def load():
-        params = urllib.parse.urlencode({
-            "action": "query",
-            "generator": "search",
-            "gsrsearch": query,
-            "gsrlimit": max(1, min(int(limit), 10)),
-            "prop": "extracts|info",
-            "exintro": 1,
-            "explaintext": 1,
-            "inprop": "url",
-            "format": "json",
-            "origin": "*",
-        })
-        try:
-            raw = live_get(
-                "https://en.wikipedia.org/w/api.php?" + params,
-                accept="application/json",
-                headers={"User-Agent": "PrismSearch/2.0 (https://github.com/Nabil9888/prism)"},
-            )
-            payload = json.loads(raw)
-        except Exception:
-            return {"docs": [], "called": True}
-        pages = ((payload or {}).get("query") or {}).get("pages") or {}
-        parsed = prism_engine.parse_query(query)
-        docs = []
-        for page in pages.values():
-            if not isinstance(page, dict):
-                continue
-            title = str(page.get("title") or "").strip()
-            url = str(page.get("fullurl") or "").strip()
-            if not url and title:
-                url = "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"), safe="_()")
-            extract = clean_live_text(page.get("extract") or "", 700)
-            if not title or not url or not extract:
-                continue
-            doc = live_doc(url, title, extract, "", "Wikipedia")
-            if not doc:
-                continue
-            doc_keys = set(prism_engine.expanded_keys(
-                " ".join(str(doc.get(field) or "") for field in ("title", "description", "text"))
-            ))
-            variants = parsed.get("variants") or {}
-            def has_term(term):
-                return any(key in doc_keys for key in variants.get(term, [term]))
-            terms = parsed["terms"]
-            if terms and not all(has_term(term) for term in terms):
-                continue
-            groups = parsed["groups"]
-            if groups and not any(all(has_term(term) for term in group) for group in groups):
-                continue
-            doc["text"] = extract
-            docs.append(doc)
-            if len(docs) >= limit:
+        # Always query both the English and Bangla Wikipedia editions so
+        # users get English results plus Bangla-language results.
+        hosts = ["en.wikipedia.org", "bn.wikipedia.org"]
+        all_docs = []
+        seen_urls = set()
+        for host in hosts:
+            for doc in _wikipedia_live_for_host(query, host, limit):
+                url = (doc or {}).get("url")
+                if url and url in seen_urls:
+                    continue
+                if url:
+                    seen_urls.add(url)
+                all_docs.append(doc)
+                if len(all_docs) >= limit:
+                    break
+            if len(all_docs) >= limit:
                 break
-        return {"docs": docs, "called": True}
+        return {"docs": all_docs[:limit], "called": True}
 
     return live_cache("wikipedia:" + query.lower() + f":{limit}", load)
 
