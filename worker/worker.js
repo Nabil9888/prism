@@ -977,6 +977,140 @@ export default {
         return json({error: 'AI Overview unavailable.'}, 502);
       }
     }
+    if (request.method === 'POST' && url.pathname === '/api/ai-overview/followup') {
+      let payload;
+      try { payload = await request.json(); } catch { payload = null; }
+      const question = String(payload && payload.question || '').trim().slice(0, 500);
+      if (!question) return json({ok: false, error: 'Missing question.'}, 400);
+      const query = String(payload && payload.query || '').trim().slice(0, 400);
+      const summary = String(payload && payload.summary || '').slice(0, 2000);
+      const rawSources = Array.isArray(payload && payload.sources) ? payload.sources : [];
+      const cleanSources = [];
+      const seen = new Set();
+      for (const raw of rawSources) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rawUrl = String(raw.url || '').trim();
+        if (!/^https?:\/\//i.test(rawUrl)) continue;
+        if (seen.has(rawUrl)) continue;
+        seen.add(rawUrl);
+        let domain = String(raw.domain || '').trim().slice(0, 120);
+        let title = String(raw.title || '').trim().slice(0, 240);
+        try {
+          const parsedUrl = new URL(rawUrl);
+          if (!domain) domain = parsedUrl.hostname;
+          if (!title) title = parsedUrl.hostname;
+        } catch {}
+        cleanSources.push({
+          id: cleanSources.length + 1,
+          title: title || 'Source',
+          url: rawUrl.slice(0, 500),
+          domain: domain || '',
+          snippet: String(raw.snippet || '').trim().slice(0, 500),
+        });
+        if (cleanSources.length >= 8) break;
+      }
+      if (!(env.GEMINI_API_KEY || '').trim()) {
+        return json({ok: false, error: 'AI Overview follow-up needs GEMINI_API_KEY.'}, 502);
+      }
+      const limit = await checkRateLimit(env, request, 'followup');
+      if (limit === 'limited') {
+        return json({ok: false, error: 'Too many requests. Try again later.'}, 429, {
+          'Retry-After': RETRY_AFTER_SECONDS,
+          'Cache-Control': 'no-store',
+        });
+      }
+      const daily = await consumeDailyBudget(env);
+      if (daily.status === 'limited') {
+        return json({ok: false, error: 'Daily AI limit reached. Try again tomorrow.'}, 429, {
+          'Retry-After': String(daily.retryAfter || RETRY_AFTER_SECONDS),
+          'Cache-Control': 'no-store',
+        });
+      }
+      try {
+        let prompt;
+        if (cleanSources.length) {
+          const blocks = cleanSources.map(source =>
+            `[${source.id}] ${source.title}\nURL: ${source.url}\nExcerpt: ${source.snippet}`
+          ).join('\n');
+          prompt = (
+            'You answer follow-up questions for Prism Search AI Overview. Use only the original ' +
+            'query, overview summary and numbered sources below. Do not invent facts. If the ' +
+            'sources do not answer the question, say so clearly. Give a concise answer in 2 to 4 ' +
+            'short sentences or short bullets. Put inline citation markers like [1] or [2] after ' +
+            'every factual claim, using only source numbers that exist below. ' +
+            'Return only JSON: {"answer":"...","used_source_ids":[1,2]}.\n\n' +
+            `Original query: ${JSON.stringify(query)}\n` +
+            `Overview summary: ${JSON.stringify(summary.slice(0, 1200))}\n\n` +
+            `Sources:\n${blocks}\n\n` +
+            `Follow-up question: ${JSON.stringify(question)}`
+          );
+        } else {
+          prompt = (
+            'You answer follow-up questions in the Prism Search AI Overview chat. No indexed ' +
+            'pages or grounded sources were found for the original query, so answer from your ' +
+            'general knowledge. Use the original query and overview summary below. If you are ' +
+            'not sure or the topic is recent, say so clearly. Do not invent facts, statistics, ' +
+            'dates, names or URLs. Do not include links or citation markers like [1]. Give a ' +
+            'concise answer in 2 to 4 short sentences or short bullets. ' +
+            'Return only JSON: {"answer":"...","used_source_ids":[]}.\n\n' +
+            `Original query: ${JSON.stringify(query)}\n` +
+            `Overview summary: ${JSON.stringify(summary.slice(0, 1200))}\n\n` +
+            `Follow-up question: ${JSON.stringify(question)}`
+          );
+        }
+        const entry = await askGemini(prompt, env, null, 1200);
+        const rawAnswer = (entry && typeof entry.answer === 'string')
+          ? entry.answer
+          : (typeof entry === 'string' ? entry : '');
+        let answerText = String(rawAnswer || '').trim().slice(0, 1200);
+        answerText = answerText.replace(/\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g, (match, digits) => {
+          const ids = digits.split(',').map(item => Number(item.trim())).filter(id => id >= 1 && id <= cleanSources.length);
+          if (!ids.length) return '';
+          return ids.map(id => `[${id}]`).join(' ');
+        });
+        if (cleanSources.length && !/\[\d/.test(answerText)) {
+          answerText = answerText.trim() + ' [1]';
+        }
+        if (!answerText) return json({ok: false, error: 'Follow-up is unavailable right now.'}, 502);
+        const usedIds = new Set();
+        for (const match of answerText.matchAll(/\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g)) {
+          for (const part of match[1].split(',')) {
+            const number = Number(part.trim());
+            if (number >= 1 && number <= cleanSources.length) usedIds.add(number);
+          }
+        }
+        if (entry && Array.isArray(entry.used_source_ids)) {
+          for (const rawId of entry.used_source_ids) {
+            const number = Number(rawId);
+            if (number >= 1 && number <= cleanSources.length) usedIds.add(number);
+          }
+        }
+        if (cleanSources.length && usedIds.size === 0) usedIds.add(1);
+        const citations = cleanSources
+          .filter(source => usedIds.has(source.id))
+          .map(source => ({
+            id: source.id,
+            marker: `[${source.id}]`,
+            title: source.title,
+            url: source.url,
+            domain: source.domain,
+            snippet: source.snippet,
+          }));
+        const answer = {
+          text: answerText,
+          kind: 'ai_overview_followup',
+          label: 'Follow-up',
+          sources: citations,
+          citations: citations,
+          note: cleanSources.length
+            ? 'Uses the same retrieved sources as the AI Overview. Check the cited pages.'
+            : 'Answered by AI from general knowledge. Check important facts.',
+        };
+        return json({ok: true, answer}, 200, {'Cache-Control': 'no-store'});
+      } catch {
+        return json({ok: false, error: 'Follow-up is unavailable right now.'}, 502);
+      }
+    }
     if (url.pathname === '/api/image') return json({error: 'Method not allowed.'}, 405);
     if (request.method !== 'GET') return json({error: 'Method not allowed.'}, 405);
     if (url.pathname === '/health') {

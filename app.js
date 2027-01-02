@@ -213,7 +213,10 @@ async function submitOverviewFollowup(event) {
   const pending = appendOverviewMessage('assistant pending', 'Thinking…', false);
   if (form) form.querySelector('button')?.setAttribute('disabled', 'disabled');
   try {
-    const response = await fetch('/api/ai-overview/followup', {
+    const followupUrl = STATIC_HOST
+      ? 'https://prism-dict.arefin-nabil-988.workers.dev/api/ai-overview/followup'
+      : '/api/ai-overview/followup';
+    const response = await fetch(followupUrl, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
