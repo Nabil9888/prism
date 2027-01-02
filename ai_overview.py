@@ -69,6 +69,15 @@ NEWS_DOMAINS = {
     "theguardian.com", "aljazeera.com", "cnn.com", "npr.org",
     "washingtonpost.com", "bloomberg.com", "ft.com", "economist.com",
     "politico.com", "axios.com", "abcnews.go.com", "cbsnews.com", "nbcnews.com",
+    # Bangladeshi news websites
+    "prothomalo.com", "thedailystar.net", "bdnews24.com", "dhakatribune.com",
+    "tbsnews.net", "jagonews24.com", "banglanews24.com", "kalerkantho.com",
+    "jugantor.com", "samakal.com", "ittefaq.com.bd", "banglatribune.com",
+    "risingbd.com", "daily-sun.com", "newagebd.net", "somoynews.tv",
+    "jamuna.tv", "channelionline.com", "ntvbd.com", "bd-pratidin.com",
+    "bhorerkagoj.com", "manabzamin.com", "dailyinqilab.com", "nayadiganta.com",
+    "bonikbarta.com", "theindependentbd.com", "observerbd.com",
+    "ekattor.tv", "channel24bd.tv", "rtv.net", "boishakhionline.com",
 }
 AUTHORITY_DOMAINS = {
     "wikipedia.org": 40,
@@ -81,6 +90,18 @@ AUTHORITY_DOMAINS = {
     "nature.com": 36, "science.org": 36, "arxiv.org": 28,
     "python.org": 26, "developer.mozilla.org": 26, "docs.python.org": 26,
     "github.com": 20, "stackoverflow.com": 18,
+    # Bangladeshi news websites
+    "prothomalo.com": 28, "thedailystar.net": 28, "bdnews24.com": 26,
+    "dhakatribune.com": 26, "tbsnews.net": 26, "jagonews24.com": 24,
+    "banglanews24.com": 24, "kalerkantho.com": 24, "jugantor.com": 24,
+    "samakal.com": 24, "ittefaq.com.bd": 24, "banglatribune.com": 24,
+    "risingbd.com": 22, "daily-sun.com": 22, "newagebd.net": 22,
+    "somoynews.tv": 22, "jamuna.tv": 22, "channelionline.com": 20,
+    "ntvbd.com": 20, "bd-pratidin.com": 22, "bhorerkagoj.com": 22,
+    "manabzamin.com": 22, "dailyinqilab.com": 22, "nayadiganta.com": 22,
+    "bonikbarta.com": 22, "theindependentbd.com": 22, "observerbd.com": 22,
+    "ekattor.tv": 20, "channel24bd.tv": 20, "rtv.net": 20,
+    "boishakhionline.com": 20,
 }
 
 
