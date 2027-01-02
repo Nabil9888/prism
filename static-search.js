@@ -1138,7 +1138,8 @@
   async function wikipediaFallback(query, limit = 5) {
     const clean = String(query || '').trim().slice(0, 120);
     if (!clean) return {docs: [], called: false};
-    const hosts = ['en.wikipedia.org', 'bn.wikipedia.org'];
+    const hasBangla = /[\u0980-\u09FF]/.test(clean);
+    const hosts = hasBangla ? ['en.wikipedia.org', 'bn.wikipedia.org'] : ['en.wikipedia.org'];
     const parsed = prismParseQuery(clean);
     const terms = parsed.terms || [];
     const groups = parsed.groups || [];
@@ -1169,8 +1170,15 @@
           if (seenUrls.has(pageUrl)) continue;
           const stemmed = new Set(prismExpandedKeys(title + ' ' + extract));
           const hasTerm = term => (parsed.variants && (parsed.variants.get(term) || [term]) || [term]).some(key => stemmed.has(key));
-          if (terms.length && !terms.some(hasTerm)) continue;
-          if (groups.length && !groups.some(group => group.some(hasTerm))) continue;
+          const relaxed = host.startsWith('bn.') && hasBangla;
+          if (terms.length) {
+            const ok = relaxed ? terms.some(hasTerm) : terms.every(hasTerm);
+            if (!ok) continue;
+          }
+          if (groups.length) {
+            const ok = relaxed ? groups.some(group => group.some(hasTerm)) : groups.some(group => group.every(hasTerm));
+            if (!ok) continue;
+          }
           seenUrls.add(pageUrl);
           docs.push({
             url: pageUrl, domain: host, title, description: extract, snippet: extract, text: extract,

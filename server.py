@@ -469,6 +469,7 @@ def _wikipedia_live_for_host(query: str, host: str, limit: int) -> list[dict]:
     query = (query or "").strip()[:120]
     if not query:
         return []
+    has_bangla = bool(re.search(r"[\u0980-\u09FF]", query))
     base = "https://" + host
     params = urllib.parse.urlencode({
         "action": "query",
@@ -518,11 +519,25 @@ def _wikipedia_live_for_host(query: str, host: str, limit: int) -> list[dict]:
         def has_term(term):
             return any(key in doc_keys for key in variants.get(term, [term]))
         terms = parsed["terms"]
-        if terms and not any(has_term(term) for term in terms):
-            continue
+        # English Wikipedia stays strict (all terms required). Bangla Wikipedia
+        # is relaxed (at least one term) for Bangla-script queries to avoid
+        # dropping native-language pages that only partially match.
+        relaxed = host.startswith("bn.") and has_bangla
+        if terms:
+            if relaxed:
+                if not any(has_term(term) for term in terms):
+                    continue
+            else:
+                if not all(has_term(term) for term in terms):
+                    continue
         groups = parsed["groups"]
-        if groups and not any(any(has_term(term) for term in group) for group in groups):
-            continue
+        if groups:
+            if relaxed:
+                if not any(any(has_term(term) for term in group) for group in groups):
+                    continue
+            else:
+                if not any(all(has_term(term) for term in group) for group in groups):
+                    continue
         doc["text"] = extract
         doc.setdefault("language", host.split(".")[0])
         doc.setdefault("site_name", "Wikipedia")
@@ -535,17 +550,20 @@ def _wikipedia_live_for_host(query: str, host: str, limit: int) -> list[dict]:
 def wikipedia_live(query: str, limit: int = 5) -> dict:
     """Fetch live Wikipedia search results from the MediaWiki API.
 
-    Bangla (and Banglish) queries also search the Bangla Wikipedia so users
-    get native-language results in addition to English ones.
+    Only Bangla-script queries also search the Bangla Wikipedia, so users get
+    native-language results in addition to English ones.
     """
     query = (query or "").strip()[:120]
     if not query:
         return {"docs": [], "called": False}
 
     def load():
-        # Always query both the English and Bangla Wikipedia editions so
-        # users get English results plus Bangla-language results.
-        hosts = ["en.wikipedia.org", "bn.wikipedia.org"]
+        # Only fetch the Bangla Wikipedia for Bangla-script queries; pure
+        # English queries stay on the English edition to avoid extra latency.
+        has_bangla = bool(re.search(r"[\u0980-\u09FF]", query))
+        hosts = ["en.wikipedia.org"]
+        if has_bangla:
+            hosts.append("bn.wikipedia.org")
         all_docs = []
         seen_urls = set()
         for host in hosts:
